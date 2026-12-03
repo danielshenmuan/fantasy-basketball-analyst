@@ -1,0 +1,192 @@
+import { CARD_CSS, TEAM_CARD_CSS, signed, toneOf } from "./card";
+import { addDays } from "./availability";
+import { periodAt, type MatchupPeriod } from "./period";
+import type { OutlookInput, OutlookOutput } from "./outlook";
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Outlook card: the rest of the season and the playoffs, read from the outlook output the engine already returns (nothing
+// recomputed). Same look as the matchup, team-check and trade cards.
+
+/**
+ * The outlook card: exactly the numbers the inline visual shows. The playoff chance with projected wins, the bye and title
+ * chances, the chance of each seed, one box per remaining matchup with its win chance, and the move when one was asked.
+ * Without standings there are no playoff numbers: projected wins lead.
+ */
+export interface OutlookCard {
+  kind: "outlook";
+  header: {
+    /** The team's name as the league shows it; "Your team" when none was given. */
+    team: string;
+    /** The league format, in plain words: "9 categories", "8 categories" or "points". */
+    format: string;
+    /** Record so far: "5–3" or "5–3–1". */
+    record: string;
+    /** Current place by record ("4th of 12", "tied 4th of 12"), when standings were given. */
+    standing?: string;
+  };
+  /** Projected final regular-season wins (record so far plus the rest of the season). */
+  projected_wins: number;
+  /** Needs standings. */
+  playoffs?: {
+    make_pct: number;
+    /** Only when the bracket gives byes. */
+    bye_pct?: number;
+    title_pct: number;
+    /** Chance of each playoff seed 1..N, then of missing the playoffs. */
+    seeds: { label: string; pct: number; in: boolean }[];
+  };
+  /** One box per remaining matchup, in order. A two-week period is one box with both weeks' dates. */
+  weeks: { start: string; end: string; opponent: string; typical: boolean; win_pct: number; tone: "win" | "loss" | "even" }[];
+  /** `outlook.move`: before → after, with the engine's own deltas. */
+  move?: {
+    label: string;
+    wins: { before: number; after: number; delta: number };
+    playoff?: { before: number; after: number; delta: number };
+    title?: { before: number; after: number; delta: number };
+  };
+  /** Only notes that change what a number means. */
+  notes: string[];
+}
+
+export interface OutlookCardContext {
+  /** The team's name (a label only). */
+  teamName?: string;
+  /** "9 categories", "8 categories" or "points". */
+  format: string;
+  /** The league's matchup periods (issue #43): a two-week period's box shows both weeks. */
+  periods?: MatchupPeriod[];
+}
+
+const ordinal = (n: number) => {
+  const m = n % 100, s = m >= 11 && m <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+};
+
+/** Current place by record (a tie counts half a win), with today's tiebreak values settling ties where both are known. */
+function standingOf(inp: OutlookInput): string | undefined {
+  const others = inp.standings;
+  if (!others) return undefined;
+  const r = inp.record;
+  const mine = r.wins + 0.5 * (r.ties ?? 0);
+  let above = 0, tied = 0;
+  for (const o of others) {
+    const pts = o.wins + 0.5 * (o.ties ?? 0);
+    if (pts > mine) above++;
+    else if (pts === mine) {
+      const a = o.tiebreak_value, b = r.tiebreak_value;
+      if (a === undefined || b === undefined || a === b) tied++;
+      else if (a > b) above++;
+    }
+  }
+  return `${tied ? "tied " : ""}${ordinal(above + 1)} of ${others.length + 1}`;
+}
+
+/** Builds the outlook card from the outlook output and the request it answered (record, standings, opponents' names). */
+export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: OutlookCardContext): OutlookCard {
+  const r = inp.record;
+  const notes: string[] = [];
+  if (o.schedule_incomplete) notes.push("Some remaining weeks still have NBA games with a team to be announced, so some game counts may be low.");
+  if (o.playoffs) notes.push("Other teams' remaining games are counted as coin flips, so the top and bottom of the table are understated.");
+  const card: OutlookCard = {
+    kind: "outlook",
+    header: {
+      team: c.teamName ?? "Your team", format: c.format,
+      record: [r.wins, r.losses, ...(r.ties ? [r.ties] : [])].join("–"),
+      ...(inp.standings ? { standing: standingOf(inp) } : {}),
+    },
+    projected_wins: o.expected_final_wins,
+    weeks: o.per_week.map((w, i) => {
+      const name = inp.remaining[i]?.week_start === w.week_start ? inp.remaining[i]?.opponent_name : undefined;
+      const typical = w.opponent === "typical";
+      return {
+        start: w.week_start, end: periodAt(w.week_start, c.periods ?? []).end,
+        opponent: name ?? (typical ? "Typical team" : "Opponent"), typical, win_pct: w.win_pct, tone: toneOf(w.win_pct),
+      };
+    }),
+    notes,
+  };
+  if (o.playoffs) {
+    const p = o.playoffs, P = inp.playoffs.teams;
+    let b = 1;
+    while (b < P) b *= 2;
+    const missed = Math.round(p.seed_pct.slice(P).reduce((a, x) => a + x, 0) * 10) / 10;
+    card.playoffs = {
+      make_pct: p.make_pct, ...(b > P ? { bye_pct: p.bye_pct } : {}), title_pct: p.title_pct,
+      seeds: [
+        ...p.seed_pct.slice(0, P).map((pct, k) => ({ label: ordinal(k + 1), pct, in: true })),
+        ...(p.seed_pct.length > P ? [{ label: "Missed", pct: missed, in: false }] : []),
+      ],
+    };
+  }
+  if (o.move) {
+    const m = o.move;
+    card.move = {
+      label: m.label,
+      wins: { before: o.expected_final_wins, after: m.expected_final_wins, delta: m.delta_wins },
+      ...(o.playoffs && m.playoffs_make_pct !== undefined ? { playoff: { before: o.playoffs.make_pct, after: m.playoffs_make_pct, delta: m.delta_playoff_points! } } : {}),
+      ...(o.playoffs && m.title_pct !== undefined ? { title: { before: o.playoffs.title_pct, after: m.title_pct, delta: m.delta_title_points! } } : {}),
+    };
+  }
+  return card;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const short = (d: string) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+const one = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
+const dirClass = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
+
+/** Styles the outlook card adds to the shared styles: the seed bars, the week strip, the move table. */
+const OUTLOOK_CSS = `
+.fa-card .fa-hl{display:flex;align-items:flex-end;gap:12px 32px;flex-wrap:wrap}
+.fa-card .fa-mid{font-size:22px;font-weight:500;line-height:1.2}
+.fa-card .fa-up{color:var(--fa-win)}.fa-card .fa-down{color:var(--fa-loss)}
+.fa-card .fa-rows.fa-seeds{grid-template-columns:auto 1fr auto;margin-bottom:16px}
+.fa-card .fa-weeks{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:4px}
+.fa-card .fa-wk{border-radius:6px;padding:6px 6px;font-size:12px;min-width:0;background:var(--fa-soft)}
+.fa-card .fa-wk small{display:block;color:var(--fa-muted);font-size:11px}
+.fa-card .fa-wk .fa-opp{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fa-card .fa-wk .fa-opp.fa-typ{font-style:italic;color:var(--fa-muted)}
+.fa-card .fa-wk b{display:block;font-weight:500;font-size:15px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wk.fa-wk-win{background:var(--fa-win-bg)}.fa-card .fa-wk.fa-wk-win b{color:var(--fa-win)}
+.fa-card .fa-wk.fa-wk-loss{background:var(--fa-loss-bg)}.fa-card .fa-wk.fa-wk-loss b{color:var(--fa-loss)}
+.fa-card .fa-move{border-top:1px solid var(--fa-line);margin-top:16px;padding-top:12px}
+.fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
+.fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
+.fa-card .fa-mv span:nth-child(3n){text-align:right}
+`;
+
+/** The outlook card as a self-contained HTML fragment (one root element with scoped styles; no script, no external files). */
+export function renderOutlookCard(card: OutlookCard): string {
+  const h = card.header;
+  const where = [h.record, h.standing].filter(Boolean).join(", ");
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(where)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const p = card.playoffs;
+  if (p) {
+    html += `<div class="fa-hl"><div><div class="fa-big">${one(p.make_pct)}%</div><div class="fa-label">Chance to make the playoffs</div></div>` +
+      `<div><div class="fa-mid">${one(card.projected_wins)}</div><div class="fa-label">Projected wins</div></div></div>`;
+    const sub = [...(p.bye_pct !== undefined ? [`<span>Bye <b>${one(p.bye_pct)}%</b></span>`] : []), `<span>Title <b>${one(p.title_pct)}%</b></span>`];
+    html += `<div class="fa-sub">${sub.join("")}</div>`;
+    html += `<div class="fa-rowlabel">Chance of each seed</div><div class="fa-rows fa-seeds">${p.seeds.map((s) =>
+      `<span>${esc(s.label)}</span><div class="fa-track"><div class="fa-fill fa-${s.in ? "win" : "loss"}" style="width:${Math.max(0, Math.min(100, s.pct))}%"></div></div><span class="fa-pct">${one(s.pct)}%</span>`).join("")}</div>`;
+  } else {
+    html += `<div class="fa-big">${one(card.projected_wins)}</div><div class="fa-label">Projected wins</div><div class="fa-sub"></div>`;
+  }
+  if (card.weeks.length) {
+    const typ = card.weeks.some((w) => w.typical);
+    html += `<div class="fa-rowlabel">Win chance each remaining matchup${typ ? " (in italics: a typical team, roster not read)" : ""}</div><div class="fa-weeks">${card.weeks.map((w) => {
+      const dates = w.end > addDays(w.start, 6) ? `${short(w.start)}–${short(w.end)}` : short(w.start);
+      return `<div class="fa-wk fa-wk-${w.tone}"><small>${dates}</small><span class="fa-opp${w.typical ? " fa-typ" : ""}" title="${esc(w.opponent)}">${esc(w.opponent)}</span><b>${w.win_pct}%</b></div>`;
+    }).join("")}</div>`;
+  }
+  const m = card.move;
+  if (m) {
+    const row = (label: string, x: { before: number; after: number; delta: number }, unit: string) =>
+      `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass(x.delta)}">${signed(x.delta)}</span>`;
+    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc(m.label)}</div><div class="fa-mv">` +
+      (m.playoff ? row("Playoff chance", m.playoff, "%") : "") + row("Projected wins", m.wins, "") + (m.title ? row("Title chance", m.title, "%") : "") + `</div></div>`;
+  }
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CARD_CSS.trim()}${TEAM_CARD_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;
+}
+

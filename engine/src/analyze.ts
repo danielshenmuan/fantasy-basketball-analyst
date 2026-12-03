@@ -18,6 +18,7 @@ import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
+import { buildOutlookCard } from "./card-outlook";
 import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
@@ -419,6 +420,8 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
   const out = runOutlook({ ...input.outlook!, remaining }, input.roster, weekWin, input.seed ?? 1);
   if (remaining.length < (input.outlook!.remaining ?? []).length)
     out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook!.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
+  const format = input.league.scoring ? "points" : `${input.league.categories?.length ?? 9} categories`;
+  out.card = buildOutlookCard(out, { ...input.outlook!, remaining }, { ...(input.team_name ? { teamName: input.team_name } : {}), format, periods });
   return out;
 }
 

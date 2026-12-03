@@ -365,6 +365,8 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
 }
 const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+/** The shared card styles, for cards built in their own files (card-outlook.ts). */
+export { CSS as CARD_CSS, TEAM_CSS as TEAM_CARD_CSS };
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Trade card: the same look, read from the trade output the engine already returns (nothing recomputed).

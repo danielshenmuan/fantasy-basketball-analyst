@@ -12,7 +12,7 @@ export interface OutlookInput {
   /** Your record so far. */
   record: { wins: number; losses: number; ties?: number; /** Your current value of the league's tiebreaker (higher is better), to compare with the other teams'. */ tiebreak_value?: number };
   /** Matchups still to play, in order. `opponent`: that team's roster when you know it; otherwise a typical opponent is used. */
-  remaining: { week_start: string; opponent?: PlayerRef[] }[];
+  remaining: { week_start: string; opponent?: PlayerRef[]; /** That opponent's team name, for the card only: no number depends on it. */ opponent_name?: string }[];
   playoffs: {
     /** Teams that make the playoffs. */
     teams: number;
@@ -54,6 +54,8 @@ export interface OutlookOutput extends OutlookSummary {
   move?: { label: string; expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number };
   tiebreaker?: string;
   assumptions: string[];
+  /** The numbers the outlook card shows (card-outlook.ts). Set by the analyzer. */
+  card?: import("./card-outlook").OutlookCard;
 }
 
 /** What the weekly simulation says for one week and roster: win and tie chance (0 to 1). */

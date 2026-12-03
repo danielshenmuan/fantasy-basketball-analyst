@@ -24,11 +24,11 @@ Read these in one pass from the league (follow `../analyst/reading-a-league.md`;
 ## Run the analysis
 
 ```bash
-echo '{"league":{"teams":12,"roster_spots":13,"slots":["PG","SG","G","SF","PF","F","C","C","UTIL","UTIL"]},
+echo '{"team_name":"Pick and Roll Call","league":{"teams":12,"roster_spots":13,"slots":["PG","SG","G","SF","PF","F","C","C","UTIL","UTIL"]},
   "roster":[{"name":"Jalen Brunson","positions":"PG"}],
   "schedule_days":{"2026-11-23":["ATL","BOS"]},
   "outlook":{"record":{"wins":5,"losses":3,"tiebreak_value":41},
-    "remaining":[{"week_start":"2026-12-07","opponent":[{"name":"Nikola Jokic","positions":"C"}]},{"week_start":"2026-12-14"}],
+    "remaining":[{"week_start":"2026-12-07","opponent_name":"Glass Cleaners","opponent":[{"name":"Nikola Jokic","positions":"C"}]},{"week_start":"2026-12-14"}],
     "playoffs":{"teams":6,"first_week":"2027-03-08","tiebreaker":"total category wins"},
     "standings":[{"team":"Team A","wins":6,"losses":2,"tiebreak_value":47}],
     "move":{"add":{"name":"Isaiah Stewart","positions":"C"},"drop":"Max Strus"}}}' \
@@ -36,6 +36,15 @@ echo '{"league":{"teams":12,"roster_spots":13,"slots":["PG","SG","G","SF","PF","
 ```
 
 (Use the bundled script: `skills/team-check/scripts/analyze.mjs`.) `outlook.move` accepts `add`/`drop` or `give`/`get` and re-runs the whole season with the change. `weeks` (default 2000 per week) and `runs` (default 5000) set the simulation size; a long season is slow, so keep the defaults. If the script cannot run, say the analysis is unavailable.
+
+## Show the outlook card (where the chat app can draw it)
+
+Add `--outlook-card-html card.html` to the command above: the script still prints the JSON, and also writes the outlook card, a self-contained HTML fragment, to that file. Put the user's team name in the request as `team_name`, and each remaining opponent's team name as `opponent_name` in its `remaining` entry (labels only; no number depends on them).
+
+- **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`outlook.card` in the JSON holds the same numbers).
+- **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
+
+What it shows: the team name with its record, current place and the league format; the playoff chance with projected wins beside it, then the bye chance (when the bracket has byes) and the title chance; the chance of each playoff seed and of missing the playoffs; one box per remaining matchup with the opponent and that week's win chance (green at 60% or more, red at 40% or less; a two-week period is one box with both weeks' dates; an opponent in italics is a typical team, its roster not read); the move, when one was asked, as before → after for the playoff chance, wins and title chance; and one line that other teams' remaining games are coin flips (plus one line when a remaining week's NBA schedule still has games with a team to be announced). Without standings it shows projected wins and the week boxes only.
 
 ## Read the result
 
