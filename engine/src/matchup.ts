@@ -213,33 +213,85 @@ export function typicalOpponents(
   gamesFor: (team: string | undefined) => number,
   opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays } = {},
 ): WeeklyTotals[] {
+  const out: WeeklyTotals[] = [];
+  const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
+  for (const league of draftLeagues(players, settings, opts, "typicalOpponents"))
+    for (const r of league) {
+      if (!day) { out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots)); continue; }
+      // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.
+      const t: WeeklyTotals = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 };
+      // Same sums in the same order as weeklyTotals for each day, without the allocations.
+      day(r, (list) => {
+        let pts = 0, reb = 0, ast = 0, stl = 0, blk = 0, fg3m = 0, tov = 0, fgm = 0, fga = 0, ftm = 0, fta = 0;
+        for (const { p, g } of list) {
+          const a = p.averages;
+          pts += a.pts * g; reb += a.reb * g; ast += a.ast * g; stl += a.stl * g; blk += a.blk * g;
+          fg3m += a.fg3m * g; tov += a.turnovers * g;
+          fgm += (a.fgm ?? a.fga * a.fg_pct) * g; fga += a.fga * g;
+          ftm += (a.ftm ?? a.fta * a.ft_pct) * g; fta += a.fta * g;
+        }
+        t.pts += pts; t.reb += reb; t.ast += ast; t.stl += stl; t.blk += blk; t.fg3m += fg3m; t.tov += tov; t.fgm += fgm; t.fga += fga; t.ftm += ftm; t.fta += fta;
+      });
+      out.push(t);
+    }
+  return out;
+}
+
+/**
+ * The simulated snake drafts behind the typical opponents: `leagues` leagues of `teams` rosters. The same inputs always draft
+ * the same rosters, so they are kept and reused (a trade scored over the rest of the season builds opponents for every week).
+ */
+const draftCache = new WeakMap<object, Map<string, unknown>>();
+export function draftLeagues<T extends { value: number }>(
+  players: T[], settings: { teams: number; rosterSpots: number }, opts: { leagues?: number; seed?: number; pickWeights?: number[] }, who: string,
+): T[][][] {
   const { teams, rosterSpots } = settings;
+  const weights = opts.pickWeights ?? DEFAULT_PICK_WEIGHTS;
+  const key = `${teams}|${rosterSpots}|${opts.leagues ?? 300}|${opts.seed ?? 1}|${weights.join(",")}`;
+  let byKey = draftCache.get(players);
+  if (!byKey) draftCache.set(players, (byKey = new Map()));
+  const hit = byKey.get(key) as T[][][] | undefined;
+  if (hit) return hit;
   const poolSize = teams * rosterSpots;
   const pool = [...players].sort((a, b) => b.value - a.value).slice(0, poolSize);
-  if (pool.length < poolSize) throw new Error(`typicalOpponents: need ${poolSize} players, got ${pool.length}`);
+  if (pool.length < poolSize) throw new Error(`${who}: need ${poolSize} players, got ${pool.length}`);
   const rand = mulberry32((opts.seed ?? 1) + 7919);
-  const weights = opts.pickWeights ?? DEFAULT_PICK_WEIGHTS;
-  const out: WeeklyTotals[] = [];
+  const leagues: T[][][] = [];
   for (let l = 0; l < (opts.leagues ?? 300); l++) {
     const remaining = pool.slice();
-    const rosters: DraftablePlayer[][] = Array.from({ length: teams }, () => []);
+    const rosters: T[][] = Array.from({ length: teams }, () => []);
     for (let round = 0; round < rosterSpots; round++)
       for (let k = 0; k < teams; k++) {
         const t = round % 2 === 0 ? k : teams - 1 - k;
         rosters[t]!.push(remaining.splice(pickIndex(remaining.length, weights, rand), 1)[0]!);
       }
-    for (const r of rosters) {
-      if (!opts.daily) { out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots)); continue; }
-      // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.
-      const t: WeeklyTotals = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 };
-      for (const day of opts.daily.days) {
-        const d = weeklyTotals(r.flatMap((p) => { const g = opts.daily!.on(p.team).get(day) ?? 0; return g > 0 ? [{ averages: p.averages, games: g, value: p.value }] : []; }), slots);
-        for (const k of Object.keys(t) as (keyof WeeklyTotals)[]) t[k] += d[k];
-      }
-      out.push(t);
-    }
+    leagues.push(rosters);
   }
-  return out;
+  byKey.set(key, leagues);
+  return leagues;
+}
+
+/**
+ * For each day of the week, the players of a roster whose team plays, best by value first, at most `slots` of them (with their
+ * weight that day): the same players, in the same order, as `pickLineup` with a number of slots picks from all who play.
+ */
+export function dayPicker<T extends { value: number; team?: string }>(d: OpponentDays, slots: number) {
+  const wCache = new Map<string, number[]>();
+  const wOf = (team: string | undefined) => {
+    const k = team ?? "";
+    let w = wCache.get(k);
+    if (!w) { const m = d.on(team); wCache.set(k, (w = d.days.map((day) => m.get(day) ?? 0))); }
+    return w;
+  };
+  return (roster: T[], each: (list: { p: T; g: number }[]) => void) => {
+    const sorted = [...roster].sort((a, b) => b.value - a.value);
+    const ws = sorted.map((p) => wOf(p.team));
+    for (let i = 0; i < d.days.length; i++) {
+      const list: { p: T; g: number }[] = [];
+      for (let j = 0; j < sorted.length && list.length < slots; j++) { const g = ws[j]![i]!; if (g > 0) list.push({ p: sorted[j]!, g }); }
+      each(list);
+    }
+  };
 }
 
 /** Monday (YYYY-MM-DD) of the week containing an ISO date or timestamp. Weeks run Monday to Sunday. */

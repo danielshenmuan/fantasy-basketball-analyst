@@ -6,12 +6,12 @@ Owner decision 2026-12-03. Before #39 a trade was scored over the next `horizon_
 
 **Cost.** The simulation budget of the near-term horizon is spread over the season weeks (6000 x 2 over 19 weeks = 632 simulated weeks per week, at least 300), and so is the search's screening pass (2000 x 2 over 19 = 211 per week). One seed for all, so the difference between two rosters stays steady: across seeds 1-3 the season delta moved about ±0.6 points, the same as the 2-week one. Search re-scores twice as many finalists as asked for at full length and lists only those that still help you without lowering the other team, best for you first by those numbers (before, offers were listed in screening order and not re-checked).
 
-The custom-category and points simulation was also made faster without changing any number (precompiled category formulas; no per-week allocation): pinned tests are byte-identical.
+Speed-ups that change no number (pinned tests byte-identical; the table below identical before and after): the custom-category and points simulation uses precompiled category formulas and no per-week allocation; the simulated drafts behind the typical opponents are drafted once and reused for every week; each opponent roster is sorted once and its daily lineups summed in the same order without allocation; double- and triple-double chances are not built for opponents in a league that scores neither.
 
-| Median runtime (6000 sims) | Next 2 weeks, before | Rest of season, first build | Rest of season, shipped | Next 2 weeks, shipped |
+| Median runtime (6000 sims, 6 rosters) | Next 2 weeks, before #39 | Rest of season, first build | Rest of season, now | Next 2 weeks, now |
 |---|---|---|---|---|
-| Trade evaluation | 0.36 s | 1.4 s | 1.1 s (includes `next_weeks`) | 0.21 s |
-| One-for-one search | 5.2 s | 17.7 s | 3.3 s | 2.3 s |
+| Trade evaluation | 0.36 s | 1.4 s | 0.60 s (includes `next_weeks`) | 0.16 s |
+| One-for-one search | 5.2 s | 17.7 s | 2.8 s | 2.1 s |
 
 **Before/after** (snapshot 2026-12-03, 19 season weeks; the 6 rosters of `daily-vs-weekly.md`, daily lock). Change in your week win chance, points:
 

@@ -364,14 +364,64 @@ function simulateWeeks(me, opponents, opts = {}) {
   return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...opts.punt ? { puntWeekWin: puntWins / weeks } : {} };
 }
 function typicalOpponents(players, settings, slots, gamesFor, opts = {}) {
+  const out = [];
+  const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
+  for (const league of draftLeagues(players, settings, opts, "typicalOpponents"))
+    for (const r of league) {
+      if (!day) {
+        out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots));
+        continue;
+      }
+      const t = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 };
+      day(r, (list) => {
+        let pts = 0, reb = 0, ast = 0, stl = 0, blk = 0, fg3m = 0, tov = 0, fgm = 0, fga = 0, ftm = 0, fta = 0;
+        for (const { p, g } of list) {
+          const a = p.averages;
+          pts += a.pts * g;
+          reb += a.reb * g;
+          ast += a.ast * g;
+          stl += a.stl * g;
+          blk += a.blk * g;
+          fg3m += a.fg3m * g;
+          tov += a.turnovers * g;
+          fgm += (a.fgm ?? a.fga * a.fg_pct) * g;
+          fga += a.fga * g;
+          ftm += (a.ftm ?? a.fta * a.ft_pct) * g;
+          fta += a.fta * g;
+        }
+        t.pts += pts;
+        t.reb += reb;
+        t.ast += ast;
+        t.stl += stl;
+        t.blk += blk;
+        t.fg3m += fg3m;
+        t.tov += tov;
+        t.fgm += fgm;
+        t.fga += fga;
+        t.ftm += ftm;
+        t.fta += fta;
+      });
+      out.push(t);
+    }
+  return out;
+}
+var draftCache = new WeakMap;
+function draftLeagues(players, settings, opts, who) {
   const { teams, rosterSpots } = settings;
+  const weights = opts.pickWeights ?? DEFAULT_PICK_WEIGHTS;
+  const key = `${teams}|${rosterSpots}|${opts.leagues ?? 300}|${opts.seed ?? 1}|${weights.join(",")}`;
+  let byKey = draftCache.get(players);
+  if (!byKey)
+    draftCache.set(players, byKey = new Map);
+  const hit = byKey.get(key);
+  if (hit)
+    return hit;
   const poolSize = teams * rosterSpots;
   const pool = [...players].sort((a, b) => b.value - a.value).slice(0, poolSize);
   if (pool.length < poolSize)
-    throw new Error(`typicalOpponents: need ${poolSize} players, got ${pool.length}`);
+    throw new Error(`${who}: need ${poolSize} players, got ${pool.length}`);
   const rand = mulberry32((opts.seed ?? 1) + 7919);
-  const weights = opts.pickWeights ?? DEFAULT_PICK_WEIGHTS;
-  const out = [];
+  const leagues = [];
   for (let l = 0;l < (opts.leagues ?? 300); l++) {
     const remaining = pool.slice();
     const rosters = Array.from({ length: teams }, () => []);
@@ -380,24 +430,35 @@ function typicalOpponents(players, settings, slots, gamesFor, opts = {}) {
         const t = round % 2 === 0 ? k : teams - 1 - k;
         rosters[t].push(remaining.splice(pickIndex(remaining.length, weights, rand), 1)[0]);
       }
-    for (const r of rosters) {
-      if (!opts.daily) {
-        out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots));
-        continue;
-      }
-      const t = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 };
-      for (const day of opts.daily.days) {
-        const d = weeklyTotals(r.flatMap((p) => {
-          const g = opts.daily.on(p.team).get(day) ?? 0;
-          return g > 0 ? [{ averages: p.averages, games: g, value: p.value }] : [];
-        }), slots);
-        for (const k of Object.keys(t))
-          t[k] += d[k];
-      }
-      out.push(t);
-    }
+    leagues.push(rosters);
   }
-  return out;
+  byKey.set(key, leagues);
+  return leagues;
+}
+function dayPicker(d, slots) {
+  const wCache = new Map;
+  const wOf = (team) => {
+    const k = team ?? "";
+    let w = wCache.get(k);
+    if (!w) {
+      const m = d.on(team);
+      wCache.set(k, w = d.days.map((day) => m.get(day) ?? 0));
+    }
+    return w;
+  };
+  return (roster, each) => {
+    const sorted = [...roster].sort((a, b) => b.value - a.value);
+    const ws = sorted.map((p) => wOf(p.team));
+    for (let i = 0;i < d.days.length; i++) {
+      const list = [];
+      for (let j = 0;j < sorted.length && list.length < slots; j++) {
+        const g = ws[j][i];
+        if (g > 0)
+          list.push({ p: sorted[j], g });
+      }
+      each(list);
+    }
+  };
 }
 function mondayOf(isoDate) {
   const d = new Date(isoDate.slice(0, 10) + "T00:00:00Z");
@@ -872,38 +933,32 @@ function simulatePoints(me, opponents, w, opts = {}) {
   return { weeks, weekWin: win / weeks, weekTie: tie / weeks, weekLoss: (weeks - win - tie) / weeks, expectedMe: sumMe / weeks, expectedOpponent: sumOpp / weeks };
 }
 function typicalAnyOpponents(players, settings, slots, gamesFor, opts = {}) {
-  const { teams, rosterSpots } = settings;
-  const poolSize = teams * rosterSpots;
-  const pool = [...players].sort((a, b) => b.value - a.value).slice(0, poolSize);
-  if (pool.length < poolSize)
-    throw new Error(`typicalAnyOpponents: need ${poolSize} players, got ${pool.length}`);
-  const rand = mulberry32((opts.seed ?? 1) + 7919);
-  const weights = opts.pickWeights ?? DEFAULT_PICK_WEIGHTS;
+  const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
   const out = [];
-  for (let l = 0;l < (opts.leagues ?? 300); l++) {
-    const remaining = pool.slice();
-    const rosters = Array.from({ length: teams }, () => []);
-    for (let round = 0;round < rosterSpots; round++)
-      for (let k = 0;k < teams; k++) {
-        const t = round % 2 === 0 ? k : teams - 1 - k;
-        rosters[t].push(remaining.splice(pickIndex(remaining.length, weights, rand), 1)[0]);
-      }
-    for (const r of rosters) {
-      if (!opts.daily) {
+  const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
+  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
+    for (const r of league) {
+      if (!day) {
         out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots));
         continue;
       }
-      let t = { t: ZERO(), ddGames: [], tdGames: [] };
-      for (const day of opts.daily.days) {
-        const d = anyTotals(r.flatMap((p) => {
-          const g = opts.daily.on(p.team).get(day) ?? 0;
-          return g > 0 ? [{ base: p.base, games: g, value: p.value }] : [];
-        }), slots);
-        t = plusAny(t, d);
-      }
-      out.push(t);
+      const t = ZERO(), d = ZERO(), ddGames = [], tdGames = [];
+      day(r, (list) => {
+        for (const k of BASE_KEYS)
+          d[k] = 0;
+        for (const { p, g } of list) {
+          for (const k of BASE_KEYS)
+            d[k] += p.base[k] * g;
+          if (wantDD)
+            chances(p.base.dd, g, ddGames);
+          if (wantTD)
+            chances(p.base.td, g, tdGames);
+        }
+        for (const k of BASE_KEYS)
+          t[k] = t[k] + d[k];
+      });
+      out.push({ t, ddGames, tdGames });
     }
-  }
   return out;
 }
 
@@ -1801,7 +1856,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed) {
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
     const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail).games : gamesFor(e.team);
     const daily = useDaily ? moveDays(snapshot, start, gamesFor) : undefined;
-    return { start, gamesFor, gamesOf, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {} }), ...daily ? { daily } : {} };
+    return { start, gamesFor, gamesOf, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {} }), ...daily ? { daily } : {} };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((x) => mk(x.start, x.games)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";

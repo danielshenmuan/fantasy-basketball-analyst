@@ -1,4 +1,4 @@
-import { LUCK_REFERENCE_SLOTS, luckScale, DEFAULT_WEEKS } from "./matchup";
+import { LUCK_REFERENCE_SLOTS, luckScale, DEFAULT_WEEKS, dayPicker, draftLeagues } from "./matchup";
 import { BASE_LUCK_CORRELATION, BASE_LUCK_SHARE, LUCK_STATS, type LuckStat } from "./lucktable";
 import { pickLineup, type Slots } from "./lineup";
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
@@ -443,33 +443,32 @@ export interface AnyDraftable { base: PlayerBase; team?: string; value: number }
 /** Typical opponents for a category list: simulated snake drafts as in `typicalOpponents`, ranked by the league's own category value. */
 export function typicalAnyOpponents(
   players: AnyDraftable[], settings: { teams: number; rosterSpots: number }, slots: number,
-  gamesFor: (team: string | undefined) => number, opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: import("./matchup").OpponentDays } = {},
+  gamesFor: (team: string | undefined) => number,
+  opts: {
+    leagues?: number; seed?: number; pickWeights?: number[]; daily?: import("./matchup").OpponentDays;
+    /** Daily path only: leave out the double- / triple-double chance lists when the league scores neither (they are never read). */
+    chances?: { dd: boolean; td: boolean };
+  } = {},
 ): AnyTotals[] {
-  const { teams, rosterSpots } = settings;
-  const poolSize = teams * rosterSpots;
-  const pool = [...players].sort((a, b) => b.value - a.value).slice(0, poolSize);
-  if (pool.length < poolSize) throw new Error(`typicalAnyOpponents: need ${poolSize} players, got ${pool.length}`);
-  const rand = mulberry32((opts.seed ?? 1) + 7919);
-  const weights = opts.pickWeights ?? DEFAULT_PICK_WEIGHTS;
+  const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
   const out: AnyTotals[] = [];
-  for (let l = 0; l < (opts.leagues ?? 300); l++) {
-    const remaining = pool.slice();
-    const rosters: AnyDraftable[][] = Array.from({ length: teams }, () => []);
-    for (let round = 0; round < rosterSpots; round++)
-      for (let k = 0; k < teams; k++) {
-        const t = round % 2 === 0 ? k : teams - 1 - k;
-        rosters[t]!.push(remaining.splice(pickIndex(remaining.length, weights, rand), 1)[0]!);
-      }
-    for (const r of rosters) {
-      if (!opts.daily) { out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots)); continue; }
+  const day = opts.daily ? dayPicker<AnyDraftable>(opts.daily, slots) : undefined;
+  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
+    for (const r of league) {
+      if (!day) { out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots)); continue; }
       // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.
-      let t: AnyTotals = { t: ZERO(), ddGames: [], tdGames: [] };
-      for (const day of opts.daily.days) {
-        const d = anyTotals(r.flatMap((p) => { const g = opts.daily!.on(p.team).get(day) ?? 0; return g > 0 ? [{ base: p.base, games: g, value: p.value }] : []; }), slots);
-        t = plusAny(t, d);
-      }
-      out.push(t);
+      // Same sums in the same order as anyTotals for each day, then plusAny, without the allocations.
+      const t = ZERO(), d = ZERO(), ddGames: number[] = [], tdGames: number[] = [];
+      day(r, (list) => {
+        for (const k of BASE_KEYS) d[k] = 0;
+        for (const { p, g } of list) {
+          for (const k of BASE_KEYS) d[k] += p.base[k] * g;
+          if (wantDD) chances(p.base.dd, g, ddGames);
+          if (wantTD) chances(p.base.td, g, tdGames);
+        }
+        for (const k of BASE_KEYS) t[k] = t[k] + d[k];
+      });
+      out.push({ t, ddGames, tdGames });
     }
-  }
   return out;
 }
