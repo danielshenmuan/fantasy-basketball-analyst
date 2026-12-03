@@ -1,6 +1,12 @@
 # Weekly matchup simulation
 
-How the analyst turns two rosters into "you win about N% of weeks". Code: `engine/src/matchup.ts`.
+How the analyst turns two rosters into "you win about N% of weeks". Code: `engine/src/matchup.ts` (the standard nine categories), `engine/src/anycat.ts` (any other category list, and points leagues), `engine/src/analyze.ts` and `engine/src/analyzeAny.ts` (inputs and output).
+
+Three league formats are supported:
+
+- **Head-to-head categories**: the standard nine, or any list of box-score categories (sections "The idea" to "Any category list").
+- **Head-to-head points**: section "Points leagues".
+- **Roto** (season-long rotisserie): no weekly matchup. See "Roto" at the end and `docs/roto-method.md`.
 
 ## The idea
 
@@ -32,6 +38,59 @@ Measured on 1,500 random 13-player rosters over the 25 full weeks of 2025-26, **
 | TO | 13% |
 
 FG% swings about 2.4 percentage points and FT% about 4.1. Luck is correlated across the counting categories at 0.1 to 0.3, except PTS and 3PM at 0.63 (threes are points). Luck shrinks with the square root of the number of players in the lineup: it was re-measured at 10 players and came out 1.15x, so the engine scales by sqrt(13 / lineup slots).
+
+## Any category list
+
+Design: ADR 0001 (`docs/adr/0001-any-category-engine.md`). When a league does not use exactly the standard nine, `engine/src/anycat.ts` runs instead. The standard nine keep their own path and their numbers did not change (regression tests).
+
+**Supported categories** are the ones a box score can give: MIN, FGM, FGA, FG%, FTM, FTA, FT%, 3PM, 3PA, 3P%, PTS, REB, OREB, DREB, AST, STL, BLK, TO, PF, A/T, DD (double-doubles) and TD (triple-doubles). Hosts name them in many ways ("Blocked Shots", "3PTM"); the engine maps the common names. Any other category stops the run, and the error names it.
+
+**14 base stats.** Each player is described by 14 per-game numbers: minutes, made and attempted field goals, made and attempted free throws, made and attempted threes, offensive and defensive rebounds, assists, steals, blocks, turnovers and personal fouls. Each simulated week:
+
+1. The expected weekly total of each base stat = per-game average x games, summed over the lineup (as in the nine-category path).
+2. Luck is added to each base stat. Its size is a measured share of the weekly total, and the 14 luck draws are correlated with a measured correlation matrix (applied with a Cholesky factor). Both come from 2025-26 game logs: 1,500 random 13-player rosters over the 25 full weeks, after removing how many games each player played (`engine/scripts/measure-luck.py` generates `engine/src/lucktable.ts`). Luck is scaled by the lineup size and by the part of the week left, as in the nine-category path.
+3. Double-doubles and triple-doubles are not given luck that way. They are drawn game by game: in each game a player has his own measured rate of a double-double (any two of PTS, REB, AST, STL, BLK at 10 or more) or triple-double, and each game is a yes-or-no draw at that rate.
+
+**Derived categories are rebuilt from the base totals**, after luck. PTS = 2 x made field goals + made threes + made free throws. REB = offensive + defensive rebounds. FG%, FT% and 3P% = made / attempted. A/T = assists / turnovers. So a category can never disagree with its own parts: lucky made threes also raise PTS and 3P%.
+
+**Lower is better** for TO and PF: the side with fewer wins the category.
+
+**Ties.** A category where both sides are exactly equal is won by neither. The week is won with more categories won than the opponent; an equal count is a tie. The output reports win, tie and loss chances separately (`week_win_pct`, `week_tie_pct`, `week_loss_pct`), and a tie is never counted as a win. Ties matter most for DD and TD, where 0-0 is common.
+
+**Team values and typical opponents** use the league's own category list: each player's ranking value is his score in the league's categories, and the simulated drafts pick by that value.
+
+## Points leagues
+
+A head-to-head points league is given as `league.scoring`: the host's stat names, each with its weight (negative for a penalty). The side with more fantasy points in the week wins; equal points are a tie. Code: `parseWeights` and `simulatePoints` in `engine/src/anycat.ts`.
+
+- **Weights** apply to counting stats only. A weight on a percentage or ratio (FG%, A/T) is refused: weight the made and attempted counts instead.
+- **Missed shots** are attempts minus makes. A weight on "field goals missed" (or free throws, or threes) becomes that weight on attempts and minus that weight on makes.
+- **Rare events we do not track** (technical fouls, flagrant fouls, ejections, quadruple-doubles) are left out of the model. The output says so with a `NOT SCORED` notice in `assumptions`. Their effect is about 0.4% of a typical week's points. Checked against an ESPN league's scoring: 253 of 265 player games matched exactly, and the other 12 differed only by these untracked events.
+- **Luck** comes from the same 14 base stats, their correlations and the game-by-game double- and triple-double draws. A week's points are the weighted sum of the simulated base totals, so points luck is derived, not a separate number. `engine/scripts/measure-points-luck.py` measures points luck directly from real weeks (the spread of actual week points around the expected points) for several scoring systems; it agrees with the derived model.
+- **Output** gives week win, tie and loss chances and expected points for you and the opponent. There is no per-category result. Waiver and trade results give `expected_week_points_delta` (the change in expected week points) instead of category changes (issues #30, #31).
+
+## Live score: exact, estimated or fresh-week
+
+In a week already under way, the output says how the banked stats were read, in `live_score` (issue #22):
+
+- **exact**: made and attempted counts were given (for example FGM and FGA). Nothing is estimated.
+- **estimated**: the host shows only FG% and FT% (Yahoo does this). Banked attempts are estimated as each counted player's per-game attempts x his team's games already played, then turned into made shots with the shown percentage. The output says `LIVE SCORE ESTIMATED` and gives the size of the error.
+- **fresh-week**: no usable live score. The whole week is simulated from 0-0, and the assumptions say so.
+
+Measured error of the estimate (2025-26 ESPN box scores, about 1,300 random 10-player rosters per cut-off, cut-offs after Tuesday to Friday): banked field-goal attempts are overstated by about 16% (typical miss 15%) and free-throw attempts by about 28% (typical miss 24%), because rest days and short absences are not known. The effect on the week's final percentage is small: FG% typically under 0.1 points and FT% about 0.2 points (9 weeks in 10 within 0.4 and 1.0). Giving made and attempted counts makes it exact.
+
+## Daily vs weekly: which number to quote
+
+Full measurement: `docs/daily-vs-weekly.md` (issue #33).
+
+- **Weekly number** (`week_win_pct`): each lineup player counts all his games for the week.
+- **Daily number** (`daily.baseline_week_win_pct`): each day the best lineup among players whose team plays that day, so a bench player starts on days a starter is idle.
+
+**In a daily-lineup league, quote the daily number** (owner decision, 2026-11-26). In a standard nine-category league it now fields both rosters day by day when the real opponent's roster is given. In the back-test this was slightly better than the weekly number (Brier 0.2256 vs 0.2289, inside one standard error; slope 0.70 vs 0.65). Both are still overconfident, mainly because injuries and rest are not known in advance.
+
+Why the old daily number was wrong: it fielded only your side day by day and kept the opponent at a weekly total. Your bench starts added about +27.6 points of win chance to you; the opponent's bench, once counted, takes about the same back (-27.4). The old one-sided number was worse than a coin flip (a quoted 90-100% won 70%). It is kept only as `compare_with_weekly.you_only_daily_week_win_pct`, not for quoting. `compare_with_weekly` explains the gap between the two numbers.
+
+Limits: in custom-category and points leagues the daily number still fields only your side day by day, even when the opponent's roster is given, so it favours you there, as the old one-sided number did. Without the real opponent's roster, the daily number compares you with typical opponents at weekly totals, so it favours you; the output says so. Weekly-lock leagues have no daily lineup, and the engine refuses. Lineups already set on the host can be passed as `daily.set_lineup` and `opponent_set_lineup`.
 
 ## What it does not model
 
@@ -74,3 +133,7 @@ With a daily lock the days left are modelled one by one: each day the best lineu
 ## Rest of season and playoffs
 
 Each remaining week's win and tie chance comes from the weekly simulation (real opponent roster when given, typical otherwise). The season is then played out thousands of times: your results from those chances; other teams' remaining games as fair coin flips (their rosters are unknown); seeds by record with ties settled by the tiebreaker only as far as today's values are known, else a coin flip; a bracket padded to a power of two with byes for the top seeds; each round's win chance from the weekly simulation against a typical opponent. Output states these limits, and `tiebreak_decides_pct` says how often a tie settled your spot.
+
+## Roto
+
+Roto (season-long rotisserie) has no weekly winner, so there is no weekly matchup, outlook, add limit or daily lineup. Each team is ranked in every category on season totals, and the engine projects the rest of the season: expected final roto points, the chance of each finishing place, and for a waiver add or a trade the change in those. Method, measured luck, back-test and limits: `docs/roto-method.md` and ADR 0003.

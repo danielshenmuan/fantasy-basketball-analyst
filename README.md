@@ -4,19 +4,42 @@ A free, open-source fantasy basketball analyst for AI agents (ChatGPT, Claude, a
 
 It turns your league's rosters into plain answers: where your team is strong and weak in each category, who to pick up, and what trades make sense. Your agent reads your league; this project supplies the numbers and the method.
 
-**Status:** early work in progress. The engine, the data file (published nightly) and six skills (`analyst`, the single entry point, plus `setup`, `team-check`, `matchup`, `waiver`, `trade`) exist as a Claude plugin. The `outlook` skill and the matchup skill's scenario and daily-lineup options exist; draft help is not built. To try the plugin: `/plugin marketplace add danielshenmuan/fantasy-basketball-analyst`, then install `fantasy-basketball-analyst`.
+**Status:** works for head-to-head category, head-to-head points and roto leagues. The engine, the data file (published nightly) and seven read-only skills exist as one Claude plugin. Draft help is not built. To try the plugin: `/plugin marketplace add danielshenmuan/fantasy-basketball-analyst`, then install `fantasy-basketball-analyst`.
+
+## Supported league formats
+
+- **Head-to-head categories.** The standard nine (PTS, REB, AST, STL, BLK, 3PM, FG%, FT%, TO) or any list of box-score categories: MIN, FGM, FGA, FG%, FTM, FTA, FT%, 3PM, 3PA, 3P%, PTS, REB, OREB, DREB, AST, STL, BLK, TO, PF, A/T, double-doubles and triple-doubles. Any other category is refused by name. Ties are reported as ties.
+- **Head-to-head points.** The league's own stat weights, including missed shots. Technical fouls, flagrant fouls, ejections and quadruple-doubles are not tracked: they are left out and the output says `NOT SCORED` (about 0.4% of a typical week's points).
+- **Roto** (season-long rotisserie). Expected final roto points and the chance of each finishing place for the rest of the season. No weekly matchup or outlook, since roto has no weekly winner.
+
+## What each skill does
+
+- **`analyst`**: the single entry point. Reads your saved league card, asks at most one question, and runs the right skill below.
+- **`setup`**: reads your league (Yahoo, ESPN, or pasted text), confirms the settings and roster with you, runs a first team check and saves a league card.
+- **`team-check`**: where your team is strong or weak. Each category is rated elite, strong, neutral or weak against simulated leagues of your size, with a win chance for each category and the week. In a points league: where your expected week points sit. In roto: expected final points and finishing chances.
+- **`matchup`**: this week against your real opponent, counting each player's real games from the NBA schedule. Win, tie and loss chances for the week and each category. Handles a week already under way, lineup slots, injury scenarios, and daily lineups and streaming in daily-lock leagues.
+- **`waiver`**: ranks each pickup (with its best drop) by how much it changes your weekly win chance, or in roto your expected final points. Respects your add limit and IL slots.
+- **`trade`**: scores a trade by how it changes your weekly win chance (and the other team's, when their roster is known), and can search one-for-one offers. In roto: the change in expected final points for both sides.
+- **`outlook`**: rest of season and playoffs for head-to-head leagues. Projected wins, playoff chance, seed chances and title chance, and how a move changes them.
+
+Every number is measured: a move's value is the difference between two simulations. The skills add no advice that was not measured.
+
+## Limits, stated plainly
+
+- **Win chances in the tails are too confident.** In a back-test on 2025-26, a quoted 90-100% won about 81% and a quoted 80-90% about 70%. Close calls (40-60%) are fine. The cause is games missed to injury and rest, which the engine does not model. See [docs/calibration.md](docs/calibration.md).
+- **Roto is checked on simulated leagues only**, not a real roto league. The highest first-place chances are overconfident. See [docs/roto-method.md](docs/roto-method.md).
+- **Not modelled:** future injuries, the opponent's moves, and (in roto) bench and daily lineup limits, games-played caps and positions.
+
+## Not built yet
+
+- **Draft help** (issue #11): designed, not built.
+- **NBA Cup games with teams still TBD** (issue #8): knockout games whose teams are not decided yet have no team in the schedule, so some teams' game counts for that week may be low. The output warns (`schedule_incomplete`); the counts fill in once a source names the teams.
 
 ## Layout
 
-- `engine/`: TypeScript engine (league baselines, simulated-league benchmark, team assessment) with tests. `bun test` runs them; `bun run build` writes the single-file script below. It also holds the weekly head-to-head matchup simulation and move scoring, used by the `matchup`, `waiver` and `trade` skills.
-- `skills/`: the agent skills, packaged as one Claude plugin (`.claude-plugin/`). `analyst` is the entry point: it reads your saved league card, asks at most one question and runs the right skill below; `analyst/reading-a-league.md` is the shared guide for reading a league automatically (Yahoo pages, ESPN data endpoints, and the fallback ladder down to pasted text). `setup` reads a league and saves a league card; `team-check` is the category health check (`scripts/analyze.mjs` is the engine bundled into one dependency-free file that runs on Node). `matchup`, `waiver` and `trade` score a move by what it does to your weekly win chance.
-
-## What it will do
-
-- **Team health check:** each category rated elite, strong, neutral or weak against a simulated league of your size.
-- **Weekly matchup:** your chance to win each category and the week against your real opponent, counting each player's real games from the NBA schedule. See [docs/matchup-simulation.md](docs/matchup-simulation.md).
-- **Pickups and trades:** each add, drop or trade is scored by how much it changes your chance to win a week (and the other team's, for a trade). No opinions: every number is the difference between two simulations. See [docs/matchup-simulation.md](docs/matchup-simulation.md).
-- **Honest about uncertainty:** rookies, injured players and small samples are flagged, not guessed silently.
+- `engine/`: TypeScript engine with tests. `bun test` runs them; `bun run build` writes the single-file script `skills/team-check/scripts/analyze.mjs` (dependency-free, runs on Node). It holds league baselines, the simulated-league benchmark, the weekly matchup simulation for any category list and points, the roto projection, move scoring and the season outlook.
+- `skills/`: the agent skills, packaged as one Claude plugin (`.claude-plugin/`). `analyst/reading-a-league.md` is the shared guide for reading a league automatically (Yahoo pages, ESPN data endpoints, and the fallback ladder down to pasted text).
+- `docs/`: how it works and how well. [matchup-simulation.md](docs/matchup-simulation.md) (the weekly model, any category list, points, live score, daily vs weekly), [calibration.md](docs/calibration.md), [daily-vs-weekly.md](docs/daily-vs-weekly.md), [team-check-bands.md](docs/team-check-bands.md), [roto-method.md](docs/roto-method.md), and design decisions in `docs/adr/`.
 
 ## Data
 
