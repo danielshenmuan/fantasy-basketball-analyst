@@ -97,9 +97,35 @@ export interface DailyOutput {
    * a real opponent roster.
    */
   games_by_day: { date: string; you: number; opponent?: number }[];
+  /**
+   * The daily lineup card's grid: each of your players on each day left, on the plain roster (no forced starts or benches, no
+   * streamer) with the lineup set on the site where one was given, exactly as `baseline_week_win_pct` and `games_by_day` field
+   * it. Additive: no number depends on it. A day's counted cells add up to `games_by_day` for that day.
+   */
+  lineup_grid: LineupGrid;
   /** Category leagues: whole percent of these simulated weeks you win each category (the card's rows, beside the headline). */
   categories_pct?: Record<string, number>;
   notes: string[];
+}
+
+/** Where one player stands on one day of the lineup grid. */
+export interface LineupCell {
+  /**
+   * counted: plays and is placed in a counted slot. not_counted: has a game but no counted slot is left for him (or the lineup
+   * set on the site leaves him out). no_game: his team does not play. out: his team plays but he does not (injured list, an
+   * injury window read from the league page, or the user's scenario).
+   */
+  state: "counted" | "not_counted" | "no_game" | "out";
+  /** The slot he fills when counted and the league has named slots. */
+  slot?: string;
+  /** In the lineup set on the site that day (only when `daily.set_lineup` has that day). */
+  in_set_lineup?: true;
+}
+export interface LineupGrid {
+  /** The days left, as `days`. */
+  dates: string[];
+  /** Your players in roster order, one cell per date. */
+  players: { name: string; cells: LineupCell[] }[];
 }
 
 export interface SetVsBest {
@@ -240,7 +266,7 @@ export function runDaily<T>(
   });
   const out: DailyOutput = {
     from: days[0]!, days, label: "week win chance with daily lineups", baseline_week_win_pct: Math.round(baseEval.win * 100), likely_final: {}, share_left: Math.round(baseEval.share * 100) / 100,
-    rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never, games_by_day: [],
+    rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never, games_by_day: [], lineup_grid: undefined as never,
   };
   if (out.rough) notes.push("Less than a third of the lineup's games are left. Luck was measured on whole weeks and scaled down for the part left, so these numbers are rougher.");
 
@@ -285,6 +311,20 @@ export function runDaily<T>(
     const all: string[] = [];
     for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) all.push(x);
     out.games_by_day = all.map((date) => ({ date, you: pickDay(base, date).length, ...(orows ? { opponent: pickDay(orows, date, false).length } : {}) }));
+    const picksByDay = days.map((date) => new Map(pickDay(base, date).map((p) => [p.player.r, p.slot] as const)));
+    out.lineup_grid = {
+      dates: days,
+      players: base.map((r) => ({
+        name: r.entry.name,
+        cells: days.map((date, i): LineupCell => {
+          const picked = picksByDay[i]!;
+          const w = r.dates.get(date);
+          const state: LineupCell["state"] = picked.has(r) ? "counted" : w === undefined ? "no_game" : !r.active || w === 0 ? "out" : "not_counted";
+          const slot = picked.get(r);
+          return { state, ...(slot ? { slot } : {}), ...(mySet.get(date)?.has(r.entry.id) ? { in_set_lineup: true as const } : {}) };
+        }),
+      })),
+    };
     for (const [k, v] of savedS) starts.set(k, v);
     for (const [k, v] of savedB) benches.set(k, v);
     out.compare_with_weekly = cmp;

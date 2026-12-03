@@ -4,6 +4,8 @@ import { renderMatchupCard, renderTeamCheckCard, renderTradeCard, type MatchupCa
 import { renderWaiverCard, type WaiverCard } from "./card-waiver";
 import { analyzeLeague, type AnalyzeInput } from "./analyze";
 import { renderOutlookCard, type OutlookCard } from "./card-outlook";
+import { renderLineupCard, type LineupCard } from "./card-lineup";
+import { renderRotoTradeCard, renderRotoWaiverCard, type RotoTradeCard, type RotoWaiverCard } from "./card-roto";
 import type { Snapshot } from "./snapshot";
 
 const USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--input <request.json>]
@@ -11,10 +13,11 @@ Reads a request as JSON from --input or stdin:
   {"league":{"teams":12,"roster_spots":13},"roster":[{"name":"Nikola Jokic"},{"name":"Max Strus","status":"IL"}]}
 Prints the team assessment as JSON.
   --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
+  --lineup-card-html <file>  also write the daily lineup card (an HTML fragment) to <file>, when the matchup has a daily section.
   --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.
-  --trade-card-html <file>  also write the trade card (an HTML fragment) to <file>, when the request has a trade.
+  --trade-card-html <file>  also write the trade card (an HTML fragment) to <file>, when the request has a trade (roto too).
   --outlook-card-html <file>  also write the outlook card (an HTML fragment) to <file>, when the request has an outlook.
-  --waiver-card-html <file>  also write the waiver card (an HTML fragment) to <file>, when the request has a waiver (head-to-head only).`;
+  --waiver-card-html <file>  also write the waiver card (an HTML fragment) to <file>, when the request has a waiver (roto too).`;
 
 async function loadSnapshot(src: string): Promise<Snapshot> {
   if (!src.startsWith("https://")) return JSON.parse(readFileSync(src, "utf8")) as Snapshot;
@@ -44,6 +47,12 @@ try {
       if (!card) throw new Error("--card-html needs a request with a matchup");
       writeFileSync(cardPath, renderMatchupCard(card) + "\n");
     }
+    const lineupCardPath = arg("--lineup-card-html");
+    if (lineupCardPath) {
+      const card = (out as { matchup?: { lineup_card?: LineupCard } }).matchup?.lineup_card;
+      if (!card) throw new Error("--lineup-card-html needs a matchup with a daily section (matchup.daily, in a daily-lock league)");
+      writeFileSync(lineupCardPath, renderLineupCard(card) + "\n");
+    }
     const teamCardPath = arg("--team-card-html");
     if (teamCardPath) {
       const card = (out as { team_card?: TeamCheckCard }).team_card;
@@ -52,9 +61,9 @@ try {
     }
     const tradeCardPath = arg("--trade-card-html");
     if (tradeCardPath) {
-      const card = (out as { trade?: { card?: TradeCard } }).trade?.card;
-      if (!card) throw new Error("--trade-card-html: this request has no trade card (roto trades have none)");
-      writeFileSync(tradeCardPath, renderTradeCard(card) + "\n");
+      const card = (out as { trade?: { card?: TradeCard | RotoTradeCard } }).trade?.card;
+      if (!card) throw new Error("--trade-card-html: this request has no trade card");
+      writeFileSync(tradeCardPath, (card.kind === "roto-trade" ? renderRotoTradeCard(card) : renderTradeCard(card)) + "\n");
     }
     const outlookCardPath = arg("--outlook-card-html");
     if (outlookCardPath) {
@@ -64,9 +73,9 @@ try {
     }
     const waiverCardPath = arg("--waiver-card-html");
     if (waiverCardPath) {
-      const card = (out as { waiver?: { card?: WaiverCard } }).waiver?.card;
-      if (!card) throw new Error("--waiver-card-html: this request has no waiver card (roto waivers have none)");
-      writeFileSync(waiverCardPath, renderWaiverCard(card) + "\n");
+      const card = (out as { waiver?: { card?: WaiverCard | RotoWaiverCard } }).waiver?.card;
+      if (!card) throw new Error("--waiver-card-html: this request has no waiver card");
+      writeFileSync(waiverCardPath, (card.kind === "roto-waiver" ? renderRotoWaiverCard(card) : renderWaiverCard(card)) + "\n");
     }
     console.log(JSON.stringify(out, null, 2));
   }

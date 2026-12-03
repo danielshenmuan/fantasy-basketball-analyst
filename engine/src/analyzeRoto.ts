@@ -4,6 +4,7 @@ import { availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availab
 import { asFraction } from "./banked";
 import { estimateAverages, seasonLabel, startYear } from "./history";
 import type { Entry } from "./moves";
+import { buildRotoTradeCard, buildRotoWaiverCard } from "./card-roto";
 import { expectedShare, prepareRoto, rotoPoints, ROTO_CURRENT_K, type RotoPlayer, type RotoResult, type RotoTeam, type RotoBanked } from "./roto";
 import { gameDays, historyOf, type Snapshot, type SnapshotPlayer } from "./snapshot";
 import type { Band, SeasonAverages } from "./types";
@@ -63,10 +64,10 @@ export interface RotoOutput {
     categories: RotoCategoryRow[];
     table: RotoTableRow[];
   };
-  waiver?: { baseline: RotoFinish; moves: RotoMove[]; none_improve: boolean; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number } };
+  waiver?: { baseline: RotoFinish; moves: RotoMove[]; none_improve: boolean; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number }; /** The numbers the roto waiver card shows (see card-roto.ts); `--waiver-card-html <file>` renders it. */ card?: import("./card-roto").RotoWaiverCard };
   /** The numbers the team-check card shows (see card.ts). */
   team_card?: import("./card").TeamCheckCard;
-  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number } };
+  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number }; /** The numbers the roto trade card shows (see card-roto.ts); `--trade-card-html <file>` renders it. */ card?: import("./card-roto").RotoTradeCard };
 }
 
 const band = (frac: number): Band => (frac >= 0.85 ? "elite" : frac >= 0.6 ? "strong" : frac >= 0.4 ? "neutral" : "weak");
@@ -304,6 +305,7 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...(wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {}) };
   }
 
+  let tradeNames: { give: string[]; get: string[] } | undefined;
   if (input.trade && moveSim && moveBase) {
     const t = input.trade;
     const partnerIdx = standings.findIndex((s) => s.team === t.partner);
@@ -312,6 +314,7 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     const tNames: NameResult[] = [];
     const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx);
     names.push(...tNames);
+    tradeNames = { give: give.map((e) => e.name), get: get.map((e) => e.name) };
     checkTradeSides(give, get, new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, estimated, []).map((e) => e.id)));
     const wanted = (list: Entry[], from: Entry[], team: string) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
     out.warnings.push(...wanted(get, entries[partnerIdx]!, teams[partnerIdx]!.name));
@@ -334,6 +337,8 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
   }
 
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
+  if (out.waiver) out.waiver.card = buildRotoWaiverCard(out, input.team_name);
+  if (out.trade) out.trade.card = buildRotoTradeCard(out, tradeNames!.give, tradeNames!.get);
   return out;
 }
 

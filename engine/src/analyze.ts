@@ -16,6 +16,7 @@ import {
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
+import { buildLineupCard } from "./card-lineup";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
@@ -309,6 +310,8 @@ export interface MatchupOutput {
   week_tie_prob: number;
   /** The numbers an inline visual shows (see card.ts); `--card-html <file>` renders it. */
   card: import("./card").MatchupCard;
+  /** Daily-lock leagues (with `matchup.daily`): the daily lineup card, each player on each day left (see card-lineup.ts); `--lineup-card-html <file>` renders it. */
+  lineup_card?: import("./card-lineup").LineupCard;
   names: NameResult[];
   assumptions: string[];
 }
@@ -774,7 +777,10 @@ function runMatchup(
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: false, categoryOrder: [...CATEGORIES], ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
   });
-  return { ...out, card };
+  const lineup_card = daily
+    ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
+    : undefined;
+  return { ...out, card, ...(lineup_card ? { lineup_card } : {}) };
 }
 
 /** Everyone in the snapshot estimated the same way as in the team assessment, with a ranking value. */

@@ -68,12 +68,14 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 ## Show the trade card (where the chat app can draw it)
 
-Add `--trade-card-html card.html` to the command above: the script still prints the JSON, and also writes the trade card, a self-contained HTML fragment, to that file. Head-to-head only: roto trades have no card.
+Add `--trade-card-html card.html` to the command above: the script still prints the JSON, and also writes the trade card, a self-contained HTML fragment, to that file. Roto trades have a card too (below).
 
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`trade.card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
 
 What it shows, for one trade: "You give" and "You get" with the league format (`9 categories`, the count of a custom list or `points`, with `daily lineups` in a daily-lock league); in a daily-lock league, one line naming who the roster-size rule drops or how many open spots it fills with replacement-level players (`roster_rule`); the change in the user's week win chance over the rest of the season, signed, with before → after, and beside it the same for the next weeks (`next_weeks`) and, only when the user stated a punt, the punt fit labelled "your stated punt"; the other team's change when their roster was given; one bar per category in the league's order, diverging from the centre (right and green: the category's win chance goes up; left and red: it goes down) with its signed change, or in a points league the change in expected week points and in the margin against typical teams; and only the notes that change what a number means (players left out, an unfinished schedule, a required slot left empty). For a search: at most five offers in the engine's order, each "give → get" with its rest-of-season and next-weeks change.
+
+In a roto league the card shows, for the trade with the named partner: "You give" and "You get"; the change in the user's expected final roto points, signed, with before → after; the expected place out of the league's teams, before → after (green when it moves toward first); the chance to finish first and in the top few, before → after; the partner's change in expected roto points; with a stated punt, the punt fit in roto points; and one bar per category in the league's order, diverging from the centre, with the change in expected roto points in that category.
 
 ## Read the result
 

@@ -68,12 +68,14 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 ## Show the waiver card (where the chat app can draw it)
 
-Add `--waiver-card-html card.html` to the command above: the script still prints the JSON, and also writes the waiver card, a self-contained HTML fragment, to that file. Head-to-head only: roto waivers have no card.
+Add `--waiver-card-html card.html` to the command above: the script still prints the JSON, and also writes the waiver card, a self-contained HTML fragment, to that file. Roto waivers have a card too (below).
 
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`waiver.card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
 
 What it shows: the team name (send `team_name` in the request, as the league shows it), the league format (`9 categories`, the count of a custom list or `points`, with `daily lineups` in a daily-lock league) and the horizon the numbers cover (`this week`, `this matchup period`, or `next 2 weeks`); the week win chance as the roster stands, and beside it, only when the user stated a punt, the same with the punt counted as lost; then at most six pickups in the engine's own order, each "Add X → drop Y" (or "open roster spot"), its signed change in week win chance as a bar from zero, the added player's games in the first week or period, and the one or two categories the move changes most (in a points league, the change in expected week points instead), with the punt fit when a punt was stated. A line counts any further ranked moves, and one says how many candidates were left out because their best move adds nothing to the win chance or would leave a required lineup slot empty. When no move helps, the card says "No pickup raises your win chance" for the horizon, with no list. In a daily-lock league every number on it is the day-by-day one.
+
+In a roto league the card covers the rest of the season: the team as it stands (expected roto points, expected place, chance to finish first and in the top few, and, with a stated punt, the expected roto points with the punt left out); then at most six pickups that raise expected roto points, in the engine's order, each "Add X → drop Y" (or "open roster spot") with its change in expected roto points as a bar, the change in the chance to finish first and in the top few (percentage points), and the one or two categories it changes most (expected roto points); a line counts further ranked pickups and one the candidates whose best move adds nothing. When none helps, the card says "No pickup raises your expected roto points" with no list.
 
 ## Read the result
 

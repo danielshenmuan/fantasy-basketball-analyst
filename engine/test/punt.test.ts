@@ -119,7 +119,8 @@ describe("punt fit: roto", () => {
   test("trade: roto points with the punted categories left out of your total, beside the overall numbers", () => {
     const t0 = run(input({ trade: { partner: "Team 2", give: [{ name: rosters[0]![0]! }], get: [{ name: rosters[1]![0]! }] } })).trade!;
     const t = run(input({ trade: { partner: "Team 2", give: [{ name: rosters[0]![0]! }], get: [{ name: rosters[1]![0]! }], punt: ["FT%", "TO"] } })).trade!;
-    expect(strip(t)).toEqual(t0);
+    // The card shows the punt fit beside the same overall numbers.
+    expect(strip({ ...t, card: { ...t.card!, punt: undefined } })).toEqual({ ...t0, card: { ...t0.card!, punt: undefined } });
     const p = t.you.punt_fit!;
     expect(p.punted).toEqual(["FT%", "TO"]);
     expect(p.expected_points_before).toBeLessThan(t.you.before.expected_points);

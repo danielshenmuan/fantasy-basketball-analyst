@@ -99,6 +99,12 @@ Add `--card-html card.html` to the command above: the script still prints the JS
 
 What it shows: the week and opponent with the live-score label (`exact`, `estimated` or `fresh-week`); the headline week win chance (with daily lineups in a daily-lineup league); the most likely final category score, or expected points in a points league; games left (you, them); each category's win chance (green at 60% or more, red at 40% or less, gray between); and a strip of the period's days with games per day (you / them), past days marked done and today highlighted.
 
+### The daily lineup card (daily-lock leagues)
+
+When the user asks who to start, how their lineups look each day, or who sits on which day, and the request has `matchup.daily`, also add `--lineup-card-html lineup.html`. Send `team_name` in the request (a label only). Show it **under the matchup card**, the same way: the fragment exactly as written where the chat app draws visuals, nothing elsewhere (`matchup.lineup_card` in the JSON holds the same numbers; `matchup.daily.lineup_grid` is the grid it reads).
+
+What it shows: one row per player on the roster and one column per day left in the matchup period (fourteen in a two-week period, compressed to fit); each cell is **counted** (plays and is placed in a counted slot, with the slot when the league has named slots), **plays, not counted** (has a game but no counted slot is left for him, or the lineup set on the site leaves him out), **no game**, or **out** (on the injured list, out under an injury status read from the league page, or under the user's scenario); a ring marks players in the lineup the user set on the site, when `daily.set_lineup` was sent, so a set player with no game stands out. The bottom row counts the players counted each day: the same numbers as the matchup card's day strip. When a set lineup plays fewer games than the best lineup each day, the card says both (from `set_vs_best`). It is the lineup the engine fields for the week win chance with daily lineups: forced starts and benches are not applied to it, and it says so when they were sent. Describe it in words; never call a cell a recommendation to start or sit anyone beyond what it shows, and never set a lineup.
+
 ## Read the result
 
 Look at the `matchup` object:

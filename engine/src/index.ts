@@ -21,3 +21,6 @@ export type { DailyInput, DailyOutput } from "./daily";
 export { buildMatchupCard, renderMatchupCard, buildTeamCheckCard, renderTeamCheckCard, buildTradeCard, renderTradeCard, likelyScore, toneOf, type MatchupCard, type TeamCheckCard, type TradeCard } from "./card";
 export { buildOutlookCard, renderOutlookCard, type OutlookCard } from "./card-outlook";
 export { buildWaiverCard, renderWaiverCard, type WaiverCard } from "./card-waiver";
+export { buildLineupCard, renderLineupCard, type LineupCard } from "./card-lineup";
+export { buildRotoTradeCard, buildRotoWaiverCard, renderRotoTradeCard, renderRotoWaiverCard, type RotoTradeCard, type RotoWaiverCard } from "./card-roto";
+export type { LineupGrid, LineupCell } from "./daily";
