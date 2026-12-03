@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fx from "./fixtures/players-2025-26.json";
 import { analyzeLeague, type AnalyzeInput, type PlayerSeason, type Snapshot } from "../src";
 import type { RotoOutput } from "../src/analyzeRoto";
-import { renderRotoTradeCard, renderRotoWaiverCard } from "../src";
+import { renderRotoTradeCard, renderRotoWaiverCard, renderRotoStandingsCard } from "../src";
 
 const fixture = fx.players as unknown as PlayerSeason[];
 const TEAMS = ["ATL", "BOS", "BKN", "CHA", "CHI", "CLE", "DAL", "DEN", "DET", "GSW", "HOU", "IND", "LAC", "LAL", "MEM", "MIA", "MIL", "MIN", "NOP", "NYK", "OKC", "ORL", "PHI", "PHX", "POR", "SAC", "SAS", "TOR", "UTA", "WAS"];
@@ -114,5 +114,37 @@ describe("roto waiver card", () => {
     expect(html).toContain(`Add ${star.replace(/'/g, "&#39;")}`);
     expect(html).not.toMatch(/<script|gradient|box-shadow|text-shadow|https?:/);
     expect(html.toLowerCase()).not.toMatch(/fantasy value|simulat|seed|source|snapshot|footer/);
+  });
+});
+
+describe("roto standings card", () => {
+  const o = run(input(true));
+  const c = o.standings_card!;
+  test("one row per team, sorted by expected place, each with the engine's own numbers", () => {
+    expect(c.kind).toBe("roto-standings");
+    expect(c.rows.length).toBe(S);
+    expect(c.rows.map((r) => r.expected_place)).toEqual([...c.rows.map((r) => r.expected_place)].sort((a, b) => a - b));
+    for (const r of c.rows) {
+      const t = o.team_check.table.find((x) => x.team === r.team)!;
+      expect(r).toEqual({ team: t.team, me: t.team === o.team_check.team, current_points: t.current_points, expected_points: t.expected_points, expected_place: t.expected_place, first_pct: t.first_pct, top_pct: t.top_pct });
+    }
+    expect(c.header).toEqual({ teams: S, categories: 9, top: o.basis.top });
+    expect(c.max_points).toBe(S * 9);
+  });
+  test("the user's team is the one highlighted row", () => {
+    expect(c.rows.filter((r) => r.me).map((r) => r.team)).toEqual([o.team_check.team]);
+    const html = renderRotoStandingsCard(c);
+    expect(html.match(/class="fa-t fa-me"/g)!.length).toBe(1);
+  });
+  test("render: a bar per team for expected points, no footer, no Fantasy Value, no gradients or shadows", () => {
+    const html = renderRotoStandingsCard(c);
+    expect(html.match(/class="fa-track"/g)!.length).toBe(S);
+    for (const r of c.rows) expect(html).toContain(`${r.first_pct.toFixed(1)}%`);
+    const body = html.replace(/<style>.*?<\/style>/s, "").toLowerCase();
+    for (const w of ["simulat", "seed", "source", "measured", "fantasy value", "sims"]) expect(body).not.toContain(w);
+    expect(html).not.toMatch(/gradient|box-shadow/);
+  });
+  test("estimated shooting totals are a note, as on the other roto cards", () => {
+    expect(run(input(false)).standings_card!.notes).toEqual(["Shooting totals so far are estimated from the league's percentages."]);
   });
 });

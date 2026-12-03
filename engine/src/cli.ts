@@ -6,6 +6,8 @@ import { analyzeLeague, type AnalyzeInput } from "./analyze";
 import { renderOutlookCard, type OutlookCard } from "./card-outlook";
 import { renderLineupCard, type LineupCard } from "./card-lineup";
 import { renderRotoTradeCard, renderRotoWaiverCard, type RotoTradeCard, type RotoWaiverCard } from "./card-roto";
+import { renderStreamingCard, type StreamingCard } from "./card-streaming";
+import { renderRotoStandingsCard, type RotoStandingsCard } from "./card-standings";
 import type { Snapshot } from "./snapshot";
 
 const USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--input <request.json>]
@@ -17,7 +19,9 @@ Prints the team assessment as JSON.
   --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.
   --trade-card-html <file>  also write the trade card (an HTML fragment) to <file>, when the request has a trade (roto too).
   --outlook-card-html <file>  also write the outlook card (an HTML fragment) to <file>, when the request has an outlook.
-  --waiver-card-html <file>  also write the waiver card (an HTML fragment) to <file>, when the request has a waiver (roto too).`;
+  --waiver-card-html <file>  also write the waiver card (an HTML fragment) to <file>, when the request has a waiver (roto too).
+  --streaming-card-html <file>  also write the streaming card (an HTML fragment) to <file>: from matchup.daily.stream, else from waiver.adds_left.
+  --standings-card-html <file>  also write the roto standings card (an HTML fragment) to <file>, in a roto league.`;
 
 async function loadSnapshot(src: string): Promise<Snapshot> {
   if (!src.startsWith("https://")) return JSON.parse(readFileSync(src, "utf8")) as Snapshot;
@@ -76,6 +80,19 @@ try {
       const card = (out as { waiver?: { card?: WaiverCard | RotoWaiverCard } }).waiver?.card;
       if (!card) throw new Error("--waiver-card-html: this request has no waiver card");
       writeFileSync(waiverCardPath, (card.kind === "roto-waiver" ? renderRotoWaiverCard(card) : renderWaiverCard(card)) + "\n");
+    }
+    const streamingCardPath = arg("--streaming-card-html");
+    if (streamingCardPath) {
+      const o = out as { matchup?: { streaming_card?: StreamingCard }; waiver?: { streaming_card?: StreamingCard } };
+      const card = o.matchup?.streaming_card ?? o.waiver?.streaming_card;
+      if (!card) throw new Error("--streaming-card-html needs matchup.daily.stream (a daily-lock matchup) or waiver.adds_left");
+      writeFileSync(streamingCardPath, renderStreamingCard(card) + "\n");
+    }
+    const standingsCardPath = arg("--standings-card-html");
+    if (standingsCardPath) {
+      const card = (out as { standings_card?: RotoStandingsCard }).standings_card;
+      if (!card) throw new Error("--standings-card-html needs a roto league (league.format \"roto\")");
+      writeFileSync(standingsCardPath, renderRotoStandingsCard(card) + "\n");
     }
     console.log(JSON.stringify(out, null, 2));
   }

@@ -9,6 +9,7 @@ import {
 } from "./analyze";
 import { addDays, gamesWithAvailability } from "./availability";
 import { buildLineupCard } from "./card-lineup";
+import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
 import { PERIOD_LUCK_NOTE } from "./period";
 import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
@@ -61,6 +62,8 @@ export interface AnyMatchupOutput {
   card: import("./card").MatchupCard;
   /** Daily-lock leagues (with `matchup.daily`): the daily lineup card, each player on each day left (see card-lineup.ts); `--lineup-card-html <file>` renders it. */
   lineup_card?: import("./card-lineup").LineupCard;
+  /** With `matchup.daily.stream`: the streaming card, the engine's best streamer for the week (see card-streaming.ts); `--streaming-card-html <file>` renders it. */
+  streaming_card?: import("./card-streaming").StreamingCard;
   names: NameResult[];
   assumptions: string[];
 }
@@ -438,5 +441,8 @@ function runAnyMatchup(
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
     : undefined;
-  return { ...out, card, ...(lineup_card ? { lineup_card } : {}) };
+  const streaming_card = daily
+    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0 })
+    : undefined;
+  return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }

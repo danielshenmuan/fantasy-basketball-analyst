@@ -77,6 +77,12 @@ What it shows: the team name (send `team_name` in the request, as the league sho
 
 In a roto league the card covers the rest of the season: the team as it stands (expected roto points, expected place, chance to finish first and in the top few, and, with a stated punt, the expected roto points with the punt left out); then at most six pickups that raise expected roto points, in the engine's order, each "Add X → drop Y" (or "open roster spot") with its change in expected roto points as a bar, the change in the chance to finish first and in the top few (percentage points), and the one or two categories it changes most (expected roto points); a line counts further ranked pickups and one the candidates whose best move adds nothing. When none helps, the card says "No pickup raises your expected roto points" with no list.
 
+### The streaming card (best use of adds)
+
+When the user asks how to use their adds, about streaming, or which moves to make with the adds left this week, and the request has `waiver.adds_left`, also add `--streaming-card-html streaming.html` and show it **under the waiver card**, the same way: the fragment exactly as written where the chat app draws visuals, nothing elsewhere (`waiver.streaming_card` in the JSON holds the same numbers; `waiver.best_use_of_adds` is what it reads). Not in roto (no weekly adds model there).
+
+What it shows: the week win chance as the roster stands → with the engine's group of adds (`best_use_of_adds`), with the signed change in points, over the same horizon as the waiver card; with a stated punt, the same with the punt counted as lost; the moves in the engine's order, each "Add X → drop Y" (or "open roster spot") with the added player's games in the first week or period; adds used vs adds left in the pill. When no add is left, or the group of adds does not raise the win chance, it says so plainly and shows no moves. It is advice: the user makes the moves on the league site; never make them for them. For streaming day by day in a daily-lock league, the `matchup` skill's streaming card gives the add day and the days the player plays.
+
 ## Read the result
 
 Look at the `waiver` object:

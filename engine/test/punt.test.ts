@@ -62,8 +62,8 @@ describe("punt fit: standard nine categories", () => {
   test("waiver: same ranking, punt fit on each move and the baseline", () => {
     const w0 = analyze({ league, roster, waiver: { ...common, candidates, adds_left: 1 } }, snapshot).waiver!;
     const w = analyze({ league, roster, waiver: { ...common, candidates, adds_left: 1, punt: ["FT%", "TO"] } }, snapshot).waiver!;
-    // The card shows punt fit, so it differs; every other field is the same.
-    expect({ ...strip(w), assumptions: [], card: undefined }).toEqual({ ...w0, assumptions: [], card: undefined });
+    // The cards show punt fit, so they differ; every other field is the same.
+    expect({ ...strip(w), assumptions: [], card: undefined, streaming_card: undefined }).toEqual({ ...w0, assumptions: [], card: undefined, streaming_card: undefined });
     expect(w.assumptions.join(" ")).toMatch(/stated strategy, not a finding/);
     expect(w.punt_fit!.punted).toEqual(["FT%", "TO"]);
     expect(w.punt_fit!.baseline_week_win_pct).toBeLessThanOrEqual(w.baseline_week_win_pct);

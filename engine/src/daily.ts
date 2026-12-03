@@ -67,6 +67,10 @@ export interface DailyOutput {
   changes?: { label: string; week_win_pct: number; delta_points: number }[];
   streaming?: {
     adds_left?: number;
+    /** The day the add is made (the first day a streamer can play): `as_of`, or the first day modelled when that is later. */
+    add_date: string;
+    /** The week win chance the streaming changes are measured against (`delta_points` is each move's week win chance minus this, unrounded). */
+    baseline_week_win_pct: number;
     moves: { add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean }[];
   };
   /**
@@ -418,6 +422,7 @@ export function runDaily<T>(
     }).sort((x, y) => y.win - x.win);
     out.streaming = {
       ...(s.adds_left !== undefined ? { adds_left: s.adds_left } : {}),
+      add_date: firstAdd, baseline_week_win_pct: Math.round(ref * 100),
       moves: top.map((f) => ({
         add: f.add, drop: f.drop, days_played: f.days_played, week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0,

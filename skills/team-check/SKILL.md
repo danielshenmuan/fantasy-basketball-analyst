@@ -50,6 +50,12 @@ Add `--team-card-html card.html` to the command above: the script still prints t
 
 What it shows: the team name with the league format (`9 categories`, the count of a custom list, `points` or `roto`); the chance to win a typical week (in roto, the expected place with roto points now and expected and the first and top-few chances); in a points league, expected week points against a typical team; one row per category in the league's order with its band (elite, strong, neutral, weak) and its percentile (in roto, expected roto points), or one row for week points in a points league; and only the notes that change what a number means (players left out, IL players, an unfinished schedule, scoring the model does not count).
 
+### The roto standings card (roto leagues)
+
+In a roto league also add `--standings-card-html standings.html` and show it **under the team-check card**, the same way: the fragment exactly as written where the chat app draws visuals, nothing elsewhere (`standings_card` in the JSON holds the same numbers; `team_check.table` is what it reads).
+
+What it shows: every team in the league, one row each, sorted by expected final place: the expected place, the team, its roto points now, its expected final roto points as a bar (out of the most a team can score, teams × categories), and its chance to finish first and in the top few. The user's team is highlighted. When shooting totals so far were estimated from percentages, it says so. Quote other teams' numbers as given; never rank or judge them beyond what the table shows.
+
 ## Read the result
 
 - `ranking`: the league's categories from strongest to weakest, each with a band and a rounded percentile. Quote these, not the unrounded numbers elsewhere in the output.

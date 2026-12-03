@@ -60,7 +60,7 @@ export interface WaiverCardContext {
 
 const MAX_ROWS = 6;
 
-function horizonLabel(periodWeeks: number[]): string {
+export function horizonLabel(periodWeeks: number[]): string {
   const long = periodWeeks.some((w) => w !== 1);
   if (periodWeeks.length <= 1) return long ? "this matchup period" : "this week";
   return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;

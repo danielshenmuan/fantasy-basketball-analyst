@@ -1,0 +1,52 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Roto standings card sample</title><style>body{margin:0;padding:24px;background:#fafaf8}@media (prefers-color-scheme:dark){body{background:#141413}}</style></head><body>
+<div class="fa-card fa-wide"><style>.fa-card{--fa-bg:var(--color-background-primary,#ffffff);--fa-soft:var(--color-background-secondary,#f4f4f1);--fa-text:var(--color-text-primary,#1f1f1d);--fa-muted:var(--color-text-secondary,#6b6a66);--fa-line:var(--color-border-tertiary,#e3e2dd);--fa-win:var(--color-text-success,#2e7d4f);--fa-loss:var(--color-text-danger,#c0392b);--fa-even:var(--color-text-tertiary,#a3a29c);--fa-today:var(--color-text-info,#2f6fb5);
+font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color:var(--fa-text);background:var(--fa-bg);border:1px solid var(--fa-line);border-radius:var(--border-radius-lg,12px);padding:20px;max-width:560px;box-sizing:border-box;font-weight:400;line-height:1.4}
+@media (prefers-color-scheme:dark){.fa-card{--fa-bg:var(--color-background-primary,#1f1f1e);--fa-soft:var(--color-background-secondary,#2a2a28);--fa-text:var(--color-text-primary,#ecebe7);--fa-muted:var(--color-text-secondary,#a3a29c);--fa-line:var(--color-border-tertiary,#3a3a37);--fa-win:var(--color-text-success,#5fbf86);--fa-loss:var(--color-text-danger,#e8776b);--fa-even:var(--color-text-tertiary,#7a7974);--fa-today:var(--color-text-info,#6ea8e8)}}
+.fa-card *{box-sizing:border-box}
+.fa-card .fa-head{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px;color:var(--fa-muted)}
+.fa-card .fa-pill{font-size:12px;border:1px solid var(--fa-line);border-radius:999px;padding:2px 10px;white-space:nowrap}
+.fa-card .fa-big{font-size:44px;font-weight:500;line-height:1.1;margin:14px 0 2px}
+.fa-card .fa-label{font-size:14px;color:var(--fa-muted)}
+.fa-card .fa-sub{display:flex;gap:20px;flex-wrap:wrap;font-size:14px;margin:10px 0 16px}
+.fa-card .fa-sub b{font-weight:500}
+.fa-card .fa-rows{border-top:1px solid var(--fa-line);padding-top:12px;display:grid;grid-template-columns:auto 1fr auto;gap:8px 12px;align-items:center;font-size:13px}
+.fa-card .fa-track{height:8px;background:var(--fa-soft);border-radius:4px;overflow:hidden}
+.fa-card .fa-fill{height:100%;border-radius:4px}
+.fa-card .fa-win{background:var(--fa-win)}.fa-card .fa-loss{background:var(--fa-loss)}.fa-card .fa-even{background:var(--fa-even)}
+.fa-card .fa-pct{text-align:right;font-variant-numeric:tabular-nums;color:var(--fa-muted)}
+.fa-card .fa-points{border-top:1px solid var(--fa-line);padding-top:12px;display:flex;gap:24px;font-size:14px}
+.fa-card .fa-points div span{display:block;font-size:22px;font-weight:500}
+.fa-card .fa-days{display:grid;gap:4px;margin-top:16px}
+.fa-card .fa-day{border:1px solid var(--fa-line);border-radius:6px;padding:6px 2px;text-align:center;font-size:12px;font-variant-numeric:tabular-nums;min-width:0}
+.fa-card .fa-day small{display:block;color:var(--fa-muted);font-size:11px}
+.fa-card .fa-day.fa-done{color:var(--fa-muted);background:var(--fa-soft)}
+.fa-card .fa-day.fa-today{border-color:var(--fa-today);color:var(--fa-today);font-weight:500}
+.fa-card .fa-legend{margin-top:16px;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-legend+.fa-days{margin-top:6px}
+.fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
+@media (prefers-color-scheme:dark){.fa-card{--fa-win-bg:var(--color-background-success,#1e3326);--fa-loss-bg:var(--color-background-danger,#3a2320);--fa-win-line:var(--color-border-success,#2f5a3e)}}
+.fa-card .fa-rows.fa-team{grid-template-columns:auto auto 1fr auto}
+.fa-card .fa-rowlabel{font-size:12px;color:var(--fa-muted);margin:0 0 8px}
+.fa-card .fa-band{font-size:12px;border-radius:999px;padding:1px 8px;text-align:center;min-width:64px;border:1px solid transparent}
+.fa-card .fa-band-elite{background:var(--fa-win-bg);color:var(--fa-win)}
+.fa-card .fa-band-strong{color:var(--fa-win);border-color:var(--fa-win-line)}
+.fa-card .fa-band-neutral{background:var(--fa-soft);color:var(--fa-muted)}
+.fa-card .fa-band-weak{background:var(--fa-loss-bg);color:var(--fa-loss)}
+.fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-notes li+li{margin-top:4px}
+
+.fa-card.fa-wide{max-width:640px}
+.fa-card .fa-st{display:grid;grid-template-columns:auto minmax(0,1.3fr) auto minmax(90px,1fr) auto auto;gap:0;align-items:center;font-size:13px;margin-top:14px}
+.fa-card .fa-st>*{padding:7px 0 7px 12px;border-bottom:1px solid var(--fa-line);font-variant-numeric:tabular-nums}
+.fa-card .fa-st>:nth-last-child(-n+6){border-bottom:0}
+.fa-card .fa-st .fa-sth{font-size:12px;color:var(--fa-muted);padding-top:0}
+.fa-card .fa-st .fa-r{text-align:right}
+.fa-card .fa-st .fa-m{color:var(--fa-muted)}
+.fa-card .fa-st .fa-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fa-card .fa-st .fa-me{background:var(--fa-soft);font-weight:500}
+.fa-card .fa-st .fa-first{padding-left:8px}.fa-card .fa-st .fa-last{padding-right:8px}
+.fa-card .fa-st .fa-bar{display:flex;align-items:center;gap:8px}
+.fa-card .fa-st .fa-bar .fa-track{flex:1}
+.fa-card .fa-st .fa-fill.fa-mine{background:var(--fa-today)}
+</style><div class="fa-head"><span>Expected final standings</span><span class="fa-pill">roto, 10 teams, 9 categories</span></div><div class="fa-st"><span class="fa-sth fa-first">Expected place</span><span class="fa-sth">Team</span><span class="fa-sth fa-r">Points now</span><span class="fa-sth">Expected points</span><span class="fa-sth fa-r">First</span><span class="fa-sth fa-last fa-r">Top 3</span><span class="fa-first">1.5</span><span class="fa-t">Pick and Roll Call</span><span class="fa-r fa-m">62</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:70.7%"></div></div><span>63.6</span></div><span class="fa-r">72.6%</span><span class="fa-r fa-last">93.8%</span><span class="fa-first">4.4</span><span class="fa-t">Triple Threat</span><span class="fa-r fa-m">50</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:58.4%"></div></div><span>52.6</span></div><span class="fa-r">9.4%</span><span class="fa-r fa-last">45.9%</span><span class="fa-first">5.1</span><span class="fa-t">Splash Zone</span><span class="fa-r fa-m">52</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:56.4%"></div></div><span>50.8</span></div><span class="fa-r">5.7%</span><span class="fa-r fa-last">34.3%</span><span class="fa-first">5.3</span><span class="fa-t">Full Court Press</span><span class="fa-r fa-m">53</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:55.0%"></div></div><span>49.5</span></div><span class="fa-r">3.0%</span><span class="fa-r fa-last">28.7%</span><span class="fa-first fa-me">5.6</span><span class="fa-t fa-me">Glass Cleaners</span><span class="fa-r fa-m fa-me">40</span><div class="fa-bar fa-me"><div class="fa-track"><div class="fa-fill fa-mine" style="width:54.1%"></div></div><span>48.7</span></div><span class="fa-r fa-me">2.4%</span><span class="fa-r fa-last fa-me">24.6%</span><span class="fa-first">5.7</span><span class="fa-t">Downtown Dribblers</span><span class="fa-r fa-m">51.5</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:54.3%"></div></div><span>48.9</span></div><span class="fa-r">3.6%</span><span class="fa-r fa-last">26.9%</span><span class="fa-first">5.9</span><span class="fa-t">Fast Break Fund</span><span class="fa-r fa-m">46</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:53.2%"></div></div><span>47.9</span></div><span class="fa-r">1.4%</span><span class="fa-r fa-last">17.6%</span><span class="fa-first">6.5</span><span class="fa-t">And One</span><span class="fa-r fa-m">47</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:51.0%"></div></div><span>45.9</span></div><span class="fa-r">0.9%</span><span class="fa-r fa-last">13.5%</span><span class="fa-first">6.9</span><span class="fa-t">Paint Protectors</span><span class="fa-r fa-m">58</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:50.3%"></div></div><span>45.3</span></div><span class="fa-r">1.0%</span><span class="fa-r fa-last">11.3%</span><span class="fa-first">8</span><span class="fa-t">Bench Mob</span><span class="fa-r fa-m">35.5</span><div class="fa-bar"><div class="fa-track"><div class="fa-fill fa-even" style="width:46.4%"></div></div><span>41.8</span></div><span class="fa-r">0.1%</span><span class="fa-r fa-last">3.5%</span></div></div>
+</body></html>

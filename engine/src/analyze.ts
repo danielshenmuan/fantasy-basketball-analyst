@@ -17,6 +17,8 @@ import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
 import { buildLineupCard } from "./card-lineup";
+import { buildRotoStandingsCard } from "./card-standings";
+import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
@@ -179,7 +181,7 @@ export interface WaiverOutput {
   /** Open active roster spots after those moves: an add needs no drop while one is open. */
   open_spots: number;
   /** When `adds_left` was given: the best use of those adds, found by re-simulating the combined roster (never a sum of single moves). */
-  best_use_of_adds?: { adds_left: number; moves: { add: string; drop: string | null }[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number } };
+  best_use_of_adds?: { adds_left: number; /** add_games: the add's games in the first period of `weeks_used`, as `moves[].add_games`. */ moves: { add: string; drop: string | null; add_games: number }[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number } };
   /** Injury statuses read from the league page that changed a player's games, and tags counted as playing. */
   injury_notes: string[];
   /** True when a week in `weeks_used` still has schedule games with a team to be announced. */
@@ -188,6 +190,8 @@ export interface WaiverOutput {
   assumptions: string[];
   /** The numbers the waiver card shows (see card-waiver.ts); `--waiver-card-html <file>` renders it. */
   card?: import("./card-waiver").WaiverCard;
+  /** With `adds_left`: the streaming card for the best use of those adds (see card-streaming.ts); `--streaming-card-html <file>` renders it. */
+  streaming_card?: import("./card-streaming").StreamingCard;
 }
 export interface NotRanked {
   add: string;
@@ -312,6 +316,8 @@ export interface MatchupOutput {
   card: import("./card").MatchupCard;
   /** Daily-lock leagues (with `matchup.daily`): the daily lineup card, each player on each day left (see card-lineup.ts); `--lineup-card-html <file>` renders it. */
   lineup_card?: import("./card-lineup").LineupCard;
+  /** With `matchup.daily.stream`: the streaming card, the engine's best streamer for the week (see card-streaming.ts); `--streaming-card-html <file>` renders it. */
+  streaming_card?: import("./card-streaming").StreamingCard;
   names: NameResult[];
   assumptions: string[];
 }
@@ -398,6 +404,7 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
     r.team_card = buildTeamCheckCard(r, input.team_name);
+    r.standings_card = buildRotoStandingsCard(r);
     return r;
   }
   const snapshot = withScheduleDays(input, snapshotIn);
@@ -780,7 +787,10 @@ function runMatchup(
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
     : undefined;
-  return { ...out, card, ...(lineup_card ? { lineup_card } : {}) };
+  const streaming_card = daily
+    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0 })
+    : undefined;
+  return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }
 
 /** Everyone in the snapshot estimated the same way as in the team assessment, with a ranking value. */
@@ -1046,6 +1056,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
     ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined);
+  const w0 = st.env.weeks[0]!;
+  const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse: WaiverOutput["best_use_of_adds"];
   if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
@@ -1068,7 +1080,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       const pf = picked.length > 0 ? puntOf(after) : undefined;
       const none = picked.length === 0 ? { note: "No add helps this week: every candidate move lowers or leaves unchanged your weekly win chance." } : {};
       bestUse = {
-        adds_left: w.adds_left, moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null })),
+        adds_left: w.adds_left, moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null, add_games: gamesFirst(p.add) })),
         week_win_pct: winPct(after.weekWin), delta_points: pct1(after.weekWin - base.weekWin),
         ...none,
         ...(picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {}),
@@ -1076,8 +1088,6 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       };
     }
   }
-  const w0 = st.env.weeks[0]!;
-  const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   const out: WaiverOutput = {
     weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete,
     baseline_week_win_pct: winPct(base.weekWin),
@@ -1098,6 +1108,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
     leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")),
   });
+  const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1) });
+  if (streaming_card) out.streaming_card = streaming_card;
   return out;
 }
 
