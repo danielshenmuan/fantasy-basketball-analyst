@@ -14,7 +14,8 @@ import {
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
-import { availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
+import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
+import { buildMatchupCard } from "./card";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
@@ -221,6 +222,10 @@ export interface MatchupInput {
   daily?: import("./daily").DailyInput;
   /** Monday of the week (YYYY-MM-DD). Default: the week of the snapshot's generation date. */
   week_start?: string;
+  /** The opponent's team name as the league page shows it: a label on the matchup card only, no number depends on it. */
+  opponent_name?: string;
+  /** The host's name for the period ("Week 6"): a label on the matchup card only. */
+  week_label?: string;
   /** Players who count each week (starters). Default: league.roster_spots. */
   lineup_slots?: number;
   /** Simulated weeks (default 10000). */
@@ -277,6 +282,8 @@ export interface MatchupOutput {
   /** Exact win and tie chance (0 to 1), for programs: the whole-percent fields above are rounded. */
   week_win_prob: number;
   week_tie_prob: number;
+  /** The numbers an inline visual shows (see card.ts); `--card-html <file>` renders it. */
+  card: import("./card").MatchupCard;
   names: NameResult[];
   assumptions: string[];
 }
@@ -642,7 +649,7 @@ function runMatchup(
           weeks: n, seed: input.seed ?? 1, slots,
           ...(sf && opp ? { progress: { me: { banked: me.banked!, remaining, share }, opponent: { banked: opp.banked!, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}),
         });
-        return { win: s.weekWin, distribution: s.distribution };
+        return { win: s.weekWin, distribution: s.distribution, categories: s.categories };
       },
     };
     daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin });
@@ -652,7 +659,7 @@ function runMatchup(
       `The simulation does not model ${availabilityApplied ? "other injuries, " : "injuries, "}lineup moves or streaming during the week${daily ? " except in the daily section" : ""}.`,
   );
   const pct = (x: number) => Math.round(x * 100);
-  return {
+  const out: Omit<MatchupOutput, "card"> = {
     week_start: week ? weekStart : null,
     games_source: fromSchedule ? "schedule" : "assumed",
     schedule_incomplete: tbd > 0,
@@ -674,6 +681,11 @@ function runMatchup(
     names,
     assumptions,
   };
+  const card = buildMatchupCard(out, {
+    snapshot, periodEnd: addDays(weekStart, 6), asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
+    points: false, categoryOrder: [...CATEGORIES], ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
+  });
+  return { ...out, card };
 }
 
 /** Everyone in the snapshot estimated the same way as in the team assessment, with a ranking value. */

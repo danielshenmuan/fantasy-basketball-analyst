@@ -90,6 +90,15 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 If the script cannot run at all, say the analysis is unavailable. Do not estimate the numbers yourself.
 
+## Show the matchup card (where the chat app can draw it)
+
+Add `--card-html card.html` to the command above: the script still prints the JSON, and also writes the matchup card, a self-contained HTML fragment, to that file. Put the opponent's team name and the host's name for the week in the request as `matchup.opponent_name` and `matchup.week_label` (labels only; no number depends on them).
+
+- **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`matchup.card` in the JSON holds the same numbers).
+- **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
+
+What it shows: the week and opponent with the live-score label (`exact`, `estimated` or `fresh-week`); the headline week win chance (with daily lineups in a daily-lineup league); the most likely final category score, or expected points in a points league; games left (you, them); each category's win chance (green at 60% or more, red at 40% or less, gray between); a strip of the period's days with games per day (you / them), past days marked done and today highlighted; and how it was measured.
+
 ## Read the result
 
 Look at the `matchup` object:

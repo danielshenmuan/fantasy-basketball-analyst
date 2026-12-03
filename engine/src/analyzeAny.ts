@@ -7,7 +7,8 @@ import {
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
 } from "./analyze";
-import { gamesWithAvailability } from "./availability";
+import { addDays, gamesWithAvailability } from "./availability";
+import { buildMatchupCard } from "./card";
 import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
@@ -52,6 +53,8 @@ export interface AnyMatchupOutput {
   /** Exact win chance (0 to 1), for programs. */
   week_win_prob: number;
   week_tie_prob: number;
+  /** The numbers an inline visual shows (see card.ts). */
+  card: import("./card").MatchupCard;
   names: NameResult[];
   assumptions: string[];
 }
@@ -384,14 +387,14 @@ function runAnyMatchup(
       dayTotals: (ps) => anyTotals(ps.map((p) => ({ base: p.entry.base!, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
       outcome: (remaining, share, n, od) => {
         const s = simulate(sf ? me.totals : remaining, remaining, share, n, od);
-        return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution }) };
+        return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution, categories: s.categories }) };
       },
     };
     daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin });
   }
   assumptions.push(`Week-to-week luck is measured on 2025-26 weekly results after removing game counts. ${weeks} simulated weeks, fixed seed. The simulation does not model ${availabilityApplied ? "other injuries, " : "injuries, "}lineup moves or streaming during the week${daily ? " except in the daily section" : ""}. ${weights ? "The side with more fantasy points wins; equal points are a tie." : "A week is won with more categories than the opponent; equal counts are a tie."}`);
   const pct = (x: number) => Math.round(x * 100);
-  return {
+  const out: Omit<AnyMatchupOutput, "card"> = {
     week_start: week ? weekStart : null,
     games_source: week ? "schedule" : "assumed",
     schedule_incomplete: tbd > 0,
@@ -410,4 +413,9 @@ function runAnyMatchup(
     week_win_prob: r.weekWin, week_tie_prob: r.weekTie,
     names, assumptions,
   };
+  const card = buildMatchupCard(out, {
+    snapshot, periodEnd: addDays(weekStart, 6), asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
+    points: Boolean(weights), categoryOrder: codes, ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
+  });
+  return { ...out, card };
 }

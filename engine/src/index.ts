@@ -17,3 +17,4 @@ export { assignLineup, pickLineup, unfilledSlots, parsePositions, parseSlots, sl
 export { gamesWithAvailability, gameWeights, availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availability";
 export type { PlayerRef, Scenario } from "./analyze";
 export type { DailyInput, DailyOutput } from "./daily";
+export { buildMatchupCard, renderMatchupCard, likelyScore, toneOf, type MatchupCard } from "./card";

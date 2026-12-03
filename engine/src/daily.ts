@@ -91,6 +91,14 @@ export interface DailyOutput {
    * Measured on the plain roster (no forced starts, benches or streamer); additive, no other number depends on it.
    */
   set_vs_best?: SetVsBest;
+  /**
+   * Games each lineup plays on every day of the period (the matchup card's day strip): the best lineup each day, or the one set
+   * on the site, on the plain roster (no forced starts, benches or streamer), as the headline number uses. `opponent` only with
+   * a real opponent roster.
+   */
+  games_by_day: { date: string; you: number; opponent?: number }[];
+  /** Category leagues: whole percent of these simulated weeks you win each category (the card's rows, beside the headline). */
+  categories_pct?: Record<string, number>;
   notes: string[];
 }
 
@@ -121,7 +129,7 @@ export interface DailyEngine<T> {
   outcome(remaining: T, share: number, weeks: number, opponent?: { remaining: T; share: number }): DailyOutcome;
 }
 /** What one simulation of the week gives: the win chance (0 to 1) and either the categories-won distribution or expected points. */
-export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number } }
+export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number> }
 
 function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
   const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -229,7 +237,7 @@ export function runDaily<T>(
   });
   const out: DailyOutput = {
     from: days[0]!, days, label: "week win chance with daily lineups", baseline_week_win_pct: Math.round(baseEval.win * 100), likely_final: {}, share_left: Math.round(baseEval.share * 100) / 100,
-    rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never,
+    rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never, games_by_day: [],
   };
   if (out.rough) notes.push("Less than a third of the lineup's games are left. Luck was measured on whole weeks and scaled down for the part left, so these numbers are rougher.");
 
@@ -260,6 +268,8 @@ export function runDaily<T>(
     const plainEval = evaluate(base, a.weeks, fullGames), plain = plainEval.win;
     // The score beside baseline_week_win_pct comes from this same simulation: the plain roster, as the baseline is.
     out.likely_final = likelyFinal(plainEval.outcome);
+    if (plainEval.outcome.categories && !plainEval.outcome.expected)
+      out.categories_pct = Object.fromEntries(Object.entries(plainEval.outcome.categories).map(([k, v]) => [k, Math.round(v * 100)]));
     const cmp: DailyOutput["compare_with_weekly"] = {
       weekly_week_win_pct: Math.round(a.weeklyWin * 100), daily_week_win_pct: Math.round(plain * 100),
       your_games: games(a.me.chosen, base),
@@ -269,6 +279,9 @@ export function runDaily<T>(
       cmp.opponent_games = og;
       cmp.you_only_daily_week_win_pct = Math.round(evaluate(base, a.weeks, fullGames, null).win * 100);
     }
+    const all: string[] = [];
+    for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) all.push(x);
+    out.games_by_day = all.map((date) => ({ date, you: pickDay(base, date).length, ...(orows ? { opponent: pickDay(orows, date, false).length } : {}) }));
     for (const [k, v] of savedS) starts.set(k, v);
     for (const [k, v] of savedB) benches.set(k, v);
     out.compare_with_weekly = cmp;
