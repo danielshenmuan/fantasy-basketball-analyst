@@ -21,7 +21,7 @@ Ask which site hosts it (Yahoo, ESPN, Sleeper, CBS, or other) and ask them to na
 
 ## 3. Read the league and roster: try every route, in this order
 
-Read everything in one pass without asking the user to paste: follow `../analyst/reading-a-league.md` for the per-host recipes (Yahoo pages, ESPN data endpoints, how ESPN scoring items map to `league.categories` or `league.scoring`). Ask for pasted text only when those fail. In short, move to the next route only when the one before is unavailable or fails. Tell the user in one line which route you are using.
+Read everything in one pass without asking the user to paste: follow `../analyst/reading-a-league.md` for the per-host recipes (Yahoo pages, ESPN data endpoints, how ESPN scoring items map to `league.categories` or `league.scoring`). Ask for pasted text only when those fail. In short, move to the next route only when the one before is unavailable or fails.
 
 1. **A connected league tool** (an MCP connector or plugin for that site), if one is available in this session.
 2. **Claude in Chrome**, which works in the user's own signed-in browser. If its tools are not loaded, load them first. Open the league in a new tab, and read the settings page and the roster page.
@@ -62,7 +62,7 @@ Show what you read: the league settings as a short list, and the full roster. As
 
 ## 6. First team check
 
-Run the team-check skill on this roster (the script is `skills/team-check/scripts/analyze.mjs` in this plugin). Give the user the picture in plain words: the strengths, the holes, and which holes look cheapest to fix. Quote rounded numbers and say how the numbers were measured: before the first percentile, state its benchmark, counted set and exclusions from `percentile_basis` (simulated drafts of a league the same size, not a rank in this league; the best lineup; IL players left out).
+Run the team-check skill on this roster (the script is `skills/team-check/scripts/analyze.mjs` in this plugin). Give the user the picture in plain words: the strengths, the holes, and which holes look cheapest to fix. Quote rounded numbers. Before the first percentile, say in a few words what it compares with (`percentile_basis`: simulated drafts of a league the same size, not a rank in this league; IL players left out).
 
 ## 7. Strategy and punts: measured only
 

@@ -9,7 +9,7 @@ Plays the rest of the season out many times: each remaining week's win chance co
 
 ## What you need
 
-Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order and say which you use); ask the user only for what cannot be read:
+Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order); ask the user only for what cannot be read:
 
 1. **League settings** (the league card or the `setup` skill): teams, slots, categories or scoring, **playoff teams, the first playoff week, tiebreaker** and the lineup lock.
 2. **Your roster** (with `positions` when the league has slots, and each player's live injury tag and return date, as in the `matchup` skill).
@@ -45,7 +45,7 @@ Look at the `outlook` object:
 - `schedule_incomplete`: true when any remaining week's NBA schedule still has games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
 - `playoffs` (needs standings): `make_pct`, `bye_pct`, `seed_pct` (chance of each seed), `round_win_pct` (chance of winning each round you play, given you are in it), `title_pct`, and `tiebreak_decides_pct` (how often your spot hung on a tie in the record, which the tiebreaker or a coin flip settled).
 - `move`: the same numbers with the change, `delta_wins`, `delta_playoff_points` and `delta_title_points`. Quote it as a difference between two simulations.
-- `assumptions`: include the important ones, always these three: the roster is held as it stands (no future adds, trades or injuries); other teams' remaining games are coin flips because their rosters are not known, so the top and bottom of the table are understated; the playoff rounds use a typical opponent.
+- `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count. Here that includes one point: other teams' remaining games are coin flips (their rosters are not known), so the top and bottom of the table are understated.
 
 ## How to talk about it
 

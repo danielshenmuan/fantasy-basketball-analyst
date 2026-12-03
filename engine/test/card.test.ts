@@ -37,9 +37,7 @@ describe("matchup card", () => {
     expect(c.likely_final).toEqual(likelyScore(m.distribution_pct)!);
     const k = Number(c.likely_final!.score.split("-")[0]);
     expect(m.distribution_pct[k]).toBe(Math.max(...m.distribution_pct));
-    expect(c.footer.simulations).toBe(1500);
-    expect(c.footer.method).toBe("season rates plus the NBA schedule");
-    expect(c.footer.checked).toBe("2026-11-23");
+    expect("footer" in c).toBe(false);
   });
 
   test("header: labels as given, period from the schedule, live-score label", () => {
@@ -127,6 +125,7 @@ describe("matchup card", () => {
     expect(html).toContain(`${c.headline.win_pct}%`);
     expect(html).toContain("Week win chance");
     expect(html).toContain("prefers-color-scheme:dark");
+    expect(html).not.toMatch(/simulat|checked|season rates/i);
     expect(html.match(/class="fa-fill /g)!.length).toBe(9);
     // Two font weights only: 400 and 500.
     for (const w of html.match(/font-weight:\d+/g)!) expect(["font-weight:400", "font-weight:500"]).toContain(w);

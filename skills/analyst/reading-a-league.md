@@ -111,7 +111,7 @@ const fa = await get("?view=kona_player_info", {"x-fantasy-filter": JSON.stringi
 // fa.players[].player.fullName
 ```
 
-That is the 60 most-rostered available players. Say which list you used. If the user has a specific player in mind, add him by name.
+That is the 60 most-rostered available players. If the user has a specific player in mind, add him by name.
 
 If any ESPN call fails, fall back to the league's ordinary pages through the same ladder (text of settings, roster and matchup pages), then pasted text.
 

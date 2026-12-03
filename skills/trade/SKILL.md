@@ -78,7 +78,7 @@ Look at the `trade` object:
 - `schedule_incomplete`: true means a week still has NBA games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
 - `names`: for any `ambiguous` or `not_found` player, ask which player was meant. Do not guess. A trade involving someone the user does not have is rejected.
 - `warnings`: players left out of the numbers (name not found or ambiguous). Say these first, before any result, and ask which player was meant. Hosts' short names ("M. Johnson Jr. (DAL, PF)") are accepted as typed; pass the team and position when the host shows them.
-- `assumptions`: include the important ones.
+- `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count.
 
 ## How to talk about it
 
@@ -87,7 +87,7 @@ Look at the `trade` object:
 - **Punt fit, when a punt was sent: say it right after the overall number, never instead of it.** For example: "Overall your week win chance goes from 52% to 55% (+3). With your stated punt of FT% and TO counted as lost every week, it goes from 31% to 38% (+7)." Then the category changes for the non-punted categories. Call the punt "your stated punt", never a finding or a recommendation. If the overall and punt-fit changes point different ways, say both plainly and let the user decide. If the other team's numbers are available, say whether the trade helps both sides, one side, or neither. A trade that helps the other team more than you is a measured fact, not a verdict: the user decides.
 - **Do not add advice of your own**: no "you should accept", no guesses about what the other owner will want, no suggestions that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
 - A search finds swaps that look good on paper for both rosters. It does not know what the other owner values, positions, or injuries. Say so.
-- A win chance is not a prediction. The simulation does not model injuries, rest days or streaming during the week; in a weekly-lock league it does not model lineup moves either (a daily-lock league is scored day by day, above).
+- A win chance is not a prediction: never present it as one.
 - This is entertainment and strategy help. It is not betting or financial advice.
 
 

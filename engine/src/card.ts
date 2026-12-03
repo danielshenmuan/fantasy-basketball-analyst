@@ -37,7 +37,6 @@ export interface MatchupCard {
   categories?: { name: string; win_pct: number; tone: "win" | "loss" | "even" }[];
   /** Every day of the matchup period, its length taken from the period. Empty when the data has no day-by-day schedule. */
   days: { date: string; weekday: string; state: "done" | "today" | "upcoming"; you: number; opponent: number | null }[];
-  footer: { simulations: number; method: string; checked: string };
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -133,11 +132,6 @@ export function buildMatchupCard(o: CardSource, c: CardContext): MatchupCard {
     headline,
     games_left,
     days,
-    footer: {
-      simulations: o.weeks,
-      method: o.games_source === "schedule" ? "season rates plus the NBA schedule" : "season rates plus an average week of games",
-      checked: c.asOf,
-    },
   };
   if (c.points) {
     const e = daily?.likely_final.expected_points ?? o.expected_points;
@@ -182,7 +176,8 @@ font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color
 .fa-card .fa-day small{display:block;color:var(--fa-muted);font-size:11px}
 .fa-card .fa-day.fa-done{color:var(--fa-muted);background:var(--fa-soft)}
 .fa-card .fa-day.fa-today{border-color:var(--fa-today);color:var(--fa-today);font-weight:500}
-.fa-card .fa-foot{margin-top:16px;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-legend{margin-top:16px;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-legend+.fa-days{margin-top:6px}
 `;
 
 /** The card as a self-contained HTML fragment (one root element with scoped styles; no script, no external files). */
@@ -192,7 +187,7 @@ export function renderMatchupCard(card: MatchupCard): string {
   const title = [h.week_label ? esc(h.week_label) : period, `vs ${esc(h.opponent)}`].join(" · ");
   const pill = `<span class="fa-pill" title="live score">live score: ${esc(h.live_score)}</span>`;
   const sub: string[] = [];
-  if (card.likely_final) sub.push(`<span>Likely final <b>${esc(card.likely_final.score)}</b> (${card.likely_final.pct}% of simulated weeks)</span>`);
+  if (card.likely_final) sub.push(`<span>Likely final <b>${esc(card.likely_final.score)}</b> (${card.likely_final.pct}% chance)</span>`);
   if (card.headline.tie_pct) sub.push(`<span>Tie <b>${card.headline.tie_pct}%</b></span>`);
   sub.push(`<span>Games left: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
   let body = "";
@@ -204,13 +199,11 @@ export function renderMatchupCard(card: MatchupCard): string {
     body = `<div class="fa-points"><div>You<span>${num(e.you)}</span></div><div>Them<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
   }
   const days = card.days.length
-    ? `<div class="fa-days" style="grid-template-columns:repeat(${Math.min(card.days.length, 7)},minmax(0,1fr))">${card.days.map((d) =>
+    ? `<div class="fa-legend">Games each day: you / them</div><div class="fa-days" style="grid-template-columns:repeat(${Math.min(card.days.length, 7)},minmax(0,1fr))">${card.days.map((d) =>
       `<div class="fa-day fa-${d.state}"><small>${d.weekday} ${Number(d.date.slice(8, 10))}</small>${d.state === "done" ? "done" : `${d.you} / ${d.opponent ?? "–"}`}</div>`).join("")}</div>`
     : "";
-  const f = card.footer;
   return `<div class="fa-card"><style>${CSS.trim()}</style>` +
     `<div class="fa-head"><span>${title}</span>${pill}</div>` +
     `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>` +
-    `<div class="fa-sub">${sub.join("")}</div>${body}${days}` +
-    `<div class="fa-foot">Games per day: you / them. ${f.simulations.toLocaleString("en-US")} simulated weeks from ${esc(f.method)}. Checked ${short(f.checked)}.</div></div>`;
+    `<div class="fa-sub">${sub.join("")}</div>${body}${days}</div>`;
 }

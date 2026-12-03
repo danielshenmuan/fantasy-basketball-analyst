@@ -20,7 +20,7 @@ This skill is read-only. Never ask for a password and never send adds, drops, tr
 
 ## Getting the rosters: try every route, in this order
 
-Read both rosters, the opponent and the live score **in one pass without asking for pasted text**: follow `../analyst/reading-a-league.md` (Yahoo matchup and team pages; ESPN `view=mMatchup` for the opponent and banked stats, and `view=mRoster` for both rosters). Ask the user to paste only when those routes fail. Say in one line which route you use. Move on only when the one before fails, and say why in a few words.
+Read both rosters, the opponent and the live score **in one pass without asking for pasted text**: follow `../analyst/reading-a-league.md` (Yahoo matchup and team pages; ESPN `view=mMatchup` for the opponent and banked stats, and `view=mRoster` for both rosters). Ask the user to paste only when those routes fail. Move on only when the one before fails, and say why in a few words.
 
 1. A connected league tool for that site.
 2. Claude in Chrome, in the user's own signed-in browser (open the pages in a new tab).
@@ -52,7 +52,7 @@ If the helper cannot run, use `"remaining_share"` instead of `games_left` (the p
 - **`exact`**: you gave `fgm`, `fga`, `ftm`, `fta` for both sides (ESPN's matchup page and box score usually show made/attempted; read them). Nothing is guessed.
 - **`estimated`**: the host shows only percentages (Yahoo's matchup page shows FG% and FT%, not made/attempted). Give `"fg_pct"` and `"ft_pct"` instead of the four counts (0.47 or 47), with the other banked stats as usual:
   `"you":{"pts":154,"reb":40,"ast":36,"stl":2,"blk":7,"fg3m":22,"tov":14,"fg_pct":0.421,"ft_pct":0.973}`
-  The engine estimates each side's banked attempts as the sum over the counted players of per-game attempts x games already played, and turns them into made shots with your percentage. Say plainly that the live score is **estimated** and quote the error from the assumptions: measured on 2025-26 weeks, banked field-goal attempts come out about 16% too high and free-throw attempts about 28% too high (typical miss 15% and 24%), which moves the week's final FG% by typically under 0.1 points and FT% by about 0.2 (9 weeks in 10 within 0.4 and 1.0 points). The score is small; do not present the live score as exact. A side can mix: counts for one shot type, a percentage for the other.
+  The engine estimates each side's banked attempts as the sum over the counted players of per-game attempts x games already played, and turns them into made shots with your percentage. Say plainly that the live score is **estimated**; do not present it as exact. If the user asks how far off it can be: measured on 2025-26 weeks, it moves the week's final FG% by typically under 0.1 points and FT% by about 0.2 (9 weeks in 10 within 0.4 and 1.0 points). A side can mix: counts for one shot type, a percentage for the other.
 - **`fresh-week`**: neither counts nor percentages (or other banked stats) were usable, so the engine ignores `so_far` and simulates the whole week from 0-0. Say so first, and that what is already banked is not in the number. Ask the user for the percentages before settling for it.
 
 In a league with custom categories, Points and made-shot categories are counted from made shots, so on the `estimated` route they are rougher than the other banked stats; the assumptions say so.
@@ -97,7 +97,7 @@ Add `--card-html card.html` to the command above: the script still prints the JS
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`matchup.card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
 
-What it shows: the week and opponent with the live-score label (`exact`, `estimated` or `fresh-week`); the headline week win chance (with daily lineups in a daily-lineup league); the most likely final category score, or expected points in a points league; games left (you, them); each category's win chance (green at 60% or more, red at 40% or less, gray between); a strip of the period's days with games per day (you / them), past days marked done and today highlighted; and how it was measured.
+What it shows: the week and opponent with the live-score label (`exact`, `estimated` or `fresh-week`); the headline week win chance (with daily lineups in a daily-lineup league); the most likely final category score, or expected points in a points league; games left (you, them); each category's win chance (green at 60% or more, red at 40% or less, gray between); and a strip of the period's days with games per day (you / them), past days marked done and today highlighted.
 
 ## Read the result
 
@@ -110,13 +110,13 @@ Look at the `matchup` object:
 - `rosters.you` and `rosters.opponent`: every matched player with his team's `games` this week, `games_left` (when the week is under way), and `counted` (true if he is in the counted lineup; false for bench and IL). When the user asks who has how many games left, answer from this list.
 - `names` (top level and inside `matchup`): for any `ambiguous` or `not_found` player, ask the user which player they meant. Do not guess. That player is left out of the totals until clarified.
 - `warnings`: players left out of the numbers (name not found or ambiguous). Say these first, before any result, and ask which player was meant. Hosts' short names ("M. Johnson Jr. (DAL, PF)") are accepted as typed; pass the team and position when the host shows them.
-- `matchup.assumptions`: include the important ones.
+- `matchup.assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count.
 
 ## How to talk about it
 
 - **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any win chance, category percent or score, is that the NBA schedule for this week still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
 - Lead with the weekly win chance, then the categories that decide it: the closest ones and the clear wins and losses. Describe a 50% category as a toss-up.
-- A win chance is not a prediction. It is the share of simulated weeks in which the rosters, as they stand, win. It does not model injuries, rest days, lineup moves or streaming during the week, except the injury statuses, scenarios and daily options above, which are labelled.
+- A win chance is not a prediction: never present it as one.
 - **Do not suggest moves** (pickups, drops, trades, which category to give up) as your own judgment. If the user asks what to do, point them to the `waiver` skill (pickups and drops) or the `trade` skill, which measure a move. Giving up a category is not measured yet: say so, and give the measured picture instead.
 - Use plain words. Do not mention z-scores or an internal score.
 - This is entertainment and strategy help. It is not betting or financial advice.

@@ -698,12 +698,7 @@ function buildMatchupCard(o, c) {
     },
     headline,
     games_left,
-    days,
-    footer: {
-      simulations: o.weeks,
-      method: o.games_source === "schedule" ? "season rates plus the NBA schedule" : "season rates plus an average week of games",
-      checked: c.asOf
-    }
+    days
   };
   if (c.points) {
     const e = daily?.likely_final.expected_points ?? o.expected_points;
@@ -746,7 +741,8 @@ font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color
 .fa-card .fa-day small{display:block;color:var(--fa-muted);font-size:11px}
 .fa-card .fa-day.fa-done{color:var(--fa-muted);background:var(--fa-soft)}
 .fa-card .fa-day.fa-today{border-color:var(--fa-today);color:var(--fa-today);font-weight:500}
-.fa-card .fa-foot{margin-top:16px;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-legend{margin-top:16px;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-legend+.fa-days{margin-top:6px}
 `;
 function renderMatchupCard(card) {
   const h = card.header;
@@ -755,7 +751,7 @@ function renderMatchupCard(card) {
   const pill = `<span class="fa-pill" title="live score">live score: ${esc(h.live_score)}</span>`;
   const sub = [];
   if (card.likely_final)
-    sub.push(`<span>Likely final <b>${esc(card.likely_final.score)}</b> (${card.likely_final.pct}% of simulated weeks)</span>`);
+    sub.push(`<span>Likely final <b>${esc(card.likely_final.score)}</b> (${card.likely_final.pct}% chance)</span>`);
   if (card.headline.tie_pct)
     sub.push(`<span>Tie <b>${card.headline.tie_pct}%</b></span>`);
   sub.push(`<span>Games left: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
@@ -766,9 +762,8 @@ function renderMatchupCard(card) {
     const e = card.expected_points;
     body = `<div class="fa-points"><div>You<span>${num(e.you)}</span></div><div>Them<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
   }
-  const days = card.days.length ? `<div class="fa-days" style="grid-template-columns:repeat(${Math.min(card.days.length, 7)},minmax(0,1fr))">${card.days.map((d) => `<div class="fa-day fa-${d.state}"><small>${d.weekday} ${Number(d.date.slice(8, 10))}</small>${d.state === "done" ? "done" : `${d.you} / ${d.opponent ?? "–"}`}</div>`).join("")}</div>` : "";
-  const f = card.footer;
-  return `<div class="fa-card"><style>${CSS.trim()}</style>` + `<div class="fa-head"><span>${title}</span>${pill}</div>` + `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0].toUpperCase() + card.headline.label.slice(1))}</div>` + `<div class="fa-sub">${sub.join("")}</div>${body}${days}` + `<div class="fa-foot">Games per day: you / them. ${f.simulations.toLocaleString("en-US")} simulated weeks from ${esc(f.method)}. Checked ${short(f.checked)}.</div></div>`;
+  const days = card.days.length ? `<div class="fa-legend">Games each day: you / them</div><div class="fa-days" style="grid-template-columns:repeat(${Math.min(card.days.length, 7)},minmax(0,1fr))">${card.days.map((d) => `<div class="fa-day fa-${d.state}"><small>${d.weekday} ${Number(d.date.slice(8, 10))}</small>${d.state === "done" ? "done" : `${d.you} / ${d.opponent ?? "–"}`}</div>`).join("")}</div>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}</style>` + `<div class="fa-head"><span>${title}</span>${pill}</div>` + `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0].toUpperCase() + card.headline.label.slice(1))}</div>` + `<div class="fa-sub">${sub.join("")}</div>${body}${days}</div>`;
 }
 
 // src/lucktable.ts

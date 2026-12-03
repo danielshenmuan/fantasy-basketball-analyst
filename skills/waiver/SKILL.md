@@ -15,9 +15,9 @@ This skill is read-only. Never ask for a password, and never make adds, drops or
 
 1. **League settings**: teams, starters (players who count each week) and active roster spots. Use the user's **league card** (a pasted "FANTASY LEAGUE CARD" or `~/.fantasy-analyst/league.json`) if there is one; otherwise suggest the `setup` skill and ask directly meanwhile. Also note the **weekly add limit** and how many adds are left this week.
 2. **The user's roster**, IL players marked.
-3. **The available players**: the best ones in the league's free-agent list. Send **at most 60**. Take them from the top of the list by percent rostered or recent production, and say which list you used. Mention any player the user is specifically thinking of adding, even if he is not at the top.
+3. **The available players**: the best ones in the league's free-agent list. Send **at most 60**. Take them from the top of the list by percent rostered or recent production. Mention any player the user is specifically thinking of adding, even if he is not at the top.
 
-Read all three in one pass without asking for pasted text: follow `../analyst/reading-a-league.md` (Yahoo players page filtered to Available; ESPN `view=kona_player_info` with the free-agent filter). Then, by the first route that works, in this order, saying in one line which one you use: a connected league tool; Claude in Chrome in the user's own signed-in browser; the built-in browser or computer use (the user signs in themselves if needed); text the user pastes; screenshots; the user typing names. If a route fails, say why in a few words and try the next.
+Read all three in one pass without asking for pasted text: follow `../analyst/reading-a-league.md` (Yahoo players page filtered to Available; ESPN `view=kona_player_info` with the free-agent filter). Then, by the first route that works, in this order: a connected league tool; Claude in Chrome in the user's own signed-in browser; the built-in browser or computer use (the user signs in themselves if needed); text the user pastes; screenshots; the user typing names. If a route fails, say why in a few words and try the next.
 
 **Before running anything, show the roster, the league settings and the candidate list, and ask the user to confirm.**
 
@@ -79,7 +79,7 @@ Look at the `waiver` object:
 - `schedule_incomplete`: true means a week still has NBA games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
 - `names`: for any `ambiguous` or `not_found` player, ask the user which player they meant. Do not guess.
 - `warnings`: players left out of the numbers (name not found or ambiguous). Say these first, before any result, and ask which player was meant. Hosts' short names ("M. Johnson Jr. (DAL, PF)") are accepted as typed; pass the team and position when the host shows them.
-- `assumptions`: include the important ones.
+- `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count.
 
 ## How to talk about it
 
@@ -88,7 +88,7 @@ Look at the `waiver` object:
 - **Punt fit, when a punt was sent: say it right after each move's overall number, never instead of it.** For example: "Adding X for Y: about +3 points overall; with your stated punt of FT% and TO counted as lost, about +6." Use the non-punted category changes for the words about categories. Call the punt "your stated punt", never a finding or a recommendation. Do not re-rank the moves by punt fit yourself; if a lower-ranked move has the better punt fit, say both numbers and let the user decide.
 - **Do not add advice of your own**: do not say a player "fits your build", do not suggest punting a category, and do not recommend moves that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
 - Tell the user about the weekly add limit if the best moves outnumber the adds left, and let them choose; `best_use_of_adds` is the measured best group.
-- A win chance is not a prediction. The simulation does not model injuries, rest days or streaming during the week (nor lineup moves, in a weekly-lock league; a daily-lock league is scored day by day), and positions are ignored unless the league has slots. For streaming a roster spot for the days left in a week, use the `matchup` skill's daily option.
+- A win chance is not a prediction: never present it as one. For streaming a roster spot for the days left in a week, use the `matchup` skill's daily option.
 - This is entertainment and strategy help. It is not betting or financial advice.
 
 
