@@ -90,7 +90,7 @@ Full measurement: `docs/daily-vs-weekly.md` (issue #33).
 
 Why the old daily number was wrong: it fielded only your side day by day and kept the opponent at a weekly total. Your bench starts added about +27.6 points of win chance to you; the opponent's bench, once counted, takes about the same back (-27.4). The old one-sided number was worse than a coin flip (a quoted 90-100% won 70%). It is kept only as `compare_with_weekly.you_only_daily_week_win_pct`, not for quoting. `compare_with_weekly` explains the gap between the two numbers.
 
-Limits: in custom-category and points leagues the daily number still fields only your side day by day, even when the opponent's roster is given, so it favours you there, as the old one-sided number did. Without the real opponent's roster, the daily number compares you with typical opponents at weekly totals, so it favours you; the output says so. Weekly-lock leagues have no daily lineup, and the engine refuses. Lineups already set on the host can be passed as `daily.set_lineup` and `opponent_set_lineup`.
+Limits: without the real opponent's roster, the daily number compares you with typical opponents at weekly totals, so it favours you; the output says so. Weekly-lock leagues have no daily lineup, and the engine refuses. Lineups already set on the host can be passed as `daily.set_lineup` and `opponent_set_lineup`.
 
 ## What it does not model
 

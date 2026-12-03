@@ -286,6 +286,25 @@ describe("daily lineups and streaming (#5)", () => {
     expect(q.your_best_week_win_pct).toBe(q.as_set_week_win_pct); // you set nothing
     expect(q.best_week_win_pct).toBeLessThanOrEqual(q.as_set_week_win_pct); // the opponent at his best can only do better
   });
+  test("custom-category and points leagues field the opponent day by day too, like the standard nine (#41)", () => {
+    const opp = strong.map((i) => ({ name: nm(i) })).concat(weak.slice(0, 7).map((i) => ({ name: nm(i) })));
+    const cats = ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3-pointers made", "Turnovers", "Double-doubles"];
+    type D = { baseline_week_win_pct: number; compare_with_weekly: { daily_week_win_pct: number; you_only_daily_week_win_pct?: number; opponent_games?: { from_bench: number } }; set_vs_best?: { opponent?: unknown; as_set_week_win_pct: number; best_week_win_pct: number } };
+    for (const fmt of [{ categories: cats }, { scoring: { Points: 1, Rebounds: 1.2, Assists: 1.5, Steals: 3, Blocks: 3, Turnovers: -1 } }]) {
+      const run = (daily: object) => (analyzeLeague({ ...input({}), league: { ...league, lineup_lock: "daily", ...fmt }, matchup: { weeks: 1500, lineup_slots: 5, opponent: opp, daily } }, snapshot) as unknown as { matchup: { daily: D } }).matchup.daily;
+      const d = run({});
+      const c = d.compare_with_weekly;
+      expect(c.opponent_games).toBeDefined();
+      expect(c.opponent_games!.from_bench).toBeGreaterThanOrEqual(0);
+      expect(c.you_only_daily_week_win_pct).toBeDefined();
+      // the opponent's bench starts count against you: the both-sided number is below the one-sided one
+      expect(c.you_only_daily_week_win_pct!).toBeGreaterThan(c.daily_week_win_pct);
+      expect(c.daily_week_win_pct).toBe(d.baseline_week_win_pct);
+      const v = run({ opponent_set_lineup: [{ date: day(5), starters: opp.slice(0, 5).map((x) => x.name) }] }).set_vs_best!;
+      expect(v.opponent).toBeDefined();
+      expect(v.best_week_win_pct).toBeLessThanOrEqual(v.as_set_week_win_pct);
+    }
+  });
   test("a weekly lock refuses, and so does missing day-by-day data", () => {
     expect(() => analyze({ ...input({}), league: { ...league, lineup_lock: "weekly" } }, snapshot)).toThrow("locks lineups weekly");
     expect(() => analyze(input({}), { ...snapshot, schedule: { source: "t", weeks: [{ start: "2026-11-23", games: { BOS: 3 } }] } })).toThrow("day-by-day");

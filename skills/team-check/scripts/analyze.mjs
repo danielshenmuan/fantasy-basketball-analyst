@@ -1803,15 +1803,17 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   const weeks = m.weeks ?? DEFAULT_WEEKS;
   const bank = (b) => ({ ...ZERO_BASE(), ...Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v === "number")) });
   const simOpts = { weeks, seed: input.seed ?? 1, slots };
-  const simulate = (totals, remaining, share, n = weeks) => {
+  const simulate = (totals, remaining, share, n = weeks, od) => {
     const o = { ...simOpts, weeks: n };
+    const opps = od && !sf ? [od.remaining] : opponents;
+    const oRem = od ? od.remaining : opp?.remaining, oShare = od ? od.share : opp?.share;
     if (weights) {
-      const pp = sf && opp ? { me: { banked: sf.you.points, remaining, share }, opponent: { banked: sf.opponent.points, remaining: opp.remaining, share: opp.share } } : undefined;
-      const pr2 = simulatePoints(totals, opponents, weights, { ...o, ...pp ? { progress: pp } : {} });
+      const pp = sf && opp ? { me: { banked: sf.you.points, remaining, share }, opponent: { banked: sf.opponent.points, remaining: oRem, share: oShare } } : undefined;
+      const pr2 = simulatePoints(totals, opps, weights, { ...o, ...pp ? { progress: pp } : {} });
       return { weekWin: pr2.weekWin, weekTie: pr2.weekTie, weekLoss: pr2.weekLoss, categories: {}, distribution: [], pr: pr2 };
     }
-    const progress = sf && opp ? { me: { banked: bank(me.banked), remaining, share }, opponent: { banked: bank(opp.banked), remaining: opp.remaining, share: opp.share } } : undefined;
-    return { ...simulateAny(totals, opponents, codes, { ...o, ...progress ? { progress } : {} }), pr: undefined };
+    const progress = sf && opp ? { me: { banked: bank(me.banked), remaining, share }, opponent: { banked: bank(opp.banked), remaining: oRem, share: oShare } } : undefined;
+    return { ...simulateAny(totals, opps, codes, { ...o, ...progress ? { progress } : {} }), pr: undefined };
   };
   const r = simulate(me.totals, me.remaining, me.share);
   const pr = r.pr;
@@ -1859,12 +1861,12 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
         return o;
       },
       dayTotals: (ps) => anyTotals(ps.map((p) => ({ base: p.entry.base, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
-      outcome: (remaining, share, n) => {
-        const s = simulate(sf ? me.totals : remaining, remaining, share, n);
+      outcome: (remaining, share, n, od) => {
+        const s = simulate(sf ? me.totals : remaining, remaining, share, n, od);
         return { win: s.weekWin, ...s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution } };
       }
     };
-    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine: engine2, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, weeklyWin: r.weekWin });
+    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine: engine2, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...opp ? { opp: opp.res } : {}, weeklyWin: r.weekWin });
   }
   assumptions.push(`Week-to-week luck is measured on 2025-26 weekly results after removing game counts. ${weeks} simulated weeks, fixed seed. The simulation does not model ${availabilityApplied ? "other injuries, " : "injuries, "}lineup moves or streaming during the week${daily ? " except in the daily section" : ""}. ${weights ? "The side with more fantasy points wins; equal points are a tie." : "A week is won with more categories than the opponent; equal counts are a tie."}`);
   const pct = (x) => Math.round(x * 100);

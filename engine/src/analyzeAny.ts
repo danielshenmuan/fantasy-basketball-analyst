@@ -321,18 +321,21 @@ function runAnyMatchup(
   const bank = (b: AnyBanked): BaseTotals => ({ ...ZERO_BASE(), ...Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v === "number")) });
   const simOpts = { weeks, seed: input.seed ?? 1, slots };
   /** One simulation of your side given its totals, what is left to play and the share of the week left. */
-  const simulate = (totals: AnyTotals, remaining: AnyTotals, share: number, n = weeks) => {
+  // `od`: the real opponent fielded day by day (daily section, #41); without it his weekly totals are used.
+  const simulate = (totals: AnyTotals, remaining: AnyTotals, share: number, n = weeks, od?: { remaining: AnyTotals; share: number }) => {
     const o = { ...simOpts, weeks: n };
+    const opps = od && !sf ? [od.remaining] : opponents;
+    const oRem = od ? od.remaining : opp?.remaining, oShare = od ? od.share : opp?.share;
     if (weights) {
       const pp: { me: PointsSide; opponent: PointsSide } | undefined = sf && opp
-        ? { me: { banked: sf.you.points!, remaining, share }, opponent: { banked: sf.opponent.points!, remaining: opp.remaining, share: opp.share } } : undefined;
-      const pr = simulatePoints(totals, opponents, weights, { ...o, ...(pp ? { progress: pp } : {}) });
+        ? { me: { banked: sf.you.points!, remaining, share }, opponent: { banked: sf.opponent.points!, remaining: oRem!, share: oShare! } } : undefined;
+      const pr = simulatePoints(totals, opps, weights, { ...o, ...(pp ? { progress: pp } : {}) });
       return { weekWin: pr.weekWin, weekTie: pr.weekTie, weekLoss: pr.weekLoss, categories: {} as Record<string, number>, distribution: [] as number[], pr };
     }
     const progress: { me: AnySide; opponent: AnySide } | undefined = sf && opp
-      ? { me: { banked: bank(me.banked!), remaining, share }, opponent: { banked: bank(opp.banked!), remaining: opp.remaining, share: opp.share } }
+      ? { me: { banked: bank(me.banked!), remaining, share }, opponent: { banked: bank(opp.banked!), remaining: oRem!, share: oShare! } }
       : undefined;
-    return { ...simulateAny(totals, opponents, codes, { ...o, ...(progress ? { progress } : {}) }), pr: undefined };
+    return { ...simulateAny(totals, opps, codes, { ...o, ...(progress ? { progress } : {}) }), pr: undefined };
   };
   const r = simulate(me.totals, me.remaining, me.share);
   const pr = r.pr;
@@ -372,12 +375,12 @@ function runAnyMatchup(
       empty: zero,
       plus: (x, y) => { const o = zero(); for (const k of Object.keys(o.t) as BaseKey[]) o.t[k] = x.t[k] + y.t[k]; o.ddGames = [...x.ddGames, ...y.ddGames]; o.tdGames = [...x.tdGames, ...y.tdGames]; return o; },
       dayTotals: (ps) => anyTotals(ps.map((p) => ({ base: p.entry.base!, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
-      outcome: (remaining, share, n) => {
-        const s = simulate(sf ? me.totals : remaining, remaining, share, n);
+      outcome: (remaining, share, n, od) => {
+        const s = simulate(sf ? me.totals : remaining, remaining, share, n, od);
         return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution }) };
       },
     };
-    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, weeklyWin: r.weekWin });
+    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin });
   }
   assumptions.push(`Week-to-week luck is measured on 2025-26 weekly results after removing game counts. ${weeks} simulated weeks, fixed seed. The simulation does not model ${availabilityApplied ? "other injuries, " : "injuries, "}lineup moves or streaming during the week${daily ? " except in the daily section" : ""}. ${weights ? "The side with more fantasy points wins; equal points are a tie." : "A week is won with more categories than the opponent; equal counts are a tie."}`);
   const pct = (x: number) => Math.round(x * 100);
