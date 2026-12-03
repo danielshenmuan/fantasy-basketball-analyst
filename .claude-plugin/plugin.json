@@ -1,7 +1,7 @@
 {
   "name": "fantasy-basketball-analyst",
   "version": "0.5.0",
-  "description": "A free fantasy basketball analyst for category leagues: league setup, team health check, weekly matchup, pickups and trades. Reads your league from Yahoo, ESPN or a pasted roster.",
+  "description": "A free fantasy basketball analyst for head-to-head category, head-to-head points and roto leagues: league setup, team health check, weekly matchup, pickups and trades. Reads your league from Yahoo, ESPN or a pasted roster.",
   "author": {
     "name": "Daniel Shen"
   },

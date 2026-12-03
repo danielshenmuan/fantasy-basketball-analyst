@@ -1,6 +1,6 @@
 ---
 name: team-check
-description: Fantasy basketball team health check for head-to-head category leagues. Use when the user wants to know where their fantasy basketball team is strong or weak by category, how likely they are to win a typical week, or whether their roster is good. Takes a roster and league settings (from a saved league card or from the league site), compares the team with a simulated league, and returns elite / strong / neutral / weak for each category plus a win chance for each category and for the week. Works with any league host.
+description: Fantasy basketball team health check for head-to-head category leagues (the standard nine or any custom list), head-to-head points leagues and rotisserie (roto) leagues. Use when the user wants to know where their fantasy basketball team is strong or weak by category, how likely they are to win a typical week, or whether their roster is good. Takes a roster and league settings (from a saved league card or from the league site), compares the team with a simulated league, and returns elite / strong / neutral / weak for each category plus a win chance for each category and for the week (in roto, the expected finish and the chance of each place). Works with any league host.
 ---
 
 # Fantasy basketball analyst

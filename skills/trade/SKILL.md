@@ -1,6 +1,6 @@
 ---
 name: trade
-description: Fantasy basketball trade help for head-to-head category leagues. Use when the user has a trade offer to evaluate, wants to know whether a trade helps them, or wants trade ideas with another team. Scores a trade by how it changes the user's weekly win chance (and the other team's, when their roster is known), counting each player's real games from the NBA schedule, and can search one-for-one offers that help the user without hurting the other team.
+description: Fantasy basketball trade help for head-to-head category leagues (the standard nine or any custom list), head-to-head points leagues and rotisserie (roto) leagues. Use when the user has a trade offer to evaluate, wants to know whether a trade helps them, or wants trade ideas with another team. Scores a trade by how it changes the user's weekly win chance, or in roto their expected roto points and finish (and the other team's, when their roster is known), counting each player's real games from the NBA schedule, and can search one-for-one offers that help the user without hurting the other team.
 ---
 
 # Fantasy basketball: trades

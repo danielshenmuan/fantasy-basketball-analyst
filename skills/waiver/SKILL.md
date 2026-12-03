@@ -1,6 +1,6 @@
 ---
 name: waiver
-description: Fantasy basketball waiver-wire and streaming help for head-to-head category leagues. Use when the user asks who to pick up, who to drop, whether a free agent is worth adding, or how to stream a roster spot. Reads the user's roster and the list of available players, then ranks each add (with the best drop) by how much it changes the user's weekly win chance, counting each player's real games from the NBA schedule.
+description: Fantasy basketball waiver-wire and streaming help for head-to-head category leagues (the standard nine or any custom list), head-to-head points leagues and rotisserie (roto) leagues. Use when the user asks who to pick up, who to drop, whether a free agent is worth adding, or how to stream a roster spot. Reads the user's roster and the list of available players, then ranks each add (with the best drop) by how much it changes the user's weekly win chance (in roto, their expected roto points and finish), counting each player's real games from the NBA schedule.
 ---
 
 # Fantasy basketball: pickups and drops

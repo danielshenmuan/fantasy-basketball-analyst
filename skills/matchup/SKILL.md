@@ -1,6 +1,6 @@
 ---
 name: matchup
-description: Weekly fantasy basketball head-to-head matchup for head-to-head category leagues. Use when the user asks about this week's matchup, whether they will beat their opponent, or which categories they are likely to win or lose this week. Reads the user's roster and their opponent's roster, counts the real games each player has this week from the NBA schedule, and returns a win chance for each category and for the week.
+description: Weekly fantasy basketball head-to-head matchup for head-to-head category leagues (the standard nine or any custom list) and head-to-head points leagues; not for roto, which has no weekly matchup. Use when the user asks about this week's matchup, whether they will beat their opponent, or which categories they are likely to win or lose this week. Reads the user's roster and their opponent's roster, counts the real games each player has this week from the NBA schedule, and returns a win chance for each category and for the week (in a points league, expected points for each side and the week win chance).
 ---
 
 # Fantasy basketball: this week's matchup
