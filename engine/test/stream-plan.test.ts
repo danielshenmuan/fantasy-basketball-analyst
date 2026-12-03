@@ -194,3 +194,14 @@ describe("the streaming card with a plan", () => {
     expect(html).not.toMatch(/gradient|box-shadow|font-weight:(?!400|500)\d/);
   });
 });
+
+describe("game counts read singular for one game", () => {
+  test("a step or an alternative with one game says \"1 game\"", () => {
+    const c = run({ adds_left: 3 }).streaming_card!;
+    const one = { ...c, plan: [{ ...c.plan[0]!, games: 1, game_days: [c.plan[0]!.date!] }, ...c.plan.slice(1)], alternatives: [{ add: "X", drop: null, delta_points: 1, games: 1 }] };
+    const html = renderStreamingCard(one);
+    expect(html).toContain("<b>1</b> <small>game ");
+    expect(html).toContain(">1 game<");
+    expect(html).not.toMatch(/\b1 games|<b>1<\/b> <small>games/);
+  });
+});

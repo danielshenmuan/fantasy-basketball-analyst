@@ -137,7 +137,7 @@ export function renderWaiverCard(card: WaiverCard): string {
     html += `<div class="fa-rowlabel">Change in your week win chance, ${esc(h.horizon)} (points)</div><div class="fa-wlist">` + card.rows.map((r, i) => {
       const w = Math.min(100, (Math.max(0, r.delta_points) / scale) * 100);
       const meta: string[] = [];
-      if (r.games !== undefined) meta.push(`<span><b>${num(r.games)}</b> ${esc(card.games_label)}</span>`);
+      if (r.games !== undefined) meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
       if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
       if (r.categories?.length) meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signed(c.delta_points)}</b>`).join(", ")}</span>`);
       if (r.punt_delta_points !== undefined) meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
