@@ -42,6 +42,23 @@ export interface DailyOutput {
   label: "week win chance with daily lineups";
   /** Week win chance with daily lineups: the best lineup set each remaining day. */
   baseline_week_win_pct: number;
+  /**
+   * Beside `baseline_week_win_pct`, from the same simulated weeks (issue #35). Category leagues: the most likely final category
+   * score and how often each score happens; a tied category counts as not won. Points leagues: expected points for each side.
+   */
+  likely_final: {
+    categories?: {
+      /** "6-3": categories you win, then the rest. */
+      most_likely: string;
+      categories_won: number;
+      categories_total: number;
+      /** Whole percent of simulated weeks that end with that score. */
+      most_likely_pct: number;
+      /** Whole percent of simulated weeks in which you win exactly k categories, k = 0..categories_total. */
+      distribution_pct: number[];
+    };
+    expected_points?: { you: number; opponent: number; margin: number };
+  };
   /** Share of the lineup's games left to play; under a third the number is rougher (luck was measured on whole weeks). */
   share_left: number;
   rough: boolean;
@@ -99,8 +116,20 @@ export interface DailyEngine<T> {
   plus(a: T, b: T): T;
   /** One day's lineup (already chosen) summed into totals. */
   dayTotals(players: DayPlayer[]): T;
-  /** Weekly win chance with `remaining` still to play, `share` of the lineup's week left. */
-  win(remaining: T, share: number, weeks: number, opponent?: { remaining: T; share: number }): number;
+  /** One simulation of the week with `remaining` still to play, `share` of the lineup's week left: win chance and final score. */
+  outcome(remaining: T, share: number, weeks: number, opponent?: { remaining: T; share: number }): DailyOutcome;
+}
+/** What one simulation of the week gives: the win chance (0 to 1) and either the categories-won distribution or expected points. */
+export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number } }
+
+function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
+  const r1 = (x: number) => Math.round(x * 10) / 10;
+  if (o.expected) return { expected_points: { you: r1(o.expected.you), opponent: r1(o.expected.opponent), margin: r1(o.expected.you - o.expected.opponent) } };
+  if (!o.distribution || o.distribution.length === 0) return {};
+  const pct = o.distribution.map((x) => Math.round(x * 100));
+  const total = o.distribution.length - 1;
+  const k = o.distribution.reduce((best, x, i) => (x > o.distribution![best]! ? i : best), 0);
+  return { categories: { most_likely: `${k}-${total - k}`, categories_won: k, categories_total: total, most_likely_pct: pct[k]!, distribution_pct: pct } };
 }
 
 interface Row { entry: Entry; positions?: string[]; dates: Map<string, number>; active: boolean }
@@ -177,7 +206,8 @@ export function runDaily<T>(
   const evaluate = (rows: Row[], weeks: number, fullGames: number, opponent: { remaining: T; share: number } | null | undefined = oppDay) => {
     const { tot, games } = dayLineups(rows);
     const share = fullGames > 0 ? Math.min(1, games / fullGames) : 1;
-    return { win: a.engine.win(tot, share, weeks, opponent ?? undefined), share, games };
+    const outcome = a.engine.outcome(tot, share, weeks, opponent ?? undefined);
+    return { win: outcome.win, outcome, share, games };
   };
   // Games the lineup plays over the whole week (the denominator of the share left).
   const fullGamesOf = () => {
@@ -197,7 +227,7 @@ export function runDaily<T>(
     };
   });
   const out: DailyOutput = {
-    from: days[0]!, days, label: "week win chance with daily lineups", baseline_week_win_pct: Math.round(baseEval.win * 100), share_left: Math.round(baseEval.share * 100) / 100,
+    from: days[0]!, days, label: "week win chance with daily lineups", baseline_week_win_pct: Math.round(baseEval.win * 100), likely_final: {}, share_left: Math.round(baseEval.share * 100) / 100,
     rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never,
   };
   if (out.rough) notes.push("Less than a third of the lineup's games are left. Luck was measured on whole weeks and scaled down for the part left, so these numbers are rougher.");
@@ -226,7 +256,9 @@ export function runDaily<T>(
       const daily = dayLineups(rows, mine).games;
       return { weekly_lineup: round1(weekly), daily_lineup: round1(daily), from_bench: round1(daily - weekly) };
     };
-    const plain = evaluate(base, a.weeks, fullGames).win;
+    const plainEval = evaluate(base, a.weeks, fullGames), plain = plainEval.win;
+    // The score beside baseline_week_win_pct comes from this same simulation: the plain roster, as the baseline is.
+    out.likely_final = likelyFinal(plainEval.outcome);
     const cmp: DailyOutput["compare_with_weekly"] = {
       weekly_week_win_pct: Math.round(a.weeklyWin * 100), daily_week_win_pct: Math.round(plain * 100),
       your_games: games(a.me.chosen, base),

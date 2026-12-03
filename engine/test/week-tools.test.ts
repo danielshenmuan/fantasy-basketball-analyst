@@ -155,6 +155,46 @@ describe("daily lineups and streaming (#5)", () => {
     expect(o.baseline_week_win_pct).toBeGreaterThanOrEqual(0);
     expect(o.rough).toBe(false);
   });
+  test("gives the most likely final category score and the distribution beside the win chance, from the same simulation (#35)", () => {
+    const opp = rank.slice(30, 43).map((i) => ({ name: nm(i) }));
+    for (const extra of [{}, { matchup: { weeks: 1500, lineup_slots: 5, opponent: opp, daily: {} } }]) {
+      const m = analyze(input({}, extra), snapshot).matchup!, o = m.daily!;
+      const f = o.likely_final.categories!;
+      expect(o.likely_final.expected_points).toBeUndefined();
+      expect(f.categories_total).toBe(9);
+      expect(f.distribution_pct.length).toBe(10);
+      expect(f.distribution_pct.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(97);
+      expect(f.distribution_pct[f.categories_won]).toBe(Math.max(...f.distribution_pct));
+      expect(f.most_likely_pct).toBe(f.distribution_pct[f.categories_won]!);
+      expect(f.most_likely).toBe(`${f.categories_won}-${9 - f.categories_won}`);
+      // the same simulation: weeks with 5+ categories won are the week win chance (whole percents, so within rounding)
+      expect(Math.abs(f.distribution_pct.slice(5).reduce((a, b) => a + b, 0) - o.baseline_week_win_pct)).toBeLessThanOrEqual(3);
+      // the weekly distribution is a different simulation and stays as it was
+      expect(m.distribution_pct.length).toBe(10);
+    }
+  });
+  test("with forced starts or benches the score belongs to the baseline, the plain roster (#35)", () => {
+    const plain = analyze(input({}), snapshot).matchup!.daily!;
+    const o = analyze(input({ bench: [{ name: nm(weak[0]!) }] }), snapshot).matchup!.daily!;
+    expect(o.baseline_week_win_pct).toBe(plain.baseline_week_win_pct);
+    expect(o.likely_final).toEqual(plain.likely_final);
+  });
+  test("points leagues: expected points for each side beside the win chance (#35)", () => {
+    const opp = rank.slice(30, 43).map((i) => ({ name: nm(i) }));
+    const o = analyzeLeague({ ...input({}), league: { ...league, lineup_lock: "daily", scoring: { Points: 1, Rebounds: 1.2, Assists: 1.5, Steals: 3, Blocks: 3, Turnovers: -1 } }, matchup: { weeks: 1500, lineup_slots: 5, opponent: opp, daily: {} } }, snapshot) as { matchup: { daily: { likely_final: { categories?: unknown; expected_points?: { you: number; opponent: number; margin: number } } } } };
+    const e = o.matchup.daily.likely_final.expected_points!;
+    expect(o.matchup.daily.likely_final.categories).toBeUndefined();
+    expect(e.you).toBeGreaterThan(0);
+    expect(e.opponent).toBeGreaterThan(0);
+    expect(e.margin).toBeCloseTo(e.you - e.opponent, 0);
+  });
+  test("custom categories: the score is out of the league's own count (#35)", () => {
+    const cats = ["Points", "Rebounds", "Assists", "Steals", "Double-doubles", "Turnovers"];
+    const o = analyzeLeague({ ...input({}), league: { ...league, lineup_lock: "daily", categories: cats } }, snapshot) as { matchup: { daily: { likely_final: { categories: { categories_total: number; distribution_pct: number[]; most_likely: string } } } } };
+    const f = o.matchup.daily.likely_final.categories;
+    expect(f.categories_total).toBe(6);
+    expect(f.distribution_pct.length).toBe(7);
+  });
   test("names the number 'week win chance with daily lineups', never a daily win chance (#34)", () => {
     const o = analyze(input({}), snapshot).matchup!.daily!;
     expect(o.label).toBe("week win chance with daily lineups");

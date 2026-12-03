@@ -996,6 +996,17 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP) {
 }
 
 // src/daily.ts
+function likelyFinal(o) {
+  const r1 = (x) => Math.round(x * 10) / 10;
+  if (o.expected)
+    return { expected_points: { you: r1(o.expected.you), opponent: r1(o.expected.opponent), margin: r1(o.expected.you - o.expected.opponent) } };
+  if (!o.distribution || o.distribution.length === 0)
+    return {};
+  const pct = o.distribution.map((x) => Math.round(x * 100));
+  const total = o.distribution.length - 1;
+  const k = o.distribution.reduce((best, x, i) => x > o.distribution[best] ? i : best, 0);
+  return { categories: { most_likely: `${k}-${total - k}`, categories_won: k, categories_total: total, most_likely_pct: pct[k], distribution_pct: pct } };
+}
 function runDaily(input, snapshot, m, a) {
   const d = m.daily;
   const notes = [];
@@ -1062,7 +1073,8 @@ function runDaily(input, snapshot, m, a) {
   const evaluate = (rows, weeks, fullGames2, opponent = oppDay) => {
     const { tot, games } = dayLineups(rows);
     const share = fullGames2 > 0 ? Math.min(1, games / fullGames2) : 1;
-    return { win: a.engine.win(tot, share, weeks, opponent ?? undefined), share, games };
+    const outcome2 = a.engine.outcome(tot, share, weeks, opponent ?? undefined);
+    return { win: outcome2.win, outcome: outcome2, share, games };
   };
   const fullGamesOf = () => {
     let g = 0;
@@ -1086,6 +1098,7 @@ function runDaily(input, snapshot, m, a) {
     days,
     label: "week win chance with daily lineups",
     baseline_week_win_pct: Math.round(baseEval.win * 100),
+    likely_final: {},
     share_left: Math.round(baseEval.share * 100) / 100,
     rough: baseEval.share < 1 / 3,
     lineup_by_day,
@@ -1118,7 +1131,8 @@ function runDaily(input, snapshot, m, a) {
       const daily = dayLineups(rows, mine).games;
       return { weekly_lineup: round1(weekly), daily_lineup: round1(daily), from_bench: round1(daily - weekly) };
     };
-    const plain = evaluate(base, a.weeks, fullGames).win;
+    const plainEval = evaluate(base, a.weeks, fullGames), plain = plainEval.win;
+    out.likely_final = likelyFinal(plainEval.outcome);
     const cmp = {
       weekly_week_win_pct: Math.round(a.weeklyWin * 100),
       daily_week_win_pct: Math.round(plain * 100),
@@ -1845,7 +1859,10 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
         return o;
       },
       dayTotals: (ps) => anyTotals(ps.map((p) => ({ base: p.entry.base, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
-      win: (remaining, share, n) => simulate(sf ? me.totals : remaining, remaining, share, n).weekWin
+      outcome: (remaining, share, n) => {
+        const s = simulate(sf ? me.totals : remaining, remaining, share, n);
+        return { win: s.weekWin, ...s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution } };
+      }
     };
     daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine: engine2, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, weeklyWin: r.weekWin });
   }
@@ -3136,12 +3153,15 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
         return o;
       },
       dayTotals: (ps) => weeklyTotals(ps.map((p) => ({ averages: p.entry.averages, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
-      win: (remaining, share, n, od) => simulateWeeks(sf ? me.totals : remaining, od && !sf ? [od.remaining] : opponents, {
-        weeks: n,
-        seed: input.seed ?? 1,
-        slots,
-        ...sf && opp ? { progress: { me: { banked: me.banked, remaining, share }, opponent: { banked: opp.banked, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}
-      }).weekWin
+      outcome: (remaining, share, n, od) => {
+        const s = simulateWeeks(sf ? me.totals : remaining, od && !sf ? [od.remaining] : opponents, {
+          weeks: n,
+          seed: input.seed ?? 1,
+          slots,
+          ...sf && opp ? { progress: { me: { banked: me.banked, remaining, share }, opponent: { banked: opp.banked, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}
+        });
+        return { win: s.weekWin, distribution: s.distribution };
+      }
     };
     daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...opp ? { opp: opp.res } : {}, weeklyWin: r.weekWin });
   }

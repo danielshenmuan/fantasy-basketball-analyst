@@ -617,10 +617,13 @@ function runMatchup(
       empty: zero,
       plus: (x, y) => { const o = zero(); for (const k of Object.keys(o) as (keyof WeeklyTotals)[]) o[k] = x[k] + y[k]; return o; },
       dayTotals: (ps) => weeklyTotals(ps.map((p) => ({ averages: p.entry.averages, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
-      win: (remaining, share, n, od) => simulateWeeks(sf ? me.totals : remaining, od && !sf ? [od.remaining] : opponents, {
-        weeks: n, seed: input.seed ?? 1, slots,
-        ...(sf && opp ? { progress: { me: { banked: me.banked!, remaining, share }, opponent: { banked: opp.banked!, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}),
-      }).weekWin,
+      outcome: (remaining, share, n, od) => {
+        const s = simulateWeeks(sf ? me.totals : remaining, od && !sf ? [od.remaining] : opponents, {
+          weeks: n, seed: input.seed ?? 1, slots,
+          ...(sf && opp ? { progress: { me: { banked: me.banked!, remaining, share }, opponent: { banked: opp.banked!, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}),
+        });
+        return { win: s.weekWin, distribution: s.distribution };
+      },
     };
     daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin });
   }

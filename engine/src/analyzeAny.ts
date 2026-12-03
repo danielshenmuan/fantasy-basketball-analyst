@@ -372,7 +372,10 @@ function runAnyMatchup(
       empty: zero,
       plus: (x, y) => { const o = zero(); for (const k of Object.keys(o.t) as BaseKey[]) o.t[k] = x.t[k] + y.t[k]; o.ddGames = [...x.ddGames, ...y.ddGames]; o.tdGames = [...x.tdGames, ...y.tdGames]; return o; },
       dayTotals: (ps) => anyTotals(ps.map((p) => ({ base: p.entry.base!, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
-      win: (remaining, share, n) => simulate(sf ? me.totals : remaining, remaining, share, n).weekWin,
+      outcome: (remaining, share, n) => {
+        const s = simulate(sf ? me.totals : remaining, remaining, share, n);
+        return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution }) };
+      },
     };
     daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, weeklyWin: r.weekWin });
   }
