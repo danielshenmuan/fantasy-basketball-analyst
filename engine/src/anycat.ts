@@ -223,6 +223,13 @@ export function anyTotals(players: AnyPlayer[], slots: Slots): AnyTotals {
   return { t, ddGames, tdGames };
 }
 
+/** Sum of two weeks' (or days') totals. */
+export function plusAny(a: AnyTotals, b: AnyTotals): AnyTotals {
+  const t = ZERO();
+  for (const key of BASE_KEYS) t[key] = a.t[key] + b.t[key];
+  return { t, ddGames: [...a.ddGames, ...b.ddGames], tdGames: [...a.tdGames, ...b.tdGames] };
+}
+
 export function scaledAny(a: AnyTotals, k: number): AnyTotals {
   const t = ZERO();
   for (const key of BASE_KEYS) t[key] = a.t[key] * k;
@@ -409,7 +416,7 @@ export interface AnyDraftable { base: PlayerBase; team?: string; value: number }
 /** Typical opponents for a category list: simulated snake drafts as in `typicalOpponents`, ranked by the league's own category value. */
 export function typicalAnyOpponents(
   players: AnyDraftable[], settings: { teams: number; rosterSpots: number }, slots: number,
-  gamesFor: (team: string | undefined) => number, opts: { leagues?: number; seed?: number; pickWeights?: number[] } = {},
+  gamesFor: (team: string | undefined) => number, opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: import("./matchup").OpponentDays } = {},
 ): AnyTotals[] {
   const { teams, rosterSpots } = settings;
   const poolSize = teams * rosterSpots;
@@ -426,7 +433,16 @@ export function typicalAnyOpponents(
         const t = round % 2 === 0 ? k : teams - 1 - k;
         rosters[t]!.push(remaining.splice(pickIndex(remaining.length, weights, rand), 1)[0]!);
       }
-    for (const r of rosters) out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots));
+    for (const r of rosters) {
+      if (!opts.daily) { out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots)); continue; }
+      // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.
+      let t: AnyTotals = { t: ZERO(), ddGames: [], tdGames: [] };
+      for (const day of opts.daily.days) {
+        const d = anyTotals(r.flatMap((p) => { const g = opts.daily!.on(p.team).get(day) ?? 0; return g > 0 ? [{ base: p.base, games: g, value: p.value }] : []; }), slots);
+        t = plusAny(t, d);
+      }
+      out.push(t);
+    }
   }
   return out;
 }

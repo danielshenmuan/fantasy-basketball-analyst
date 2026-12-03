@@ -28,6 +28,15 @@ Before running, check the trade moves players across: each player the user gives
 
 With `league.slots` (and `positions` on every player of both rosters and on the players you give and get) a trade that would leave a required lineup slot with nobody eligible is flagged with `empty_slots` and is never offered in a search. Without positions the output says the check is off.
 
+## Daily-lock leagues
+
+When the league sets lineups every day (the league card's `lineup` is `daily`; most Yahoo and ESPN leagues), send `"lineup_lock":"daily"` in `league`. Trades (evaluate and search) are then scored day by day with the same model as the matchup's daily section. In those words when you explain it: **there is no fixed starter/bench line; each day the players placed in the counted slots (the league's starters, positions respected when `league.slots` and positions are given) count, and nobody else does that day.** So a bench player has value on the days a starter ahead of him has no game. The typical opponents are fielded the same way.
+
+- Roster spots matter in this mode: a side left with more players than `roster_spots` drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers. In a 2-for-1 the side receiving two players drops its lowest-valued one; the side giving two gets a replacement-level player in the open spot. Say so when quoting an uneven trade.
+- The assumptions say which model was used. If the data has no day-by-day schedule for the weeks used, a daily league is scored with the weekly model and the assumptions say so: tell the user.
+- A weekly-lock league (`"lineup_lock":"weekly"`), or one sent without `lineup_lock`, is scored exactly as before: each lineup player's games all week, everyone else sitting.
+
+
 ## A punt the user has stated
 
 Only when the user has **stated** that they punt categories, in this chat or as `strategy.punt` on their league card ("Stated strategy: punt FT%, TO"), send them as `trade.punt`, for example `"punt":["FT%","TO"]` (host names work too). Never suggest a punt, never infer one from weak categories, and never add one the user did not state. If the card's strategy is a punt, say in one line that you are using it ("Using your stated punt of FT% and TO from your league card").
@@ -76,7 +85,7 @@ Look at the `trade` object:
 - **Punt fit, when a punt was sent: say it right after the overall number, never instead of it.** For example: "Overall your week win chance goes from 52% to 55% (+3). With your stated punt of FT% and TO counted as lost every week, it goes from 31% to 38% (+7)." Then the category changes for the non-punted categories. Call the punt "your stated punt", never a finding or a recommendation. If the overall and punt-fit changes point different ways, say both plainly and let the user decide. If the other team's numbers are available, say whether the trade helps both sides, one side, or neither. A trade that helps the other team more than you is a measured fact, not a verdict: the user decides.
 - **Do not add advice of your own**: no "you should accept", no guesses about what the other owner will want, no suggestions that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
 - A search finds swaps that look good on paper for both rosters. It does not know what the other owner values, positions, or injuries. Say so.
-- A win chance is not a prediction. The simulation does not model injuries, rest days, lineup moves or streaming during the week.
+- A win chance is not a prediction. The simulation does not model injuries, rest days or streaming during the week; in a weekly-lock league it does not model lineup moves either (a daily-lock league is scored day by day, above).
 - This is entertainment and strategy help. It is not betting or financial advice.
 
 

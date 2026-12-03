@@ -29,6 +29,18 @@ export interface WeekEnv {
   start: string | null; gamesFor: (team?: string) => number; opponents: WeeklyTotals[] | AnyTotals[];
   /** Games this player plays this week (injury windows and ramp-up applied). Default: his team's games. */
   gamesOf?: (e: Entry) => number;
+  /**
+   * Daily-lock leagues (issue #40): the week is scored day by day. There is no fixed starter/bench line: each day the players
+   * placed in the counted slots (best by value among those whose team plays that day, positions respected with slot names)
+   * count, and nobody else does that day. Absent: the weekly model (each lineup player's games all week).
+   */
+  daily?: DailyWeek;
+}
+export interface DailyWeek {
+  /** The week's dates (YYYY-MM-DD). */
+  days: string[];
+  /** The days this player plays and his weight on each (1, the ramp share early in a return; 0-weight days left out). */
+  gamesOn: (e: Entry) => Map<string, number>;
 }
 
 /**
@@ -39,6 +51,8 @@ export interface ScoreEngine {
   /** Categories this engine scores, in order. */
   codes: string[];
   totals(list: Entry[], gamesOf: (e: Entry) => number, slots: Slots): unknown;
+  /** Sum of two totals (daily-lock leagues add up the days). */
+  plus(a: unknown, b: unknown): unknown;
   simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number; punt?: string[] }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number; /** With `punt`: weeks won with the punted categories counted as lost. */ puntWeekWin?: number };
 }
 
@@ -60,6 +74,12 @@ export interface MoveEnv {
   engine?: ScoreEngine;
   /** The user's stated punt categories (issue #38): scored as `puntWeekWin` beside the overall numbers, which do not change. */
   punt?: string[];
+  /**
+   * Daily-lock leagues only (#40): active roster spots. Every rostered player can be placed in a counted slot on some day, so
+   * a side over this many drops its lowest-valued players and a side under it fills the open spots with replacement-level
+   * players (as it could from waivers). Absent (weekly model): only the lineup spots are padded.
+   */
+  rosterSpots?: number;
 }
 
 export interface Score { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points, averaged over the weeks. */ points?: number; /** With `env.punt`: weekly win chance with the punted categories counted as lost. */ puntWeekWin?: number }
@@ -70,19 +90,51 @@ const lineupOf = (env: MoveEnv): Slots => env.slotList ?? env.slots;
 const fillerOf = (env: MoveEnv): Entry => (env.slotList ? { ...env.replacement, positions: [ANY_POSITION] } : env.replacement);
 const gamesIn = (w: WeekEnv) => (e: Entry): number => (w.gamesOf ? w.gamesOf(e) : w.gamesFor(e.team));
 
+const plusWeekly = (a: WeeklyTotals, b: WeeklyTotals): WeeklyTotals => {
+  const o = { ...a };
+  for (const k of Object.keys(o) as (keyof WeeklyTotals)[]) o[k] = a[k] + b[k];
+  return o;
+};
+/** One side's totals for a week: the weekly model, or day by day in a daily-lock league (only the counted slots each day). */
+function rosterTotals(list: Entry[], w: WeekEnv, env: MoveEnv): unknown {
+  const one = (players: Entry[], gamesOf: (e: Entry) => number) => env.engine
+    ? env.engine.totals(players, gamesOf, lineupOf(env))
+    : weeklyTotals(players.map((p) => ({ averages: p.averages, games: gamesOf(p), value: p.value, positions: p.positions })), lineupOf(env));
+  if (!w.daily) return one(list, gamesIn(w));
+  const on = list.map((p) => w.daily!.gamesOn(p));
+  let tot: unknown;
+  for (const day of w.daily.days) {
+    const playing: Entry[] = [], weight = new Map<Entry, number>();
+    list.forEach((p, i) => { const g = on[i]!.get(day) ?? 0; if (g > 0) { playing.push(p); weight.set(p, g); } });
+    if (playing.length === 0) continue;
+    const t = one(playing, (p) => weight.get(p)!);
+    tot = tot === undefined ? t : env.engine ? env.engine.plus(tot, t) : plusWeekly(tot as WeeklyTotals, t as WeeklyTotals);
+  }
+  return tot ?? one([], () => 0);
+}
+
+/** The players a roster fields: padded to the lineup with replacement-level players (daily leagues: sized to the roster spots). */
+function fielded(roster: Entry[], env: MoveEnv): Entry[] {
+  let r = roster, size = env.slots;
+  if (env.rosterSpots !== undefined && env.weeks.some((w) => w.daily)) {
+    if (r.length > env.rosterSpots) r = [...r].sort((a, b) => b.value - a.value).slice(0, env.rosterSpots);
+    size = Math.max(size, env.rosterSpots);
+  }
+  const pad = Math.max(0, size - r.length);
+  return pad > 0 ? [...r, ...Array<Entry>(pad).fill(fillerOf(env))] : r;
+}
+
 export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWeeks): Score {
-  const pad = Math.max(0, env.slots - roster.length);
-  const list = pad > 0 ? [...roster, ...Array<Entry>(pad).fill(fillerOf(env))] : roster;
+  const list = fielded(roster, env);
   let week = 0, pts: number | undefined, puntWin = 0;
   const punt = env.punt?.length ? { punt: env.punt } : {};
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats: Record<string, number> = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
+    const mine = rosterTotals(list, w, env);
     const r = env.engine
-      ? env.engine.simulate(env.engine.totals(list, gamesIn(w), lineupOf(env)), w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt })
-      : simulateWeeks(
-          weeklyTotals(list.map((p) => ({ averages: p.averages, games: gamesIn(w)(p), value: p.value, positions: p.positions })), lineupOf(env)),
-          w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt });
+      ? env.engine.simulate(mine, w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt })
+      : simulateWeeks(mine as WeeklyTotals, w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt });
     week += r.weekWin;
     puntWin += r.puntWeekWin ?? 0;
     if (r.expectedPoints !== undefined) pts = (pts ?? 0) + r.expectedPoints;
@@ -122,6 +174,20 @@ export interface Unranked {
 export function entersLineup(roster: Entry[], entry: Entry, env: MoveEnv): boolean {
   const pad = Math.max(0, env.slots - roster.length);
   const list = pad > 0 ? [...roster, ...Array<Entry>(pad).fill(fillerOf(env))] : roster;
+  // Daily-lock league: he counts if, on some day of some week, he is placed in one of the counted slots.
+  if (env.weeks.some((w) => w.daily)) {
+    const list = fielded(roster, env);
+    if (!list.includes(entry)) return false;
+    return env.weeks.some((w) => {
+      if (!w.daily) return false;
+      const on = new Map(list.map((p) => [p, w.daily!.gamesOn(p)]));
+      return w.daily.days.some((day) => {
+        if (!(on.get(entry)!.get(day)! > 0)) return false;
+        const playing = list.filter((p) => (on.get(p)!.get(day) ?? 0) > 0).map((p) => ({ p, value: p.value, positions: p.positions, games: 1 }));
+        return pickLineup(playing, lineupOf(env)).some((s) => s.p === entry);
+      });
+    });
+  }
   const seatable = list.map((p) => ({ p, value: p.value, positions: p.positions, games: Math.max(...env.weeks.map((w) => gamesIn(w)(p))) }));
   return pickLineup(seatable, lineupOf(env)).some((s) => s.p === entry);
 }

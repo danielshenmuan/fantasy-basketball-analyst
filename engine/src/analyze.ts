@@ -15,7 +15,7 @@ import {
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
-import { runDaily, type DailyEngine } from "./daily";
+import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
@@ -706,10 +706,12 @@ function moveSetup(
   const scheduled = (scheduleWeeks(snapshot)).filter((w) => w.start >= first).slice(0, horizon);
   const assumptions: string[] = [];
   const seed = input.seed ?? 1;
+  const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   const mk = (start: string | null, games: Record<string, number> | null): WeekEnv => {
     const gamesFor = (team?: string) => (games && team ? (games[team] ?? 0) : DEFAULT_WEEK_GAMES);
     const gamesOf = (e: Entry) => (e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail).games : gamesFor(e.team));
-    return { start, gamesFor, gamesOf, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed }) };
+    const daily = useDaily ? moveDays(snapshot, start, gamesFor) : undefined;
+    return { start, gamesFor, gamesOf, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}) }), ...(daily ? { daily } : {}) };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
@@ -722,7 +724,27 @@ function moveSetup(
       `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` +
       (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""),
   );
-  return { env: { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement }, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
+  if (useDaily) dailyWording(assumptions, slots, slotList);
+  return { env: { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}) }, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
+}
+
+/**
+ * Daily-lock league (#40): score moves day by day when every week used has a day-by-day schedule. Otherwise the weekly model,
+ * and a note says why. Weekly-lock leagues and leagues that do not say how they lock are scored weekly, as before.
+ */
+export function dailyMoves(input: AnalyzeInput, snapshot: Snapshot, scheduled: { start: string; games: Record<string, number> }[], assumptions: string[]): boolean {
+  if (input.league.lineup_lock !== "daily") return false;
+  const ok = scheduled.length > 0 && scheduled.every((w) => moveDays(snapshot, w.start, (t) => (t ? (w.games[t] ?? 0) : 0)));
+  if (!ok) assumptions.push(DAILY_FALLBACK_NOTE);
+  return ok;
+}
+/** The move assumptions as they read in a daily-lock league: lineup moves within the week are modelled, day by day. */
+export function dailyWording(assumptions: string[], slots: number, slotList?: string[]): void {
+  for (let i = 0; i < assumptions.length; i++)
+    assumptions[i] = assumptions[i]!
+      .replace("Injuries, rest days and lineup moves during the week are not modelled", "Injuries and rest days are not modelled")
+      .replace("each week the best-fitting lineup is used.", "each day the best-fitting lineup among the players who play is used.");
+  assumptions.push(DAILY_MOVES_NOTE(slots, slotList));
 }
 
 export interface ResolveCtx { asOf: string; ramp?: { games: number; share: number } | false; notes: string[] }
@@ -800,7 +822,9 @@ const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th",
 const MODEL_LIMIT = "This model counts a bench player as sitting all week; it does not model days when starters are off, so any value he would give on those days is not counted.";
 
 /** Plain-words description of a candidate the ranking did not score. Wording and output fields only: the ranking is unchanged. */
-export function explainUnranked(u: { add: { name: string; value: number }; reason: NotRanked["reason"]; drop?: { name: string; value: number } | null; empty_slots?: string[] }, roster: { id?: number; name: string; value: number }[], slots: number): NotRanked {
+const DAILY_LIMIT = "In this daily league there is no fixed starter/bench line: each day the players placed in the counted slots count, and he is credited on every day he would be placed in one.";
+
+export function explainUnranked(u: { add: { name: string; value: number }; reason: NotRanked["reason"]; drop?: { name: string; value: number } | null; empty_slots?: string[] }, roster: { id?: number; name: string; value: number }[], slots: number, daily = false): NotRanked {
   const base = { add: u.add.name, reason: u.reason, label: "not counted by this model" as const, lineup_slots: slots };
   if (u.reason === "below-top") {
     return { ...base, explanation: `${u.add.name} would help, but less than the moves listed; ask for a longer list to see him.` };
@@ -812,6 +836,12 @@ export function explainUnranked(u: { add: { name: string; value: number }; reaso
   const size = roster.length + 1;
   const rank = 1 + roster.filter((p) => p.value > u.add.value).length;
   const r = { ...base, rank_if_added: rank, roster_size_with_add: size };
+  if (daily) {
+    const by = `He would rank ${ord(rank)} of ${size} on your roster by production.`;
+    if (u.reason === "bench-only") return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
+    if (u.drop === null) return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but the days he would be placed in a counted slot do not improve your weekly win chance. ${DAILY_LIMIT}` };
+    return { ...r, would_replace: u.drop!.name, explanation: `${by} Swapping him for ${u.drop!.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
+  }
   if (u.reason === "bench-only") {
     return { ...r, explanation: `He would rank ${ord(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
@@ -907,7 +937,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     ...(punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {}),
     ...(bestUse ? { best_use_of_adds: bestUse } : {}),
     il_moves: plan.moved, open_spots: plan.openSpots, injury_notes: notes,
-    not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots)),
+    not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     names, assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
   };
 }

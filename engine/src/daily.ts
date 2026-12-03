@@ -1,7 +1,8 @@
 import type { Scenario, PlayerRef } from "./analyze";
 import { addDays, gameWeights } from "./availability";
 import { assignLineup, parsePositions, type Slots } from "./lineup";
-import type { Entry } from "./moves";
+import type { DailyWeek, Entry } from "./moves";
+import type { OpponentDays } from "./matchup";
 import { resolvePlayer, type Snapshot } from "./snapshot";
 import type { SideResult, SideRow } from "./sideutil";
 
@@ -371,3 +372,44 @@ export function runDaily<T>(
   }
   return out;
 }
+
+// ---- trades and waivers in daily-lock leagues (issue #40) ----------------------------------------------------------
+
+/** How a daily-lock league's moves are scored, in the owner's words (#40). Shown in the trade and waiver assumptions. */
+export const DAILY_MOVES_NOTE = (slots: number, slotList?: string[]) =>
+  `This league sets lineups daily (league.lineup_lock), so each move is scored day by day: there is no fixed starter/bench line. ` +
+  `Each day the players placed in the counted slots (your ${slots} starters${slotList ? `, by the league's slots ${slotList.join(" ")} and each player's positions` : ""}) count, and nobody else does that day: ` +
+  `a bench player counts on days when he is placed in a counted slot because a player ahead of him has no game. Typical opponents are fielded the same way (positions ignored for them). ` +
+  `Because every rostered player can count, roster spots matter: a side left with more players than the league's roster spots drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers.`;
+export const DAILY_FALLBACK_NOTE =
+  "This league sets lineups daily (league.lineup_lock), but the data has no day-by-day NBA schedule for these weeks, so moves are scored with the weekly model (each lineup player's games all week; a bench player counts for nothing). Pass schedule_days to score them day by day.";
+
+/**
+ * The days of the week starting `start` for a daily-lock league: each player's game days with their weight (injury windows and
+ * ramp-up applied). Undefined when there is no day-by-day schedule for that week.
+ */
+export function moveDays(snapshot: Snapshot, start: string | null, gamesFor: (team?: string) => number): DailyWeek | undefined {
+  const sched = snapshot.schedule?.days;
+  if (!start || !sched) return undefined;
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  if (!days.some((d) => sched[d] !== undefined)) return undefined;
+  const byTeam = new Map<string, Map<string, number>>();
+  const byEntry = new WeakMap<Entry, Map<string, number>>();
+  const build = (team: string | undefined, av: Entry["avail"]) =>
+    new Map(gameWeights(snapshot, team, start, gamesFor(team), av).games.filter((g) => g.w > 0).map((g) => [g.date, g.w] as const));
+  const gamesOn = (e: Entry): Map<string, number> => {
+    if (e.avail) {
+      let m = byEntry.get(e);
+      if (!m) byEntry.set(e, (m = build(e.team, e.avail)));
+      return m;
+    }
+    const k = e.team ?? "";
+    let m = byTeam.get(k);
+    if (!m) byTeam.set(k, (m = build(e.team, undefined)));
+    return m;
+  };
+  return { days, gamesOn };
+}
+
+/** The same days for typical opponents (no injuries: each player plays his team's games). */
+export const opponentDays = (d: DailyWeek): OpponentDays => ({ days: d.days, on: (team) => d.gamesOn({ team } as Entry) });

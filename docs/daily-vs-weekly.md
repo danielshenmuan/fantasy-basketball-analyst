@@ -35,3 +35,44 @@ Caveat: the realised daily lineup uses hindsight on who played each day (real ma
 
 ## Decision and fix (owner, 2026-11-26)
 Use the daily model for daily-lineup leagues. The headline `daily.baseline_week_win_pct` now fields both rosters day by day when a real opponent is given (the old one-sided number is kept as `compare_with_weekly.you_only_daily_week_win_pct`, not for quoting). The lineup already set on My Team can be passed as `daily.set_lineup` / `opponent_set_lineup`. Back-test row "Daily, both sides day by day" above is the number now quoted.
+
+## Trades and waivers in daily-lock leagues (issue #40, owner decision 2026-12-03)
+
+Before #40 trades and waivers always used the weekly model: the best `lineup_slots` players' games all week, everyone else sitting. In a daily-lock league that gave a bench player zero value, so a bench sweetener showed nothing.
+
+Now, when `league.lineup_lock` is `"daily"`, trade evaluation, trade search, waiver moves and `best_use_of_adds` use the daily model. **There is no fixed starter/bench line: each day the players placed in the counted slots (the league's starter count, positions respected when `league.slots` and positions are given) count, and nobody else does that day.** Typical opponents are fielded the same way, so the number is not tilted toward you (the lesson above). Weekly-lock leagues, and requests without `lineup_lock`, are unchanged (pinned in `engine/test/daily-moves.test.ts`; byte-identical on the realistic cases below). Without a day-by-day schedule for the weeks used, a daily league falls back to the weekly model and says so.
+
+**Roster-size rule.** Once every rostered player can count, roster size matters. Without a rule an uneven trade looked absurd: the side receiving a 2-for-1 fielded 14 players on idle days, the other left its open spot empty. In daily mode a side over the league's `roster_spots` drops its lowest-valued player(s), and open roster spots are filled with replacement-level players (the same filler the weekly model uses for an empty lineup spot), as could be added from waivers.
+
+**Runtime.** The day-by-day bookkeeping costs about 30%. Waivers take longer mainly because almost no candidate is skipped as bench-only any more, so all are simulated: median 13.5 s weekly vs 36 s daily for 30 candidates. Trade evaluation 0.29 s vs 0.36 s; one-for-one search 5.6 s vs 5.0 s.
+
+**Before/after** (snapshot 2026-12-03, weeks of 2026-11-30 and 12-07, 6000 simulated weeks; 6 rosters from simulated snake drafts, positions guessed from stat lines; LOP 14x13 Yahoo custom 11-cat with slots, Survivors 10x13 Yahoo nine-cat with slots, ESPN-style 10x13 points with 10 starters and ESPN default scoring assumed). Points of your week win chance:
+
+| Roster | Case | Weekly | Daily |
+|---|---|---|---|
+| LOP #11 | 2-for-1 Zion + DiVincenzo for Embiid | -1.2 | +4.8 |
+| LOP #11 | bench player thrown in (Castle) | 0 | +1.5 |
+| LOP #11 | 2-for-2 with bench players | +6.4 | -1.0 |
+| LOP #11 | top waiver: Ware for McCain | 15.1 | 12.2 |
+| LOP #22 | 2-for-1 Jaren Jackson Jr. + Murray for Mitchell | -3.3 | -1.6 |
+| LOP #22 | bench player thrown in (Vince Williams Jr.) | 0 | -0.7 |
+| LOP #22 | 2-for-2 with bench players | -7.0 | -0.6 |
+| LOP #22 | top waiver: Ware for Mara | 9.2 | 7.2 |
+| Survivors #11 | 2-for-1 Adebayo + Nurkic for LeBron | -3.6 | -3.9 |
+| Survivors #11 | bench player thrown in (Collins) | 1.7 | 3.7 |
+| Survivors #11 | 2-for-2 with bench players | -3.8 | -3.5 |
+| Survivors #11 | top waiver (C. Johnson / Naz Reid) | 0.5 | 5.3 |
+| Survivors #22 | 2-for-1 Murray + Barrett for Sabonis | -5.6 | -1.3 |
+| Survivors #22 | bench player thrown in (Capela) | 0 | +3.1 |
+| Survivors #22 | 2-for-2 with bench players | -6.9 | -10.2 |
+| Survivors #22 | top waiver: Zubac for Jones | 8.0 | 7.8 |
+| ESPN #11 | 2-for-1 Adebayo + Nurkic for LeBron | -5.4 | -3.4 |
+| ESPN #11 | bench player thrown in (Collins) | 0 | +4.7 |
+| ESPN #11 | 2-for-2 with bench players | -2.0 | -5.1 |
+| ESPN #11 | top waiver: Zubac | 4.9 | 9.1 |
+| ESPN #22 | 2-for-1 Murray + Barrett for Sabonis | -6.1 | -3.0 |
+| ESPN #22 | bench player thrown in (Capela) | 0 | +2.8 |
+| ESPN #22 | 2-for-2 with bench players | -6.4 | -10.5 |
+| ESPN #22 | top waiver: Zubac for Jones | 8.7 | 10.2 |
+
+Over 36 measured numbers (these plus the partner side of each 2-for-1 and the whole 1-for-2 package), 12 change sign and 24 move by more than 2 points. A bench player thrown into a trade was worth 0 in 5 of 6 weekly cases and is worth -0.7 to +4.7 daily (negative when his games fall on days your starters already fill and he displaces a bench player who played on idle days). Candidates left out as bench-only dropped from 8-22 of 30 to 0.

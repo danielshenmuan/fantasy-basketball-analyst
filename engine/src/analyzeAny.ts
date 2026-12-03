@@ -1,14 +1,14 @@
 import {
-  anyTotals, anyValue, pointsOf, simulatePoints, type PointsSide, type Weights, baseOf, categoryValue, isLowerCategory, buildAnyBaseline, neededStats, scaledAny, simulateAny, typicalAnyOpponents,
+  anyTotals, anyValue, plusAny, pointsOf, simulatePoints, type PointsSide, type Weights, baseOf, categoryValue, isLowerCategory, buildAnyBaseline, neededStats, scaledAny, simulateAny, typicalAnyOpponents,
   type AnyPlayer, type AnyTotals, type AnySide, type Baseline, type BaseKey, type BaseTotals, type PlayerBase,
 } from "./anycat";
 import {
-  asOfOf, lineupSetting, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
+  asOfOf, dailyMoves, dailyWording, lineupSetting, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
 } from "./analyze";
 import { gamesWithAvailability } from "./availability";
-import { runDaily, type DailyEngine } from "./daily";
+import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
@@ -112,6 +112,7 @@ function estimateAll(snapshot: Snapshot, reference: string, current: string, val
 const engineFor = (codes: string[], weights?: Weights): ScoreEngine => ({
   codes,
   totals: (list, gamesOf, slots) => anyTotals(list.map((p) => ({ base: p.base!, games: gamesOf(p), value: p.value, positions: p.positions })), slots),
+  plus: (a, b) => plusAny(a as AnyTotals, b as AnyTotals),
   simulate: (me, opps, o) => {
     if (weights) { const p = simulatePoints(me as AnyTotals, opps as AnyTotals[], weights, o); return { weekWin: p.weekWin, categories: Object.fromEntries(codes.map((c) => [c, 0])), expectedPoints: p.expectedMe }; }
     const r = simulateAny(me as AnyTotals, opps as AnyTotals[], codes, o);
@@ -216,10 +217,12 @@ function anyMoveSetup(
   const first = mondayOf(snapshot.generated_at);
   const scheduled = (scheduleWeeks(snapshot)).filter((x) => x.start >= first).slice(0, horizon);
   const assumptions: string[] = [`Categories scored: ${codes.join(", ")}.`];
+  const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   const mk = (start: string | null, games: Record<string, number> | null): WeekEnv => {
     const gamesFor = (team?: string) => (games && team ? (games[team] ?? 0) : DEFAULT_WEEK_GAMES);
     const gamesOf = (e: Entry) => (e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail).games : gamesFor(e.team));
-    return { start, gamesFor, gamesOf, opponents: typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed }) };
+    const daily = useDaily ? moveDays(snapshot, start, gamesFor) : undefined;
+    return { start, gamesFor, gamesOf, opponents: typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}) }), ...(daily ? { daily } : {}) };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((x) => mk(x.start, x.games)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
@@ -232,7 +235,8 @@ function anyMoveSetup(
       `A move is scored by re-running the same weeks with the roster changed. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page). An empty lineup spot is filled by a replacement-level player.` +
       (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""),
   );
-  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, engine };
+  if (useDaily) dailyWording(assumptions, slots, slotList);
+  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, engine, ...(useDaily ? { rosterSpots: roster_spots } : {}) };
   return { env, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions };
 }
 

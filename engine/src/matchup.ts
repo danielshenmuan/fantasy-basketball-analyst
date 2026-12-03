@@ -196,6 +196,9 @@ export function simulateWeeks(me: WeeklyTotals, opponents: WeeklyTotals[], opts:
   return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...(opts.punt ? { puntWeekWin: puntWins / weeks } : {}) };
 }
 
+/** A week's dates and the days each team plays (weight 1), for opponents fielded day by day in a daily-lock league (#40). */
+export interface OpponentDays { days: string[]; on: (team: string | undefined) => Map<string, number> }
+
 export interface DraftablePlayer { averages: SeasonAverages; team?: string; value: number }
 
 /**
@@ -208,7 +211,7 @@ export function typicalOpponents(
   settings: { teams: number; rosterSpots: number },
   slots: number,
   gamesFor: (team: string | undefined) => number,
-  opts: { leagues?: number; seed?: number; pickWeights?: number[] } = {},
+  opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays } = {},
 ): WeeklyTotals[] {
   const { teams, rosterSpots } = settings;
   const poolSize = teams * rosterSpots;
@@ -225,8 +228,16 @@ export function typicalOpponents(
         const t = round % 2 === 0 ? k : teams - 1 - k;
         rosters[t]!.push(remaining.splice(pickIndex(remaining.length, weights, rand), 1)[0]!);
       }
-    for (const r of rosters)
-      out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots));
+    for (const r of rosters) {
+      if (!opts.daily) { out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots)); continue; }
+      // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.
+      const t: WeeklyTotals = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 };
+      for (const day of opts.daily.days) {
+        const d = weeklyTotals(r.flatMap((p) => { const g = opts.daily!.on(p.team).get(day) ?? 0; return g > 0 ? [{ averages: p.averages, games: g, value: p.value }] : []; }), slots);
+        for (const k of Object.keys(t) as (keyof WeeklyTotals)[]) t[k] += d[k];
+      }
+      out.push(t);
+    }
   }
   return out;
 }
