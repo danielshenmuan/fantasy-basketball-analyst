@@ -96,6 +96,12 @@ describe("roto league", () => {
     expect(Math.abs(o.trade!.you.delta_expected_points + 0)).toBeGreaterThan(0);
     expect(() => run(input(true, { trade: { partner: "Nobody", give: [{ name: "x" }], get: [{ name: "y" }] } as never }))).toThrow(/trade.partner/);
   });
+  test("trade: rejects a player already on your roster, one you do not have, or one on both sides (issue #36)", () => {
+    const t = (give: string, get: string) => () => run(input(true, { trade: { partner: "Team 2", give: [{ name: give }], get: [{ name: get }] } as never }));
+    expect(t(rosters[0]![0]!, rosters[0]![1]!)).toThrow(new RegExp(`${rosters[0]![1]!} is already on your roster`));
+    expect(t(rosters[1]![1]!, rosters[1]![0]!)).toThrow(new RegExp(`${rosters[1]![1]!} is not on your roster`));
+    expect(t(rosters[0]![0]!, rosters[0]![0]!)).toThrow(new RegExp(`${rosters[0]![0]!} is on both sides`));
+  });
   test("an injured player with a return date loses games", () => {
     const base = run(input());
     const hurt = input(); hurt.roster = rosters[0]!.map((name, k) => (k === 0 ? { name, injury: "OUT", return_date: "2027-04-01" } : { name }));

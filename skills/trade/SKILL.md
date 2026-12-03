@@ -22,6 +22,8 @@ Read your roster and the other team's roster in one pass without asking for past
 
 **Before running anything, show the roster(s), the players in the trade and the league settings, and ask the user to confirm.**
 
+Before running, check the trade moves players across: each player the user gives must be on the user's roster, each player they get must not be, and nobody may be on both sides. The script refuses any other trade and names the player (for example "Gui Santos is already on your roster"); tell the user that in plain words and re-read the rosters rather than scoring it. A search leaves out a player listed on both rosters and says so.
+
 ## Positions
 
 With `league.slots` (and `positions` on every player of both rosters and on the players you give and get) a trade that would leave a required lineup slot with nobody eligible is flagged with `empty_slots` and is never offered in a search. Without positions the output says the check is off.

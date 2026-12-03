@@ -1,4 +1,4 @@
-import { asOfOf, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
+import { asOfOf, checkTradeSides, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
 import { baseOf, categoryCode, isLowerCategory, parseCategories, ratioKeys, STANDARD_NINE, type BaseKey, type PlayerBase } from "./anycat";
 import { availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availability";
 import { asFraction } from "./banked";
@@ -299,8 +299,9 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     const tNames: NameResult[] = [];
     const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx);
     names.push(...tNames);
+    checkTradeSides(give, get, new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, estimated, []).map((e) => e.id)));
     const wanted = (list: Entry[], from: Entry[], team: string) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
-    out.warnings.push(...wanted(give, entries[meIdx]!, teams[meIdx]!.name), ...wanted(get, entries[partnerIdx]!, teams[partnerIdx]!.name));
+    out.warnings.push(...wanted(get, entries[partnerIdx]!, teams[partnerIdx]!.name));
     const gone = (rosterEntries: Entry[], players: RotoPlayer[], out_: Entry[]) => players.filter((_, i) => !out_.some((x) => x.id === rosterEntries[i]!.id));
     const mineAfter = [...gone(entries[meIdx]!, teams[meIdx]!.players, give), ...get.map(toPlayer)];
     const theirsAfter = [...gone(entries[partnerIdx]!, teams[partnerIdx]!.players, get), ...give.map(toPlayer)];

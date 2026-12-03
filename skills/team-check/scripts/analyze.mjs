@@ -2296,8 +2296,9 @@ function analyzeRoto(input, snapshotIn) {
     const tNames = [];
     const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx);
     names.push(...tNames);
+    checkTradeSides(give, get, new Set(resolveList(input.roster.map((r3) => ({ name: r3.name })), snapshot, estimated, []).map((e) => e.id)));
     const wanted = (list, from, team) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
-    out.warnings.push(...wanted(give, entries[meIdx], teams[meIdx].name), ...wanted(get, entries[partnerIdx], teams[partnerIdx].name));
+    out.warnings.push(...wanted(get, entries[partnerIdx], teams[partnerIdx].name));
     const gone = (rosterEntries, players, out_) => players.filter((_, i) => !out_.some((x) => x.id === rosterEntries[i].id));
     const mineAfter = [...gone(entries[meIdx], teams[meIdx].players, give), ...get.map(toPlayer)];
     const theirsAfter = [...gone(entries[partnerIdx], teams[partnerIdx].players, get), ...give.map(toPlayer)];
@@ -2558,6 +2559,8 @@ function searchTrades(mine, theirs, env, opts = {}) {
   const found = [];
   for (const give of mine)
     for (const get of theirs) {
+      if (get.id === give.id || mine.some((p) => p.id === get.id) || theirs.some((p) => p.id === give.id))
+        continue;
       const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
       if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0)
         continue;
@@ -3260,6 +3263,17 @@ function waiverWith(input, snapshot, st) {
     assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked."]
   };
 }
+function checkTradeSides(give, get, myIds) {
+  const both = give.filter((p) => get.some((q) => q.id === p.id));
+  if (both.length > 0)
+    throw new Error(`${both.map((p) => p.name).join(", ")} ${both.length === 1 ? "is" : "are"} on both sides of the trade: a player cannot be given and acquired in the same trade.`);
+  const notMine = give.filter((p) => !myIds.has(p.id));
+  if (notMine.length > 0)
+    throw new Error(`${notMine.map((p) => p.name).join(", ")} ${notMine.length === 1 ? "is" : "are"} not on your roster: you do not have ${notMine.length === 1 ? "him" : "them"} to give.`);
+  const already = get.filter((p) => myIds.has(p.id));
+  if (already.length > 0)
+    throw new Error(`${already.map((p) => p.name).join(", ")} ${already.length === 1 ? "is" : "are"} already on your roster: a trade can only bring in players from another team.`);
+}
 function runTrade(input, snapshot, reference, currentSeason, baseline) {
   return tradeWith(input, snapshot, moveSetup(input, input.trade, snapshot, reference, currentSeason, baseline));
 }
@@ -3281,7 +3295,10 @@ function tradeWith(input, snapshot, st) {
   if (t.search) {
     if (theirs.length === 0)
       throw new Error("trade.search needs trade.other_roster");
-    const offers = searchTrades(mine, theirs, env, { top: t.top ?? 5 });
+    const myAll = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
+    const shared = theirs.filter((p) => myAll.has(p.id));
+    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top: t.top ?? 5 });
+    const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     return {
       mode: "search",
       ...base,
@@ -3291,7 +3308,7 @@ function tradeWith(input, snapshot, st) {
         you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta),
         other_team: side(o.theirs.before, o.theirs.after, o.theirs.delta, o.theirs.categoryDelta, o.theirs.emptySlots, o.theirs.pointsDelta)
       })),
-      assumptions: [...st.assumptions, ...slotNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled."]
+      assumptions: [...st.assumptions, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled."]
     };
   }
   if (!t.give?.length || !t.get?.length)
@@ -3299,9 +3316,7 @@ function tradeWith(input, snapshot, st) {
   const give = resolveList(t.give, snapshot, st.estimated, names, " (give)");
   const get = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
-  const notMine = give.filter((p) => !myIds.has(p.id));
-  if (notMine.length > 0)
-    throw new Error(`you do not have: ${notMine.map((p) => p.name).join(", ")}`);
+  checkTradeSides(give, get, myIds);
   const you = evaluateTrade(mine, give, get, env);
   const out = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta), assumptions: [...st.assumptions, ...slotNote] };
   if (theirs.length > 0) {

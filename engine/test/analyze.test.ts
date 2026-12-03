@@ -212,6 +212,23 @@ describe("analyze: waiver and trade (D12)", () => {
     expect(o.you!.delta_points).toBeGreaterThanOrEqual(0);
     expect(() => analyze({ ...il, trade: { ...common, give: [{ name: "Luka Doncic" }], get: [{ name: "Nikola Jokic" }] } }, snap)).toThrow("do not have");
   });
+  test("trade rejects getting a player already on your roster (issue #36: Miller for Lillard)", () => {
+    expect(() => analyze({ ...req, trade: { ...common, give: [{ name: "Herb Jones" }], get: [{ name: "Gui Santos" }] } }, snap)).toThrow(/Gui Santos is already on your roster/);
+    const il = { ...req, roster: req.roster.map((r) => (r.name === "Jayson Tatum" ? { ...r, status: "IL" as const } : r)) };
+    expect(() => analyze({ ...il, trade: { ...common, give: [{ name: "Herb Jones" }], get: [{ name: "Jayson Tatum" }] } }, snap)).toThrow(/Jayson Tatum is already on your roster/);
+  });
+  test("trade rejects giving a player not on your roster, naming him (issue #36)", () => {
+    expect(() => analyze({ ...req, trade: { ...common, give: [{ name: "Nikola Jokic" }], get: [{ name: "Jalen Williams" }] } }, snap)).toThrow(/Nikola Jokic is not on your roster/);
+  });
+  test("trade rejects the same player on both sides (issue #36)", () => {
+    expect(() => analyze({ ...req, trade: { ...common, give: [{ name: "Gui Santos" }], get: [{ name: "Gui Santos" }] } }, snap)).toThrow(/Gui Santos is on both sides of the trade/);
+  });
+  test("trade search never offers a player you already have, or the same player on both sides (issue #36)", () => {
+    const o = analyze({ ...req, trade: { ...common, search: true, top: 20, other_roster: [{ name: "Nikola Jokic" }, { name: "Gui Santos" }, { name: "James Harden" }] } }, snap).trade!;
+    const mineNames = new Set(req.roster.map((r) => r.name));
+    for (const x of o.offers!) { expect(mineNames.has(x.get)).toBe(false); expect(x.get).not.toBe(x.give); }
+    expect(o.assumptions.join(" ")).toContain("Gui Santos");
+  });
   test("trade search needs their roster and returns offers", () => {
     expect(() => analyze({ ...req, trade: { ...common, search: true } }, snap)).toThrow("other_roster");
     const o = analyze({ ...req, trade: { ...common, search: true, top: 3, other_roster: [{ name: "Nikola Jokic" }, { name: "Jalen Williams" }, { name: "Gui Santos" }] } }, snap).trade!;

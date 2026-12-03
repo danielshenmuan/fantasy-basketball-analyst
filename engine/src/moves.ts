@@ -219,6 +219,8 @@ export function searchTrades(
   const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
   for (const give of mine)
     for (const get of theirs) {
+      // Never offer a swap that moves no one across: the same player on both sides, or one you already have (issue #36).
+      if (get.id === give.id || mine.some((p) => p.id === get.id) || theirs.some((p) => p.id === give.id)) continue;
       const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
       if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) continue;
       const dm = scoreRoster(nextMine, env, quick).weekWin - baseMine;

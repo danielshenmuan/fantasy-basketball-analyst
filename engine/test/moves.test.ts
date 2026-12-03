@@ -161,6 +161,11 @@ describe("trades", () => {
       expect(o.theirs.delta).toBeGreaterThanOrEqual(-0.01);
     }
   });
+  test("searchTrades never swaps a player for himself or brings in one you already have (issue #36)", () => {
+    const shared = mine.find((p) => p.name === "guard")!;
+    const offers = searchTrades(mine, [...theirs, shared], env, { top: 50 });
+    for (const o of offers) { expect(o.get.id).not.toBe(o.give.id); expect(mine.some((p) => p.id === o.get.id)).toBe(false); }
+  });
   test("searchTrades is reproducible", () => {
     const a = searchTrades(mine, theirs, env).map((o) => `${o.give.name}>${o.get.name}`);
     expect(searchTrades(mine, theirs, env).map((o) => `${o.give.name}>${o.get.name}`)).toEqual(a);
