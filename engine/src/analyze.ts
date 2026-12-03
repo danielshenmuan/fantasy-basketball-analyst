@@ -8,7 +8,7 @@ import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { estimateAverages, seasonLabel, startYear } from "./history";
-import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv, type Score, type WeekEnv } from "./moves";
+import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
   type DraftablePlayer, type WeeklyPlayer, type WeeklyTotals,
@@ -16,7 +16,7 @@ import {
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
-import { buildMatchupCard, buildTeamCheckCard } from "./card";
+import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
@@ -199,7 +199,9 @@ export interface NotRanked {
   /** Plain-words sentence to relay, including the model limit. */
   explanation: string;
 }
-export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit }
+export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
+  /** Daily-lock leagues: what the roster-size rule does because of the trade. `dropped`: players left off for being past the roster spots (lowest-valued first out); `filled`: open roster spots filled with replacement-level players. Absent when it does nothing. */
+  roster_rule?: { dropped: string[]; filled: number } }
 /** Punt fit (issue #38): the week win chance with the user's stated punt categories counted as lost every week, and the change in each category not punted. */
 export interface PuntFit { punted: string[]; before_week_win_pct: number; after_week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta }
 export interface TradeOutput {
@@ -218,6 +220,8 @@ export interface TradeOutput {
   offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide } }[];
   names: NameResult[];
   assumptions: string[];
+  /** The numbers the trade card shows (see card.ts); `--trade-card-html <file>` renders it. */
+  card?: import("./card").TradeCard;
 }
 export interface MatchupInput {
   /** A real opponent's roster. Omitted: typical opponents from simulated drafts. */
@@ -909,6 +913,7 @@ export function resolveList(
 
 export const pct1 = (x: number) => Math.round(x * 1000) / 10;
 const catDelta = (d: Record<string, number>): MoveCategoryDelta => Object.fromEntries(Object.keys(d).map((c) => [c, pct1(d[c]!)]));
+const sideOf = (r: TradeResult, punted?: string[]): TradeSide => ({ ...side(r.before, r.after, r.delta, r.categoryDelta, r.emptySlots, r.pointsDelta, punted), ...(r.rosterRule ? { roster_rule: r.rosterRule } : {}) });
 const side = (b: Score, a: Score, delta: number, cd: Record<string, number>, empty: string[] = [], pointsDelta?: number, punted?: string[]): TradeSide => ({
   before_week_win_pct: Math.round(b.weekWin * 100), after_week_win_pct: Math.round(a.weekWin * 100), delta_points: pct1(delta),
   ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd) }),
@@ -1115,6 +1120,11 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete, injury_notes: notes, names,
   };
   const horizonNote = st.season ? [st.season.note] : [...(t.horizon !== "weeks" ? ["The data has no day-by-day schedule to the end of the season, so the trade is scored over the next weeks only."] : [])];
+  const daily = env.rosterSpots !== undefined && env.weeks.some((w) => w.daily);
+  const cardContext = (extraCtx: Partial<TradeCardContext> = {}): TradeCardContext => ({
+    categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily, nearWeeks: st.weeksUsed.length,
+    leftOut: leftOutWarnings([names]).map((w) => w.replace(/^WARNING: /, "")), ...extraCtx,
+  });
   if (t.search) {
     if (theirs.length === 0) throw new Error("trade.search needs trade.other_roster");
     // A player listed on both rosters can never be acquired (issue #36): leave him out of the search and say so.
@@ -1122,19 +1132,21 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const shared = theirs.filter((p) => myAll.has(p.id));
     const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top: t.top ?? 5 });
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
-    return {
+    const searched: TradeOutput = {
       mode: "search", ...base,
       offers: offers.map((o) => {
         const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
         return {
           give: o.give.name, get: o.get.name,
-          you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta, punted),
-          other_team: side(o.theirs.before, o.theirs.after, o.theirs.delta, o.theirs.categoryDelta, o.theirs.emptySlots, o.theirs.pointsDelta),
-          ...(nm && nt ? { next_weeks: { you: side(nm.before, nm.after, nm.delta, nm.categoryDelta, nm.emptySlots, nm.pointsDelta, punted), other_team: side(nt.before, nt.after, nt.delta, nt.categoryDelta, nt.emptySlots, nt.pointsDelta) } } : {}),
+          you: sideOf(o.mine, punted),
+          other_team: sideOf(o.theirs),
+          ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}),
         };
       }),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
+    searched.card = buildTradeCard(searched, cardContext());
+    return searched;
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");
   const give = resolveList(t.give, snapshot, st.estimated, names, " (give)");
@@ -1143,15 +1155,16 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
   const you = evaluateTrade(mine, give, get, env);
-  const out: TradeOutput = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
+  const out: TradeOutput = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
     const them = evaluateTrade(theirs, get, give, env);
-    out.other_team = side(them.before, them.after, them.delta, them.categoryDelta, them.emptySlots, them.pointsDelta);
+    out.other_team = sideOf(them);
   }
   if (st.season) {
     const ny = evaluateTrade(mine, give, get, nearEnv);
-    out.next_weeks = { weeks_used: st.weeksUsed, you: side(ny.before, ny.after, ny.delta, ny.categoryDelta, ny.emptySlots, ny.pointsDelta, punted) };
-    if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = side(nt.before, nt.after, nt.delta, nt.categoryDelta, nt.emptySlots, nt.pointsDelta); }
+    out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted) };
+    if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = sideOf(nt); }
   }
+  out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
   return out;
 }

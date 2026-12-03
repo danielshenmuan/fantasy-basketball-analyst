@@ -3,7 +3,7 @@ import type { LiveScore } from "./banked";
 import type { DailyOutput } from "./daily";
 import type { SideResult } from "./sideutil";
 import type { Snapshot } from "./snapshot";
-import type { AnalyzeOutput } from "./analyze";
+import type { AnalyzeOutput, TradeOutput, TradeSide } from "./analyze";
 import type { AnyAnalyzeOutput } from "./analyzeAny";
 import type { RotoOutput } from "./analyzeRoto";
 import { CATEGORIES, type Band } from "./types";
@@ -365,3 +365,175 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
 }
 const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Trade card: the same look, read from the trade output the engine already returns (nothing recomputed).
+
+/** A signed change, one decimal, as the card shows it ("+4.2", "−3.0", "0.0"). */
+export const signed = (x: number) => (x > 0 ? `+${x.toFixed(1)}` : x < 0 ? `−${(-x).toFixed(1)}` : "0.0");
+
+/**
+ * The trade card: exactly the numbers the inline visual shows, all taken from the trade output. An evaluation shows the change
+ * in the user's week win chance over the headline horizon (the rest of the season, or the next weeks), the next weeks beside
+ * it, and each category's change (points leagues: the change in expected week points). A search shows the engine's offers in
+ * its own order.
+ */
+export interface TradeCard {
+  kind: "trade";
+  mode: "evaluate" | "search";
+  header: {
+    /** The league format, in plain words: "9 categories", "8 categories" or "points", with ", daily lineups" when scored day by day. */
+    format: string;
+    /** Evaluate: the players given and received, as matched. */
+    give?: string[];
+    get?: string[];
+    /** Daily-lock leagues: who the roster-size rule drops, or how many open spots it fills, because of the trade. One line. */
+    roster_rule?: string;
+  };
+  /** Evaluate: the change in the user's week win chance over the headline horizon, with before and after. */
+  headline?: { label: string; delta_points: number; before_pct: number; after_pct: number };
+  /** Evaluate, rest-of-season headline: the same change over the next weeks. */
+  next?: { label: string; delta_points: number; before_pct: number; after_pct: number };
+  /** Evaluate, when the user stated a punt: the change with the punted categories counted as lost every week. */
+  punt?: { punted: string[]; delta_points: number; before_pct: number; after_pct: number };
+  /** Evaluate, when the other roster was given: the change in their week win chance over the headline horizon. */
+  other_team?: { delta_points: number };
+  /** Category leagues: each category's change in win chance (headline horizon), in the league's order. */
+  categories?: { name: string; delta_points: number; tone: "win" | "loss" | "even" }[];
+  /** Points leagues: change in expected week points. Typical opponents are the same before and after, so the margin moves with yours. */
+  expected_points?: { you_delta: number; margin_delta: number };
+  /** Search: the engine's offers, in its order, at most five. */
+  offers?: { give: string; get: string; delta_points: number; next_delta_points?: number }[];
+  /** Labels for the offers' two columns. */
+  offer_labels?: { headline: string; next?: string };
+  /** Only warnings that change what a number means. */
+  notes: string[];
+}
+
+/** What `buildTradeCard` needs besides the trade output: labels only, no number depends on them. */
+export interface TradeCardContext {
+  categoryOrder: string[];
+  points: boolean;
+  daily: boolean;
+  /** Matchup periods in the next-weeks horizon. */
+  nearWeeks: number;
+  give?: string[];
+  get?: string[];
+  /** Players left out (names not found or ambiguous), as plain sentences. */
+  leftOut?: string[];
+}
+
+const weeksLabel = (n: number) => (n === 1 ? "next week" : `next ${n} weeks`);
+const toneOfDelta = (d: number): "win" | "loss" | "even" => (d > 0 ? "win" : d < 0 ? "loss" : "even");
+
+function rosterRuleLine(you?: TradeSide, them?: TradeSide): string | undefined {
+  const part = (who: "you" | "they", r?: { dropped: string[]; filled: number }) => {
+    if (!r) return [];
+    const out: string[] = [];
+    if (r.dropped.length) out.push(`${who} drop ${r.dropped.join(", ")}`);
+    if (r.filled) out.push(`${who} fill ${r.filled} open spot${r.filled === 1 ? "" : "s"} with a replacement-level player${r.filled === 1 ? "" : "s"}`);
+    return out;
+  };
+  const parts = [...part("you", you?.roster_rule), ...part("they", them?.roster_rule)];
+  return parts.length ? `Roster spots: ${parts.join("; ")}.` : undefined;
+}
+
+/** Builds the trade card from the engine's own trade output. */
+export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
+  const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
+  const notes = [...(c.leftOut ?? [])];
+  if (o.schedule_incomplete) notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
+  const headLabel = o.horizon === "rest_of_season" ? "rest of season" : weeksLabel(o.weeks_used.length);
+  const nearLabel = weeksLabel(o.next_weeks?.weeks_used.length ?? c.nearWeeks);
+  if (o.mode === "search") {
+    const offers = (o.offers ?? []).slice(0, 5).map((x) => ({
+      give: x.give, get: x.get, delta_points: x.you.delta_points,
+      ...(x.next_weeks ? { next_delta_points: x.next_weeks.you.delta_points } : {}),
+    }));
+    const hasNext = offers.some((x) => x.next_delta_points !== undefined);
+    return {
+      kind: "trade", mode: "search", header: { format }, offers,
+      offer_labels: { headline: headLabel, ...(hasNext ? { next: nearLabel } : {}) },
+      notes,
+    };
+  }
+  const you = o.you!;
+  const rule = rosterRuleLine(you, o.other_team);
+  const card: TradeCard = {
+    kind: "trade", mode: "evaluate",
+    header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}) },
+    headline: { label: headLabel, delta_points: you.delta_points, before_pct: you.before_week_win_pct, after_pct: you.after_week_win_pct },
+    notes,
+  };
+  const ny = o.next_weeks?.you;
+  if (ny) card.next = { label: nearLabel, delta_points: ny.delta_points, before_pct: ny.before_week_win_pct, after_pct: ny.after_week_win_pct };
+  if (you.punt_fit) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
+  if (o.other_team) card.other_team = { delta_points: o.other_team.delta_points };
+  if (you.empty_slots?.length) notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);
+  if (c.points) {
+    if (you.expected_week_points_delta !== undefined) card.expected_points = { you_delta: you.expected_week_points_delta, margin_delta: you.expected_week_points_delta };
+  } else if (you.categories_delta_points) {
+    const d = you.categories_delta_points;
+    card.categories = c.categoryOrder.filter((k) => k in d).map((k) => ({ name: k, delta_points: d[k]!, tone: toneOfDelta(d[k]!) }));
+  }
+  return card;
+}
+
+/** Styles the trade card adds to the shared card styles: give/get lines, the diverging bars, the offer list. */
+const TRADE_CSS = `
+.fa-card .fa-swap{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px;margin-top:12px}
+.fa-card .fa-swap span:nth-child(odd){color:var(--fa-muted)}
+.fa-card .fa-rule{font-size:12px;color:var(--fa-muted);margin-top:8px}
+.fa-card .fa-hl{display:flex;align-items:flex-end;gap:12px 32px;flex-wrap:wrap}
+.fa-card .fa-besides{display:flex;flex-direction:column;gap:8px}
+.fa-card .fa-mid{font-size:22px;font-weight:500;line-height:1.2}
+.fa-card .fa-up{color:var(--fa-win)}.fa-card .fa-down{color:var(--fa-loss)}
+.fa-card .fa-div{position:relative;height:8px;background:var(--fa-soft);border-radius:4px}
+.fa-card .fa-div::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--fa-muted)}
+.fa-card .fa-div .fa-fill{position:absolute;top:0;bottom:0}
+.fa-card .fa-offers{border-top:1px solid var(--fa-line);padding-top:12px;display:grid;grid-template-columns:1fr auto auto;gap:8px 16px;align-items:center;font-size:13px}
+.fa-card .fa-offers .fa-oh{font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-num{text-align:right;font-variant-numeric:tabular-nums}
+`;
+
+const dirClass = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
+const pts = (d: number) => `${signed(d)} points`;
+
+/** The trade card as a self-contained HTML fragment, in the same look as the matchup and team-check cards. */
+export function renderTradeCard(card: TradeCard): string {
+  const h = card.header;
+  const title = card.mode === "search" ? "Trade offers" : "Trade";
+  let html = `<div class="fa-head"><span>${title}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  if (h.give && h.get) html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
+  if (h.roster_rule) html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
+  if (card.mode === "evaluate" && card.headline) {
+    const hl = card.headline;
+    const side = (label: string, x: { delta_points: number; before_pct: number; after_pct: number }) =>
+      `<div><div class="fa-mid ${dirClass(x.delta_points)}">${pts(x.delta_points)}</div><div class="fa-label">${esc(cap(label))}: ${x.before_pct}% → ${x.after_pct}%</div></div>`;
+    html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(hl.delta_points)}">${pts(hl.delta_points)}</div><div class="fa-label">Week win chance, ${esc(hl.label)}: ${hl.before_pct}% → ${hl.after_pct}%</div></div>` +
+      (card.next || card.punt ? `<div class="fa-besides">${card.next ? side(card.next.label, card.next) : ""}${card.punt ? side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt) : ""}</div>` : "") + `</div>`;
+    const sub: string[] = [];
+    if (card.other_team) sub.push(`<span>Other team <b>${pts(card.other_team.delta_points)}</b></span>`);
+    html += `<div class="fa-sub">${sub.join("")}</div>`;
+    if (card.categories?.length) {
+      const scale = Math.max(5, ...card.categories.map((c) => Math.abs(c.delta_points)));
+      html += `<div class="fa-rowlabel">Change in each category's win chance, ${esc(hl.label)}</div><div class="fa-rows">${card.categories.map((c) => {
+        const w = Math.min(50, (Math.abs(c.delta_points) / scale) * 50);
+        const pos = c.delta_points >= 0 ? `left:50%` : `right:50%`;
+        return `<span>${esc(c.name)}</span><div class="fa-div"><div class="fa-fill fa-${c.tone}" style="${pos};width:${w.toFixed(1)}%"></div></div><span class="fa-pct ${dirClass(c.delta_points)}">${signed(c.delta_points)}</span>`;
+      }).join("")}</div>`;
+    } else if (card.expected_points) {
+      const e = card.expected_points;
+      html += `<div class="fa-points"><div>Expected week points<span class="${dirClass(e.you_delta)}">${signed(e.you_delta)}</span></div><div>Margin vs typical teams<span class="${dirClass(e.margin_delta)}">${signed(e.margin_delta)}</span></div></div>`;
+    }
+  } else if (card.offers) {
+    const l = card.offer_labels!;
+    html += `<div class="fa-sub"></div>`;
+    html += card.offers.length
+      ? `<div class="fa-rowlabel">Change in your week win chance (points)</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
+        `<span>${esc(x.give)} → ${esc(x.get)}</span><span class="fa-num ${dirClass(x.delta_points)}">${signed(x.delta_points)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : signed(x.next_delta_points)}</span>` : ""}`).join("")}</div>`
+      : `<div class="fa-label">No one-for-one swap found that helps you without hurting them.</div>`;
+  }
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;
+}

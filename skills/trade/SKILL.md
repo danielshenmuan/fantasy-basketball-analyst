@@ -66,6 +66,15 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 (Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) By default the headline numbers cover **the rest of the regular season**: every week left in the day-by-day NBA schedule (to mid-April), each with its real games (and the daily model in a daily-lock league). `horizon_weeks` (default 2, at most 4) sets the near-term number shown beside it as `next_weeks`. Send `"horizon":"weeks"` only when the user asks about the next few weeks alone; then there is no `next_weeks` and the headline is those weeks. If the download fails, run with `--snapshot ../team-check/data/snapshot.json` and tell the user the data may be out of date. If the script cannot run, say the analysis is unavailable and do not estimate.
 
+## Show the trade card (where the chat app can draw it)
+
+Add `--trade-card-html card.html` to the command above: the script still prints the JSON, and also writes the trade card, a self-contained HTML fragment, to that file. Head-to-head only: roto trades have no card.
+
+- **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`trade.card` in the JSON holds the same numbers).
+- **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
+
+What it shows, for one trade: "You give" and "You get" with the league format (`9 categories`, the count of a custom list or `points`, with `daily lineups` in a daily-lock league); in a daily-lock league, one line naming who the roster-size rule drops or how many open spots it fills with replacement-level players (`roster_rule`); the change in the user's week win chance over the rest of the season, signed, with before → after, and beside it the same for the next weeks (`next_weeks`) and, only when the user stated a punt, the punt fit labelled "your stated punt"; the other team's change when their roster was given; one bar per category in the league's order, diverging from the centre (right and green: the category's win chance goes up; left and red: it goes down) with its signed change, or in a points league the change in expected week points and in the margin against typical teams; and only the notes that change what a number means (players left out, an unfinished schedule, a required slot left empty). For a search: at most five offers in the engine's order, each "give → get" with its rest-of-season and next-weeks change.
+
 ## Read the result
 
 Look at the `trade` object:
@@ -74,6 +83,7 @@ Look at the `trade` object:
 - `you`: `before_week_win_pct`, `after_week_win_pct`, `delta_points` (the change in your average week win chance over `weeks_used`, in percentage points) and `categories_delta_points` (the change in each category's win chance; for a custom category list these are the league's own categories). In a points league there are no categories: `categories_delta_points` is absent and `expected_week_points_delta` gives the change in your expected fantasy points for the week instead. A `delta_points` under about 1 is not a meaningful change: say "no real change".
 - `you.punt_fit` (only when a punt was sent): `punted`, `before_week_win_pct`, `after_week_win_pct` and `delta_points` with the punted categories counted as lost every week, and `categories_delta_points` for the categories not punted only. The other side has no punt fit (their strategy is unknown).
 - `other_team`: the same for the other side, when their roster was given.
+- `roster_rule` (daily-lock leagues, on `you` or `other_team`, only when the trade changes it): `dropped` (players the side leaves off for being past the roster spots) and `filled` (open spots filled with replacement-level players). Say it when quoting an uneven trade: it changes what the number means.
 - `next_weeks` (with the rest-of-season headline): `weeks_used`, `you` and `other_team` for the next `horizon_weeks` only. Each search offer has its own `next_weeks` too.
 - `offers` (search mode): one-for-one swaps that raise your week win chance (over the headline horizon) without lowering theirs, best for the user first by the numbers shown, each with both sides' numbers. Every offer listed was re-checked at full length; one that does not hold up is left out.
 - `games_source`: `schedule` means real game counts; `assumed` means an average week for everyone, so say the numbers are rougher.

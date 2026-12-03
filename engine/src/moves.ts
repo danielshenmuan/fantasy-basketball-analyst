@@ -117,6 +117,16 @@ function rosterTotals(list: Entry[], w: WeekEnv, env: MoveEnv): unknown {
   return tot ?? one([], () => 0);
 }
 
+/**
+ * Daily-lock leagues: who the roster-size rule leaves off a roster (its lowest-valued players past the roster spots) and how
+ * many open spots it fills with replacement-level players. Weekly model, or no roster spots set: nothing.
+ */
+export function rosterFit(roster: Entry[], env: MoveEnv): { dropped: Entry[]; filled: number } {
+  if (env.rosterSpots === undefined || !env.weeks.some((w) => w.daily)) return { dropped: [], filled: 0 };
+  const dropped = roster.length > env.rosterSpots ? [...roster].sort((a, b) => b.value - a.value).slice(env.rosterSpots) : [];
+  return { dropped, filled: Math.max(0, env.rosterSpots - roster.length) };
+}
+
 /** The players a roster fields: padded to the lineup with replacement-level players (daily leagues: sized to the roster spots). */
 function fielded(roster: Entry[], env: MoveEnv): Entry[] {
   let r = roster, size = env.slots;
@@ -267,7 +277,11 @@ export function rankWaiverMoves(
   return { baseline, moves, unranked };
 }
 
-export interface TradeResult { before: Score; after: Score; delta: number; categoryDelta: Record<string, number>; /** Points leagues: change in expected week points. */ pointsDelta?: number; /** Required slots nobody can fill after the trade (empty: none, or slots not checked). */ emptySlots: string[] }
+export interface TradeResult {
+  before: Score; after: Score; delta: number; categoryDelta: Record<string, number>; /** Points leagues: change in expected week points. */ pointsDelta?: number; /** Required slots nobody can fill after the trade (empty: none, or slots not checked). */ emptySlots: string[];
+  /** Daily-lock leagues: what the roster-size rule does because of the trade (players left off, open spots filled), beyond what it already did before. */
+  rosterRule?: { dropped: string[]; filled: number };
+}
 
 /** What a trade does to one side: remove `give`, add `get`. */
 export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env: MoveEnv): TradeResult {
@@ -275,7 +289,13 @@ export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env:
   const before = scoreRoster(roster, env);
   const next = roster.filter((p) => !giveIds.has(p.id)).concat(get);
   const after = scoreRoster(next, env);
-  return { before, after, delta: after.weekWin - before.weekWin, categoryDelta: diff(after, before), ...(pointsDiff(after, before) !== undefined ? { pointsDelta: pointsDiff(after, before) } : {}), emptySlots: slotsBroken(roster, next, env) };
+  const fb = rosterFit(roster, env), fa = rosterFit(next, env);
+  const wasDropped = new Set(fb.dropped.map((p) => p.id));
+  const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
+  return {
+    before, after, delta: after.weekWin - before.weekWin, categoryDelta: diff(after, before), ...(pointsDiff(after, before) !== undefined ? { pointsDelta: pointsDiff(after, before) } : {}), emptySlots: slotsBroken(roster, next, env),
+    ...(dropped.length || filled ? { rosterRule: { dropped, filled } } : {}),
+  };
 }
 
 export interface Offer { give: Entry; get: Entry; mine: TradeResult; theirs: TradeResult }

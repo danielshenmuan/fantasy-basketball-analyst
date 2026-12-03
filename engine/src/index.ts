@@ -18,4 +18,4 @@ export { gamesWithAvailability, gameWeights, availabilityFromHost, DEFAULT_RAMP,
 export { periodAt, periodFrom, periodLuck, mergeIntoPeriods, type MatchupPeriod, type Period } from "./period";
 export type { PlayerRef, Scenario } from "./analyze";
 export type { DailyInput, DailyOutput } from "./daily";
-export { buildMatchupCard, renderMatchupCard, buildTeamCheckCard, renderTeamCheckCard, likelyScore, toneOf, type MatchupCard, type TeamCheckCard } from "./card";
+export { buildMatchupCard, renderMatchupCard, buildTeamCheckCard, renderTeamCheckCard, buildTradeCard, renderTradeCard, likelyScore, toneOf, type MatchupCard, type TeamCheckCard, type TradeCard } from "./card";
