@@ -82,6 +82,8 @@ export interface AnyAnalyzeOutput {
   waiver?: WaiverOutput;
   trade?: TradeOutput;
   outlook?: import("./outlook").OutlookOutput;
+  /** The numbers the team-check card shows (see card.ts). */
+  team_card?: import("./card").TeamCheckCard;
 }
 
 const band = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");

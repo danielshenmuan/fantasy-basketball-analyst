@@ -22,7 +22,8 @@ describe("analyzeLeague", () => {
     const nine = ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3-pointers made", "Field goal percentage", "Free throw percentage", "Turnovers"];
     const a = analyzeLeague({ league: { ...league, categories: nine }, roster }, snapshot);
     expect("custom_categories" in a).toBe(false);
-    const same = (x: unknown) => ({ ...(x as object), league });
+    // analyzeLeague adds the team-check card (built from this same output); the routing is what is compared here.
+    const same = (x: unknown) => { const { team_card: _, ...rest } = x as { team_card?: unknown }; return { ...rest, league }; };
     expect(same(a)).toEqual(same(analyze({ league, roster }, snapshot)));
   });
   test("a custom list is ranked, matched and deterministic", () => {

@@ -41,6 +41,15 @@ If the download fails (no internet access), run it again with `--snapshot data/s
 
 If the script cannot run at all (no Node, no file access), tell the user the analysis is unavailable. Do not estimate the numbers yourself.
 
+## Show the team-check card (where the chat app can draw it)
+
+Add `--team-card-html card.html` to the command above: the script still prints the JSON, and also writes the team-check card, a self-contained HTML fragment, to that file. Put the team's name as the league shows it in the request as `team_name` (a label only; no number depends on it; in roto the standings' name is used).
+
+- **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`team_card` in the JSON holds the same numbers).
+- **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own, including the `percentile_basis` sentence and the warnings.
+
+What it shows: the team name with the league format (`9 categories`, the count of a custom list, `points` or `roto`); the chance to win a typical week (in roto, the expected place with roto points now and expected and the first and top-few chances); in a points league, expected week points against a typical team; one row per category in the league's order with its band (elite, strong, neutral, weak) and its percentile (in roto, expected roto points), or one row for week points in a points league; and only the notes that change what a number means (players left out, IL players, an unfinished schedule, scoring the model does not count).
+
 ## Read the result
 
 - `ranking`: the league's categories from strongest to weakest, each with a band and a rounded percentile. Quote these, not the unrounded numbers elsewhere in the output.

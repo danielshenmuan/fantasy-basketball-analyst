@@ -16,7 +16,7 @@ import {
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
-import { buildMatchupCard } from "./card";
+import { buildMatchupCard, buildTeamCheckCard } from "./card";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
@@ -69,6 +69,8 @@ export interface AnalyzeInput {
      */
     matchup_periods?: MatchupPeriod[] };
   roster: PlayerRef[];
+  /** The team's name as the league shows it: a label on the team-check card only (no number depends on it). */
+  team_name?: string;
   /** Today (YYYY-MM-DD) for injury windows. Default: the snapshot's date. */
   as_of?: string;
   /** Output in a returning player's first games back. Default 80% for 3 games (an assumption). false: none. */
@@ -365,6 +367,8 @@ export interface AnalyzeOutput extends TeamAssessment {
   waiver?: WaiverOutput;
   trade?: TradeOutput;
   outlook?: import("./outlook").OutlookOutput;
+  /** The numbers the team-check card shows (see card.ts); `--team-card-html <file>` renders it. */
+  team_card?: import("./card").TeamCheckCard;
 }
 
 function check(input: AnalyzeInput): void {
@@ -378,10 +382,15 @@ function check(input: AnalyzeInput): void {
 /** The entry point: the standard nine take the original path, any other category list goes to the any-category engine. */
 export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutput | AnyAnalyzeOutput | RotoOutput {
   check(input);
-  if (input.league.format === "roto") return analyzeRoto(input, snapshotIn);
+  if (input.league.format === "roto") {
+    const r = analyzeRoto(input, snapshotIn);
+    r.team_card = buildTeamCheckCard(r, input.team_name);
+    return r;
+  }
   const snapshot = withScheduleDays(input, snapshotIn);
   const out = dispatch(input, snapshot);
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
+  out.team_card = buildTeamCheckCard(out, input.team_name);
   return out;
 }
 

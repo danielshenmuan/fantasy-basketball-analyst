@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
-import { renderMatchupCard, type MatchupCard } from "./card";
+import { renderMatchupCard, renderTeamCheckCard, type MatchupCard, type TeamCheckCard } from "./card";
 import { analyzeLeague, type AnalyzeInput } from "./analyze";
 import type { Snapshot } from "./snapshot";
 
@@ -8,7 +8,8 @@ const USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--in
 Reads a request as JSON from --input or stdin:
   {"league":{"teams":12,"roster_spots":13},"roster":[{"name":"Nikola Jokic"},{"name":"Max Strus","status":"IL"}]}
 Prints the team assessment as JSON.
-  --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.`;
+  --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
+  --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.`;
 
 async function loadSnapshot(src: string): Promise<Snapshot> {
   if (!src.startsWith("https://")) return JSON.parse(readFileSync(src, "utf8")) as Snapshot;
@@ -37,6 +38,12 @@ try {
       const card = (out as { matchup?: { card?: MatchupCard } }).matchup?.card;
       if (!card) throw new Error("--card-html needs a request with a matchup");
       writeFileSync(cardPath, renderMatchupCard(card) + "\n");
+    }
+    const teamCardPath = arg("--team-card-html");
+    if (teamCardPath) {
+      const card = (out as { team_card?: TeamCheckCard }).team_card;
+      if (!card) throw new Error("--team-card-html: this request has no team-check card");
+      writeFileSync(teamCardPath, renderTeamCheckCard(card) + "\n");
     }
     console.log(JSON.stringify(out, null, 2));
   }

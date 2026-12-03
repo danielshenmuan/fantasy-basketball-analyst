@@ -64,6 +64,8 @@ export interface RotoOutput {
     table: RotoTableRow[];
   };
   waiver?: { baseline: RotoFinish; moves: RotoMove[]; none_improve: boolean; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number } };
+  /** The numbers the team-check card shows (see card.ts). */
+  team_card?: import("./card").TeamCheckCard;
   trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number } };
 }
 

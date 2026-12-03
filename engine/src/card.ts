@@ -3,6 +3,10 @@ import type { LiveScore } from "./banked";
 import type { DailyOutput } from "./daily";
 import type { SideResult } from "./sideutil";
 import type { Snapshot } from "./snapshot";
+import type { AnalyzeOutput } from "./analyze";
+import type { AnyAnalyzeOutput } from "./analyzeAny";
+import type { RotoOutput } from "./analyzeRoto";
+import { CATEGORIES, type Band } from "./types";
 
 /**
  * The matchup card: exactly the numbers an inline visual shows, all taken from the engine's own output (never retyped by the
@@ -207,3 +211,157 @@ export function renderMatchupCard(card: MatchupCard): string {
     `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>` +
     `<div class="fa-sub">${sub.join("")}</div>${body}${days}</div>`;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Team-check card: the same look, read from the team assessment the engine already returns (nothing recomputed).
+
+/**
+ * The team-check card: exactly the numbers the inline visual shows, all taken from the team-check output. Category leagues
+ * show each category's band and percentile (the headline per category in a team check); points leagues the expected week
+ * points against a typical team; roto leagues the expected roto points per category and the expected place.
+ */
+export interface TeamCheckCard {
+  kind: "team-check";
+  header: {
+    /** The team's name as the league shows it; "Your team" when none was given. */
+    team: string;
+    /** The league format, in plain words: "9 categories", "8 categories", "points" or "roto". */
+    format: string;
+  };
+  /**
+   * Head-to-head: the week win chance against typical opponents (or the named opponent, when the request had one).
+   * Roto: the expected finishing place, with the expected roto points. Absent when the request asked for no weekly simulation.
+   */
+  headline?:
+    | { kind: "win"; label: "chance to win a typical week" | "chance to win this week's matchup"; win_pct: number; tie_pct?: number }
+    | { kind: "place"; label: "expected finish"; place: number; teams: number; expected_points: number; current_points: number; first_pct: number; top_pct: number; top: number };
+  /** Points leagues: expected week points, yours and the opponent's (a typical team unless a roster was given), and the margin. */
+  expected_points?: { you: number; opponent: number; margin: number; opponent_label: "typical team" | "opponent" };
+  /** What the rows measure, in plain words (the percentile benchmark, or roto points). */
+  rows_label: string;
+  /** One row per category, in the league's category order (not by strength). Points leagues: one row for week points. */
+  rows: { name: string; band: Band; bar_pct: number; value: string }[];
+  /** Only warnings that change what a number means: players left out, an unfinished schedule, settings not counted. */
+  notes: string[];
+}
+
+const ordinal = (n: number) => {
+  const m = n % 100, s = m >= 11 && m <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+};
+const clampPct = (x: number) => Math.max(0, Math.min(100, Math.round(x)));
+
+/** The team-check output fields the card reads (the standard-nine, custom-category, points and roto outputs). */
+type TeamCheckSource = AnalyzeOutput | AnyAnalyzeOutput | RotoOutput;
+
+/** Builds the team-check card from the engine's own output. `teamName` is a label only; no number depends on it. */
+export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamCheckCard {
+  const notes = [...o.warnings];
+  if ("roto" in o) {
+    const t = o.team_check;
+    const teams = o.league.teams;
+    const byCode = new Map(t.categories.map((c) => [c.category, c]));
+    if (o.basis.shooting_counts === "estimated") notes.push("Shooting totals so far are estimated from the league's percentages.");
+    return {
+      kind: "team-check",
+      header: { team: teamName ?? t.team, format: "roto" },
+      headline: {
+        kind: "place", label: "expected finish", place: t.expected_place, teams, expected_points: t.expected_points, current_points: t.current_points,
+        first_pct: t.first_pct, top_pct: t.top_pct, top: o.basis.top,
+      },
+      rows_label: `Expected roto points by category (of ${teams})`,
+      rows: o.categories_used.filter((k) => byCode.has(k)).map((k) => {
+        const c = byCode.get(k)!;
+        return { name: k, band: c.band, bar_pct: clampPct((c.expected_points / teams) * 100), value: num(c.expected_points) };
+      }),
+      notes,
+    };
+  }
+  const teams = o.league.teams;
+  const m = o.matchup;
+  const basis = o.percentile_basis;
+  if (basis.excluded_il.length) notes.push(`Left out (IL): ${basis.excluded_il.join(", ")}.`);
+  if (m?.schedule_incomplete) notes.push("This week's NBA schedule still has games with a team to be announced, so some game counts may be low.");
+  const notScored = o.assumptions.find((a) => a.startsWith("NOT SCORED: "));
+  if (notScored) notes.push(`Not counted: ${notScored.slice("NOT SCORED: ".length).split(".")[0]}.`);
+  const realOpp = m?.opponent === "roster";
+  const headline: TeamCheckCard["headline"] = m
+    ? { kind: "win", label: realOpp ? "chance to win this week's matchup" : "chance to win a typical week", win_pct: m.week_win_pct, ...("week_tie_pct" in m && m.week_tie_pct ? { tie_pct: m.week_tie_pct } : {}) }
+    : undefined;
+  const rows_label = `Season strength among simulated ${teams}-team rosters (percentile)`;
+  const custom = "custom_categories" in o;
+  if (custom && o.points) {
+    const p = o.points;
+    const e = m && "expected_points" in m ? m.expected_points : undefined;
+    return {
+      kind: "team-check",
+      header: { team: teamName ?? "Your team", format: "points" },
+      ...(headline ? { headline } : {}),
+      ...(e ? { expected_points: { ...e, opponent_label: realOpp ? "opponent" : "typical team" } } : {}),
+      rows_label,
+      rows: [{ name: "Week points", band: p.band, bar_pct: clampPct(p.percentile), value: ordinal(p.percentile) }],
+      notes,
+    };
+  }
+  const order: string[] = custom ? o.categories_used : [...CATEGORIES];
+  const byCat = new Map<string, { band: Band; percentile: number }>(o.ranking.map((r) => [r.category as string, r]));
+  return {
+    kind: "team-check",
+    header: { team: teamName ?? "Your team", format: `${order.length} categories` },
+    ...(headline ? { headline } : {}),
+    rows_label,
+    rows: order.filter((k) => byCat.has(k)).map((k) => {
+      const r = byCat.get(k)!;
+      return { name: k, band: r.band, bar_pct: clampPct(r.percentile), value: ordinal(r.percentile) };
+    }),
+    notes,
+  };
+}
+
+/** Styles the team-check card adds to the shared card styles: band pills in role tints, and the notes. */
+const TEAM_CSS = `
+.fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
+@media (prefers-color-scheme:dark){.fa-card{--fa-win-bg:var(--color-background-success,#1e3326);--fa-loss-bg:var(--color-background-danger,#3a2320);--fa-win-line:var(--color-border-success,#2f5a3e)}}
+.fa-card .fa-rows.fa-team{grid-template-columns:auto auto 1fr auto}
+.fa-card .fa-rowlabel{font-size:12px;color:var(--fa-muted);margin:0 0 8px}
+.fa-card .fa-band{font-size:12px;border-radius:999px;padding:1px 8px;text-align:center;min-width:64px;border:1px solid transparent}
+.fa-card .fa-band-elite{background:var(--fa-win-bg);color:var(--fa-win)}
+.fa-card .fa-band-strong{color:var(--fa-win);border-color:var(--fa-win-line)}
+.fa-card .fa-band-neutral{background:var(--fa-soft);color:var(--fa-muted)}
+.fa-card .fa-band-weak{background:var(--fa-loss-bg);color:var(--fa-loss)}
+.fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-notes li+li{margin-top:4px}
+`;
+
+const BAND_FILL: Record<Band, "win" | "even" | "loss"> = { elite: "win", strong: "win", neutral: "even", weak: "loss" };
+
+/** The team-check card as a self-contained HTML fragment, in the same look as the matchup card. */
+export function renderTeamCheckCard(card: TeamCheckCard): string {
+  const h = card.header;
+  const head = `<div class="fa-head"><span>${esc(h.team)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const sub: string[] = [];
+  let big = "";
+  const hl = card.headline;
+  if (hl?.kind === "win") {
+    big = `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    if (hl.tie_pct) sub.push(`<span>Tie <b>${hl.tie_pct}%</b></span>`);
+  } else if (hl?.kind === "place") {
+    big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
+    sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);
+    sub.push(`<span>First <b>${hl.first_pct}%</b></span>`, `<span>Top ${hl.top} <b>${hl.top_pct}%</b></span>`);
+  }
+  const subHtml = sub.length ? `<div class="fa-sub">${sub.join("")}</div>` : big ? `<div class="fa-sub"></div>` : "";
+  let points = "";
+  if (card.expected_points) {
+    const e = card.expected_points;
+    points = `<div class="fa-points" style="margin-bottom:16px"><div>Expected week points<span>${num(e.you)}</span></div><div>${cap(e.opponent_label)}<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
+  }
+  const rows = card.rows.length
+    ? `<div class="fa-rows fa-team">${card.rows.map((r) =>
+      `<span>${esc(r.name)}</span><span class="fa-band fa-band-${r.band}">${r.band}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>`
+    : "";
+  const label = card.rows.length ? `<div class="fa-rowlabel">${esc(card.rows_label)}</div>` : "";
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
+}
+const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);

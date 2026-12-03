@@ -855,6 +855,123 @@ function renderMatchupCard(card) {
   const days = card.days.length ? `<div class="fa-legend">Games each day: you / them</div><div class="fa-days" style="grid-template-columns:repeat(${Math.min(card.days.length, 7)},minmax(0,1fr))">${card.days.map((d) => `<div class="fa-day fa-${d.state}"><small>${d.weekday} ${Number(d.date.slice(8, 10))}</small>${d.state === "done" ? "done" : `${d.you} / ${d.opponent ?? "–"}`}</div>`).join("")}</div>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}</style>` + `<div class="fa-head"><span>${title}</span>${pill}</div>` + `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0].toUpperCase() + card.headline.label.slice(1))}</div>` + `<div class="fa-sub">${sub.join("")}</div>${body}${days}</div>`;
 }
+var ordinal = (n) => {
+  const m = n % 100, s = m >= 11 && m <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th";
+  return `${n}${s}`;
+};
+var clampPct = (x) => Math.max(0, Math.min(100, Math.round(x)));
+function buildTeamCheckCard(o, teamName) {
+  const notes = [...o.warnings];
+  if ("roto" in o) {
+    const t = o.team_check;
+    const teams2 = o.league.teams;
+    const byCode = new Map(t.categories.map((c) => [c.category, c]));
+    if (o.basis.shooting_counts === "estimated")
+      notes.push("Shooting totals so far are estimated from the league's percentages.");
+    return {
+      kind: "team-check",
+      header: { team: teamName ?? t.team, format: "roto" },
+      headline: {
+        kind: "place",
+        label: "expected finish",
+        place: t.expected_place,
+        teams: teams2,
+        expected_points: t.expected_points,
+        current_points: t.current_points,
+        first_pct: t.first_pct,
+        top_pct: t.top_pct,
+        top: o.basis.top
+      },
+      rows_label: `Expected roto points by category (of ${teams2})`,
+      rows: o.categories_used.filter((k) => byCode.has(k)).map((k) => {
+        const c = byCode.get(k);
+        return { name: k, band: c.band, bar_pct: clampPct(c.expected_points / teams2 * 100), value: num(c.expected_points) };
+      }),
+      notes
+    };
+  }
+  const teams = o.league.teams;
+  const m = o.matchup;
+  const basis = o.percentile_basis;
+  if (basis.excluded_il.length)
+    notes.push(`Left out (IL): ${basis.excluded_il.join(", ")}.`);
+  if (m?.schedule_incomplete)
+    notes.push("This week's NBA schedule still has games with a team to be announced, so some game counts may be low.");
+  const notScored = o.assumptions.find((a) => a.startsWith("NOT SCORED: "));
+  if (notScored)
+    notes.push(`Not counted: ${notScored.slice("NOT SCORED: ".length).split(".")[0]}.`);
+  const realOpp = m?.opponent === "roster";
+  const headline = m ? { kind: "win", label: realOpp ? "chance to win this week's matchup" : "chance to win a typical week", win_pct: m.week_win_pct, ..."week_tie_pct" in m && m.week_tie_pct ? { tie_pct: m.week_tie_pct } : {} } : undefined;
+  const rows_label = `Season strength among simulated ${teams}-team rosters (percentile)`;
+  const custom = "custom_categories" in o;
+  if (custom && o.points) {
+    const p = o.points;
+    const e = m && "expected_points" in m ? m.expected_points : undefined;
+    return {
+      kind: "team-check",
+      header: { team: teamName ?? "Your team", format: "points" },
+      ...headline ? { headline } : {},
+      ...e ? { expected_points: { ...e, opponent_label: realOpp ? "opponent" : "typical team" } } : {},
+      rows_label,
+      rows: [{ name: "Week points", band: p.band, bar_pct: clampPct(p.percentile), value: ordinal(p.percentile) }],
+      notes
+    };
+  }
+  const order = custom ? o.categories_used : [...CATEGORIES];
+  const byCat = new Map(o.ranking.map((r) => [r.category, r]));
+  return {
+    kind: "team-check",
+    header: { team: teamName ?? "Your team", format: `${order.length} categories` },
+    ...headline ? { headline } : {},
+    rows_label,
+    rows: order.filter((k) => byCat.has(k)).map((k) => {
+      const r = byCat.get(k);
+      return { name: k, band: r.band, bar_pct: clampPct(r.percentile), value: ordinal(r.percentile) };
+    }),
+    notes
+  };
+}
+var TEAM_CSS = `
+.fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
+@media (prefers-color-scheme:dark){.fa-card{--fa-win-bg:var(--color-background-success,#1e3326);--fa-loss-bg:var(--color-background-danger,#3a2320);--fa-win-line:var(--color-border-success,#2f5a3e)}}
+.fa-card .fa-rows.fa-team{grid-template-columns:auto auto 1fr auto}
+.fa-card .fa-rowlabel{font-size:12px;color:var(--fa-muted);margin:0 0 8px}
+.fa-card .fa-band{font-size:12px;border-radius:999px;padding:1px 8px;text-align:center;min-width:64px;border:1px solid transparent}
+.fa-card .fa-band-elite{background:var(--fa-win-bg);color:var(--fa-win)}
+.fa-card .fa-band-strong{color:var(--fa-win);border-color:var(--fa-win-line)}
+.fa-card .fa-band-neutral{background:var(--fa-soft);color:var(--fa-muted)}
+.fa-card .fa-band-weak{background:var(--fa-loss-bg);color:var(--fa-loss)}
+.fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-notes li+li{margin-top:4px}
+`;
+var BAND_FILL = { elite: "win", strong: "win", neutral: "even", weak: "loss" };
+function renderTeamCheckCard(card) {
+  const h = card.header;
+  const head = `<div class="fa-head"><span>${esc(h.team)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const sub = [];
+  let big = "";
+  const hl = card.headline;
+  if (hl?.kind === "win") {
+    big = `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    if (hl.tie_pct)
+      sub.push(`<span>Tie <b>${hl.tie_pct}%</b></span>`);
+  } else if (hl?.kind === "place") {
+    big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
+    sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);
+    sub.push(`<span>First <b>${hl.first_pct}%</b></span>`, `<span>Top ${hl.top} <b>${hl.top_pct}%</b></span>`);
+  }
+  const subHtml = sub.length ? `<div class="fa-sub">${sub.join("")}</div>` : big ? `<div class="fa-sub"></div>` : "";
+  let points = "";
+  if (card.expected_points) {
+    const e = card.expected_points;
+    points = `<div class="fa-points" style="margin-bottom:16px"><div>Expected week points<span>${num(e.you)}</span></div><div>${cap(e.opponent_label)}<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
+  }
+  const rows = card.rows.length ? `<div class="fa-rows fa-team">${card.rows.map((r) => `<span>${esc(r.name)}</span><span class="fa-band fa-band-${r.band}">${r.band}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>` : "";
+  const label = card.rows.length ? `<div class="fa-rowlabel">${esc(card.rows_label)}</div>` : "";
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
+}
+var cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 // src/lucktable.ts
 var LUCK_STATS = ["minutes", "fgm", "fga", "ftm", "fta", "fg3m", "fg3a", "oreb", "dreb", "ast", "stl", "blk", "turnovers", "pf"];
@@ -1850,7 +1967,7 @@ function startYear(season) {
 }
 function estimateAverages(h, reference, opts = {}) {
   const recency = opts.recency ?? RECENCY_WEIGHTS;
-  const cap = opts.gamesCap ?? GAMES_CAP;
+  const cap2 = opts.gamesCap ?? GAMES_CAP;
   const ref = startYear(reference);
   const acc = Object.fromEntries(FIELDS.map((f) => [f, 0]));
   let wSum = 0;
@@ -1861,7 +1978,7 @@ function estimateAverages(h, reference, opts = {}) {
     const s = h.seasons.find((x) => x.season === label);
     if (!s || !(s.gp > 0))
       return;
-    const w = r * Math.min(s.gp, cap);
+    const w = r * Math.min(s.gp, cap2);
     for (const f of FIELDS)
       acc[f] += w * s.averages[f];
     for (const f of MADE) {
@@ -1877,7 +1994,7 @@ function estimateAverages(h, reference, opts = {}) {
   if (wSum === 0) {
     const cur = opts.current ? h.seasons.find((x) => x.season === opts.current) : undefined;
     if (cur && cur.gp >= CURRENT_MIN_GAMES) {
-      const games = Math.min(cur.gp, cap);
+      const games = Math.min(cur.gp, cap2);
       const confidence2 = games >= CONFIDENCE_MIN.high ? "high" : games >= CONFIDENCE_MIN.medium ? "medium" : "low";
       return { averages: { ...cur.averages }, confidence: confidence2, effectiveGames: games, seasonsUsed: [cur.season], currentSeasonOnly: true };
     }
@@ -3374,12 +3491,16 @@ function check(input) {
 }
 function analyzeLeague(input, snapshotIn) {
   check(input);
-  if (input.league.format === "roto")
-    return analyzeRoto(input, snapshotIn);
+  if (input.league.format === "roto") {
+    const r = analyzeRoto(input, snapshotIn);
+    r.team_card = buildTeamCheckCard(r, input.team_name);
+    return r;
+  }
   const snapshot = withScheduleDays(input, snapshotIn);
   const out = dispatch(input, snapshot);
   if (input.outlook)
     out.outlook = outlookFor(input, snapshot);
+  out.team_card = buildTeamCheckCard(out, input.team_name);
   return out;
 }
 function outlookFor(input, snapshot) {
@@ -4135,7 +4256,8 @@ var USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--inpu
 Reads a request as JSON from --input or stdin:
   {"league":{"teams":12,"roster_spots":13},"roster":[{"name":"Nikola Jokic"},{"name":"Max Strus","status":"IL"}]}
 Prints the team assessment as JSON.
-  --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.`;
+  --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
+  --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.`;
 async function loadSnapshot(src) {
   if (!src.startsWith("https://"))
     return JSON.parse(readFileSync(src, "utf8"));
@@ -4165,6 +4287,14 @@ try {
       if (!card)
         throw new Error("--card-html needs a request with a matchup");
       writeFileSync(cardPath, renderMatchupCard(card) + `
+`);
+    }
+    const teamCardPath = arg("--team-card-html");
+    if (teamCardPath) {
+      const card = out.team_card;
+      if (!card)
+        throw new Error("--team-card-html: this request has no team-check card");
+      writeFileSync(teamCardPath, renderTeamCheckCard(card) + `
 `);
     }
     console.log(JSON.stringify(out, null, 2));
