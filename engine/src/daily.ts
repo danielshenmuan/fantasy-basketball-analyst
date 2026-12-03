@@ -65,7 +65,28 @@ export interface DailyOutput {
     your_games: { weekly_lineup: number; daily_lineup: number; from_bench: number };
     opponent_games?: { weekly_lineup: number; daily_lineup: number; from_bench: number };
   };
+  /**
+   * Only when `set_lineup` or `opponent_set_lineup` was given (issue #37): the week win chance with lineups as set on the site
+   * vs the best lineup each day, and the days where a starter slot went to a player with no game while a benched player had one.
+   * Measured on the plain roster (no forced starts, benches or streamer); additive, no other number depends on it.
+   */
+  set_vs_best?: SetVsBest;
   notes: string[];
+}
+
+export interface SetVsBest {
+  /** Both sides as set on the site (days with no set lineup: the best lineup). Equals the daily number on the plain roster. */
+  as_set_week_win_pct: number;
+  /** Your side at its best each day, the opponent as set. */
+  your_best_week_win_pct: number;
+  /** Both sides at their best each day. */
+  best_week_win_pct: number;
+  /** Games your lineup plays in the days modelled: as set vs best. */
+  you: { games_as_set: number; games_best: number };
+  /** The same for the opponent, when his roster was given. */
+  opponent?: { games_as_set: number; games_best: number };
+  /** Days where the best lineup plays more games than the one set: who sits in a starter slot with no game, and who is benched with one. */
+  missed: { side: "you" | "opponent"; date: string; starters_with_no_game: string[]; benched_with_game: string[]; games_lost: number }[];
 }
 
 /** A player in a day's pick. `weight` is his output that day: 1, or the ramp share early in a return. */
@@ -143,24 +164,26 @@ export function runDaily<T>(
   };
   // A real opponent roster is fielded day by day too, like your side. `null`: keep his weekly total (the old, one-sided number).
   const orows = a.opp ? a.opp.rows.map(toRow) : undefined;
-  const oppDay = (() => {
+  const oppFielded = () => {
     if (!orows) return undefined;
     const od = dayLineups(orows, false);
     let g = 0;
     for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) g += pickDay(orows, x, false).reduce((u, p) => u + p.player.r.dates.get(x)!, 0);
     return { remaining: od.tot, share: g > 0 ? Math.min(1, od.games / g) : 1 };
-  })();
+  };
+  const oppDay = oppFielded();
   const evaluate = (rows: Row[], weeks: number, fullGames: number, opponent: { remaining: T; share: number } | null | undefined = oppDay) => {
     const { tot, games } = dayLineups(rows);
     const share = fullGames > 0 ? Math.min(1, games / fullGames) : 1;
     return { win: a.engine.win(tot, share, weeks, opponent ?? undefined), share, games };
   };
   // Games the lineup plays over the whole week (the denominator of the share left).
-  const fullGames = (() => {
+  const fullGamesOf = () => {
     let g = 0;
     for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) g += pickDay(base, x).reduce((s, p) => s + p.player.r.dates.get(x)!, 0);
     return g;
-  })();
+  };
+  const fullGames = fullGamesOf();
   const baseEval = evaluate(base, a.weeks, fullGames);
   const lineup_by_day = days.map((date) => {
     const picks = pickDay(base, date);
@@ -215,6 +238,60 @@ export function runDaily<T>(
     for (const [k, v] of savedB) benches.set(k, v);
     out.compare_with_weekly = cmp;
     notes.push(`The weekly matchup number counts each lineup player's games all week; the daily number fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
+  }
+
+  if (mySet.size > 0 || oppSet.size > 0) {
+    // Lineups as set on the site vs the best lineup each day (issue #37). Measured on the plain roster (no forced starts or
+    // benches, no streamer), like compare_with_weekly; additive: no other number depends on it. Read-only: it changes no lineup.
+    const savedS = new Map(starts), savedB = new Map(benches), savedMy = new Map(mySet), savedOpp = new Map(oppSet);
+    starts.clear(); benches.clear();
+    const winWith = (keepMine: boolean, keepOpp: boolean) => {
+      mySet.clear(); oppSet.clear();
+      if (keepMine) for (const [k, v] of savedMy) mySet.set(k, v);
+      if (keepOpp) for (const [k, v] of savedOpp) oppSet.set(k, v);
+      return evaluate(base, a.weeks, fullGamesOf(), oppFielded()).win;
+    };
+    const asSet = winWith(true, true), yourBest = winWith(false, true), best = winWith(false, false);
+    const round1 = (x: number) => Math.round(x * 10) / 10;
+    const missed: SetVsBest["missed"] = [];
+    const sideGames = (rows: Row[], set: Map<string, Set<number>>, side: "you" | "opponent") => {
+      let asSetG = 0, bestG = 0;
+      for (const date of days) {
+        mySet.clear(); oppSet.clear();
+        const bestPicks = pickDay(rows, date, side === "you");
+        const bg = bestPicks.reduce((u, p) => u + p.player.r.dates.get(date)!, 0);
+        const chosen = set.get(date);
+        (side === "you" ? mySet : oppSet).clear();
+        if (chosen) (side === "you" ? mySet : oppSet).set(date, chosen);
+        const setPicks = pickDay(rows, date, side === "you");
+        const sg = setPicks.reduce((u, p) => u + p.player.r.dates.get(date)!, 0);
+        asSetG += sg; bestG += bg;
+        if (chosen && bg > sg + 1e-9) {
+          const plays = (r: Row) => (r.dates.get(date) ?? 0) > 0;
+          const inSet = new Set(setPicks.map((p) => p.player.r));
+          missed.push({
+            side, date,
+            starters_with_no_game: rows.filter((r) => chosen.has(r.entry.id) && !plays(r)).map((r) => r.entry.name),
+            benched_with_game: bestPicks.map((p) => p.player.r).filter((r) => !inSet.has(r) && !chosen.has(r.entry.id)).map((r) => r.entry.name),
+            games_lost: round1(bg - sg),
+          });
+        }
+      }
+      return { games_as_set: round1(asSetG), games_best: round1(bestG) };
+    };
+    const v: SetVsBest = {
+      as_set_week_win_pct: Math.round(asSet * 100), your_best_week_win_pct: Math.round(yourBest * 100), best_week_win_pct: Math.round(best * 100),
+      you: sideGames(base, savedMy, "you"), missed,
+    };
+    if (orows) v.opponent = sideGames(orows, savedOpp, "opponent");
+    mySet.clear(); oppSet.clear();
+    for (const [k, v2] of savedMy) mySet.set(k, v2);
+    for (const [k, v2] of savedOpp) oppSet.set(k, v2);
+    for (const [k, v2] of savedS) starts.set(k, v2);
+    for (const [k, v2] of savedB) benches.set(k, v2);
+    out.set_vs_best = v;
+    if (oppSet.size > 0 && !orows) notes.push("opponent_set_lineup was given without the opponent's roster (matchup.opponent), so it is not used.");
+    notes.push(`Lineups as set on the site: ${v.as_set_week_win_pct}% to win the week; with your best lineup each day ${v.your_best_week_win_pct}%; with both sides at their best each day ${v.best_week_win_pct}%. ${missed.length > 0 ? `${missed.length} day(s) have a starter slot left to a player with no game while a benched player has one: see set_vs_best.missed.` : "No day has a starter slot left to a player with no game while a benched player has one."} This is a measurement only: the lineup is not changed.`);
   }
 
   if (d.stream) {

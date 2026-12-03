@@ -205,6 +205,40 @@ describe("daily lineups and streaming (#5)", () => {
     expect(o.lineup_by_day.find((x) => x.date === day(2))!.starters).toEqual(free.lineup_by_day.find((x) => x.date === day(2))!.starters);
     expect(() => analyze(input({ set_lineup: [{ date: "2030-01-01", starters: sitting }] }), snapshot)).toThrow("outside the week");
   });
+  test("set lineups vs the best lineup each day, both sides, and the missed settings are listed; no other number moves (#37)", () => {
+    const opp = strong.map((i) => ({ name: nm(i) })).concat(weak.slice(0, 7).map((i) => ({ name: nm(i) })));
+    const m = (daily: object) => ({ matchup: { weeks: 1500, lineup_slots: 5, opponent: opp, daily } });
+    const free = analyze(input({}, m({})), snapshot).matchup!;
+    // a day on which some roster player has no game
+    const idleOn = (x: { starters: { name: string }[]; bench_with_game: string[] }) => { const p = new Set([...x.starters.map((y) => y.name), ...x.bench_with_game]); return roster13.map((r) => r.name).find((n) => !p.has(n)); };
+    const d0 = free.daily!.lineup_by_day.find((x) => x.starters.length >= 1 && idleOn(x))!;
+    const idle = idleOn(d0)!, D = d0.date;
+    expect(idle).toBeDefined();
+    // the user's site lineup for day 0: the best starters, but the top one swapped for a player with no game that day
+    const benched = d0.starters[0]!.name;
+    const set = [idle, ...d0.starters.slice(1).map((x) => x.name)];
+    const o = analyze(input({}, m({ set_lineup: [{ date: D, starters: set }] })), snapshot).matchup!;
+    const v = o.daily!.set_vs_best!;
+    expect(v.as_set_week_win_pct).toBe(o.daily!.baseline_week_win_pct);
+    expect(v.best_week_win_pct).toBe(free.daily!.baseline_week_win_pct);
+    expect(v.your_best_week_win_pct).toBe(v.best_week_win_pct); // the opponent set nothing
+    expect(v.best_week_win_pct).toBeGreaterThanOrEqual(v.as_set_week_win_pct);
+    expect(v.you.games_as_set).toBeLessThan(v.you.games_best);
+    const miss = v.missed.find((x) => x.side === "you" && x.date === D)!;
+    expect(miss.starters_with_no_game).toEqual([idle]);
+    expect(miss.benched_with_game).toContain(benched);
+    expect(v.missed.every((x) => x.date === D && x.side === "you")).toBe(true);
+    // additive: the weekly number and the existing daily numbers are the same as without the comparison
+    expect(o.week_win_pct).toBe(free.week_win_pct);
+    // without any set lineup there is no comparison
+    expect(free.daily!.set_vs_best).toBeUndefined();
+    // the opponent's set lineup is compared for his side
+    const oppIdle = opp.map((x) => x.name).slice(-5);
+    const q = analyze(input({}, m({ opponent_set_lineup: [{ date: D, starters: oppIdle }] })), snapshot).matchup!.daily!.set_vs_best!;
+    expect(q.opponent).toBeDefined();
+    expect(q.your_best_week_win_pct).toBe(q.as_set_week_win_pct); // you set nothing
+    expect(q.best_week_win_pct).toBeLessThanOrEqual(q.as_set_week_win_pct); // the opponent at his best can only do better
+  });
   test("a weekly lock refuses, and so does missing day-by-day data", () => {
     expect(() => analyze({ ...input({}), league: { ...league, lineup_lock: "weekly" } }, snapshot)).toThrow("locks lineups weekly");
     expect(() => analyze(input({}), { ...snapshot, schedule: { source: "t", weeks: [{ start: "2026-11-23", games: { BOS: 3 } }] } })).toThrow("day-by-day");
