@@ -5,7 +5,7 @@ import { assessTeam, type RosterPlayer, type TeamAssessment } from "./assess";
 import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
-import { historyOf, resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
+import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot } from "./snapshot";
 import { estimateAverages, seasonLabel, startYear } from "./history";
 import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv, type Score, type WeekEnv } from "./moves";
 import {
@@ -119,6 +119,11 @@ export interface TradeInput extends MoveCommon {
   other_roster?: PlayerRef[];
   /** Search one-for-one offers with `other_roster` that help you without hurting them. */
   search?: boolean;
+  /**
+   * Issue #39. "season" (default when the data has a day-by-day schedule): headline numbers over the rest of the regular season,
+   * with the next `horizon_weeks` beside them as `next_weeks`. "weeks": the next `horizon_weeks` only.
+   */
+  horizon?: "season" | "weeks";
   top?: number;
 }
 export interface MoveCategoryDelta { [category: string]: number }
@@ -190,14 +195,18 @@ export interface TradeSide { before_week_win_pct: number; after_week_win_pct: nu
 export interface PuntFit { punted: string[]; before_week_win_pct: number; after_week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta }
 export interface TradeOutput {
   mode: "evaluate" | "search";
+  /** What the headline numbers cover (issue #39): the rest of the regular season, or the next `horizon_weeks`. */
+  horizon: "rest_of_season" | "next_weeks";
   weeks_used: string[];
+  /** With the rest-of-season headline: the same trade over the next `horizon_weeks` only. */
+  next_weeks?: { weeks_used: string[]; you?: TradeSide; other_team?: TradeSide };
   games_source: "schedule" | "assumed";
   /** True when a week in `weeks_used` still has schedule games with a team to be announced. */
   schedule_incomplete: boolean;
   injury_notes: string[];
   you?: TradeSide;
   other_team?: TradeSide;
-  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide }[];
+  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide } }[];
   names: NameResult[];
   assumptions: string[];
 }
@@ -681,11 +690,38 @@ function estimatePlayers(snapshot: Snapshot, reference: string, currentSeason: s
 
 export interface MoveSetup {
   env: MoveEnv;
+  /** Trades (issue #39): the same environment over every week left in the regular season. Absent: no day-by-day schedule, or `trade.horizon` "weeks". */
+  season?: SeasonSetup;
   estimated: Map<number, Entry>;
   weeksUsed: string[];
   gamesSource: "schedule" | "assumed";
   scheduleIncomplete: boolean;
   assumptions: string[];
+}
+
+export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomplete: boolean; note: string }
+
+/**
+ * Trades are scored over the rest of the regular season (issue #39) when the data has a day-by-day schedule: every week from
+ * this one to the last scheduled day, each simulated with `mk`. The simulation budget of the near-term horizon is spread over
+ * those weeks (at least 300 simulated weeks each), so a score costs about the same. Common random numbers (one seed) keep the
+ * difference between two rosters steady.
+ */
+export function seasonSetup(
+  input: AnalyzeInput, snapshot: Snapshot, near: MoveEnv, mk: (start: string, games: Record<string, number>) => WeekEnv,
+): SeasonSetup | undefined {
+  if (!input.trade || input.trade.horizon === "weeks") return undefined;
+  const list = seasonWeeks(snapshot, mondayOf(snapshot.generated_at));
+  if (list.length === 0) return undefined;
+  const sims = Math.max(300, Math.ceil((near.simWeeks * near.weeks.length) / list.length));
+  // The search's quick screening pass gets the near-term screening budget spread the same way.
+  const quickWeeks = Math.max(100, Math.ceil((Math.min(near.simWeeks, 2000) * near.weeks.length) / list.length));
+  const weeks = list.map((w) => mk(w.start, w.games));
+  const tbd = list.filter((w) => (w.tbd_slots ?? 0) > 0);
+  const note = `Headline numbers are the average week win chance over the ${list.length} week(s) left in the NBA regular season (weeks of ${list[0]!.start} to ${list[list.length - 1]!.start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` +
+    `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` +
+    (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
+  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note };
 }
 
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
@@ -725,7 +761,9 @@ function moveSetup(
       (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""),
   );
   if (useDaily) dailyWording(assumptions, slots, slotList);
-  return { env: { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}) }, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
+  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}) };
+  const season = seasonSetup(input, snapshot, env, mk);
+  return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
 }
 
 /**
@@ -972,9 +1010,17 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const noPos = [...mine, ...theirs].filter((p) => !p.positions).map((p) => p.name);
   const checkSlots = slotMode && noPos.length === 0;
   const punted = parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
-  const env = { ...st.env, checkSlots, ...(punted ? { punt: punted } : {}) };
+  const extra = { checkSlots, ...(punted ? { punt: punted } : {}) };
+  // The headline: the rest of the season (#39) when there is one, else the next weeks. `nearEnv`: the next weeks.
+  const nearEnv = { ...st.env, ...extra };
+  const env = st.season ? { ...st.season.env, ...extra } : nearEnv;
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
-  const base = { weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete, injury_notes: notes, names };
+  const base = {
+    horizon: st.season ? "rest_of_season" as const : "next_weeks" as const,
+    weeks_used: st.season ? st.season.weeksUsed : st.weeksUsed, games_source: st.gamesSource,
+    schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete, injury_notes: notes, names,
+  };
+  const horizonNote = st.season ? [st.season.note] : [...(t.horizon !== "weeks" ? ["The data has no day-by-day schedule to the end of the season, so the trade is scored over the next weeks only."] : [])];
   if (t.search) {
     if (theirs.length === 0) throw new Error("trade.search needs trade.other_roster");
     // A player listed on both rosters can never be acquired (issue #36): leave him out of the search and say so.
@@ -984,12 +1030,16 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     return {
       mode: "search", ...base,
-      offers: offers.map((o) => ({
-        give: o.give.name, get: o.get.name,
-        you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta, punted),
-        other_team: side(o.theirs.before, o.theirs.after, o.theirs.delta, o.theirs.categoryDelta, o.theirs.emptySlots, o.theirs.pointsDelta),
-      })),
-      assumptions: [...st.assumptions, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
+      offers: offers.map((o) => {
+        const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
+        return {
+          give: o.give.name, get: o.get.name,
+          you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta, punted),
+          other_team: side(o.theirs.before, o.theirs.after, o.theirs.delta, o.theirs.categoryDelta, o.theirs.emptySlots, o.theirs.pointsDelta),
+          ...(nm && nt ? { next_weeks: { you: side(nm.before, nm.after, nm.delta, nm.categoryDelta, nm.emptySlots, nm.pointsDelta, punted), other_team: side(nt.before, nt.after, nt.delta, nt.categoryDelta, nt.emptySlots, nt.pointsDelta) } } : {}),
+        };
+      }),
+      assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");
@@ -999,10 +1049,15 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
   const you = evaluateTrade(mine, give, get, env);
-  const out: TradeOutput = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta, punted), assumptions: [...st.assumptions, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
+  const out: TradeOutput = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
     const them = evaluateTrade(theirs, get, give, env);
     out.other_team = side(them.before, them.after, them.delta, them.categoryDelta, them.emptySlots, them.pointsDelta);
+  }
+  if (st.season) {
+    const ny = evaluateTrade(mine, give, get, nearEnv);
+    out.next_weeks = { weeks_used: st.weeksUsed, you: side(ny.before, ny.after, ny.delta, ny.categoryDelta, ny.emptySlots, ny.pointsDelta, punted) };
+    if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = side(nt.before, nt.after, nt.delta, nt.categoryDelta, nt.emptySlots, nt.pointsDelta); }
   }
   return out;
 }

@@ -80,6 +80,8 @@ export interface MoveEnv {
    * players (as it could from waivers). Absent (weekly model): only the lineup spots are padded.
    */
   rosterSpots?: number;
+  /** Simulated weeks per week for a quick screening pass (search, waiver ranking). Default: min(simWeeks, 2000 or 3000). */
+  quickWeeks?: number;
 }
 
 export interface Score { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points, averaged over the weeks. */ points?: number; /** With `env.punt`: weekly win chance with the punted categories counted as lost. */ puntWeekWin?: number }
@@ -211,7 +213,7 @@ export function rankWaiverMoves(
 ): { baseline: Score; moves: Move[]; unranked: Unranked[] } {
   const droppable = opts.droppable ?? roster;
   const top = opts.top ?? 8;
-  const quick = opts.quickWeeks ?? Math.min(env.simWeeks, 3000);
+  const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
   // Every drop to try; null = add with no drop, allowed only while a roster spot is open.
   const drops: (Entry | null)[] = [...droppable, ...((env.openSpots ?? 0) > 0 ? [null] : [])];
   const without = (drop: Entry | null) => (drop ? roster.filter((p) => p.id !== drop.id) : roster);
@@ -283,7 +285,7 @@ export interface Offer { give: Entry; get: Entry; mine: TradeResult; theirs: Tra
 export function searchTrades(
   mine: Entry[], theirs: Entry[], env: MoveEnv, opts: { top?: number; minTheirDelta?: number; quickWeeks?: number } = {},
 ): Offer[] {
-  const quick = opts.quickWeeks ?? Math.min(env.simWeeks, 2000);
+  const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const baseMine = scoreRoster(mine, env, quick).weekWin, baseTheirs = scoreRoster(theirs, env, quick).weekWin;
   const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
@@ -299,7 +301,9 @@ export function searchTrades(
       if (dt >= minTheirs) found.push({ give, get, dm, dt });
     }
   found.sort((a, b) => b.dm - a.dm);
-  return found.slice(0, opts.top ?? 5).map(({ give, get }) => ({
+  // Re-score twice as many as asked for at full length; keep only those that still help you without hurting them, best for you first.
+  const top = opts.top ?? 5;
+  return found.slice(0, top * 2).map(({ give, get }) => ({
     give, get, mine: evaluateTrade(mine, [give], [get], env), theirs: evaluateTrade(theirs, [get], [give], env),
-  }));
+  })).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, top);
 }

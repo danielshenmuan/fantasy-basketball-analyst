@@ -3,7 +3,7 @@ import {
   type AnyPlayer, type AnyTotals, type AnySide, type Baseline, type BaseKey, type BaseTotals, type PlayerBase,
 } from "./anycat";
 import {
-  asOfOf, dailyMoves, dailyWording, lineupSetting, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
+  asOfOf, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
 } from "./analyze";
@@ -237,7 +237,8 @@ function anyMoveSetup(
   );
   if (useDaily) dailyWording(assumptions, slots, slotList);
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, engine, ...(useDaily ? { rosterSpots: roster_spots } : {}) };
-  return { env, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions };
+  const season = seasonSetup(input, snapshot, env, mk);
+  return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions };
 }
 
 const ZERO_BASE = (): BaseTotals => ({

@@ -44,6 +44,15 @@ export function scheduleWeeks(s: Snapshot): SnapshotWeek[] {
   return [...by.values()].sort((a, b) => a.start.localeCompare(b.start));
 }
 
+/**
+ * Every week from `first` (a Monday) to the end of the day-by-day schedule (issue #39: trades over the rest of the season).
+ * Built from `schedule.days` alone, since the weekly table may cover only the next few weeks. Empty without a day-by-day schedule.
+ */
+export function seasonWeeks(s: Snapshot, first: string): SnapshotWeek[] {
+  if (!s.schedule?.days) return [];
+  return scheduleWeeks({ ...s, schedule: { ...s.schedule, weeks: undefined } }).filter((w) => w.start >= first);
+}
+
 /** Games each team plays from `from` to `to` inclusive (YYYY-MM-DD). Null when the file has no day-by-day schedule. */
 export function gamesBetween(s: Snapshot, from: string, to: string): Record<string, number> | null {
   const days = s.schedule?.days;

@@ -105,7 +105,25 @@ export function parseCategories(names: string[]): string[] {
 export const STANDARD_NINE = ["PTS", "REB", "AST", "STL", "BLK", "3PM", "FG%", "FT%", "TO"] as const;
 export const isStandardNine = (codes: string[]): boolean => codes.length === 9 && STANDARD_NINE.every((c) => codes.includes(c));
 
-const lin = (c: Lin, t: BaseTotals): number => { let s = 0; for (const k of Object.keys(c) as BaseKey[]) s += c[k]! * t[k]; return s; };
+/** A Lin as parallel key and weight arrays, in the Lin's own key order (so sums add up in the same order as before). */
+interface LinC { keys: BaseKey[]; ws: number[] }
+const linCache = new WeakMap<Lin, LinC>();
+const compileLin = (c: Lin): LinC => {
+  let x = linCache.get(c);
+  if (!x) { const keys = Object.keys(c) as BaseKey[]; linCache.set(c, (x = { keys, ws: keys.map((k) => c[k]!) })); }
+  return x;
+};
+const linC = (c: LinC, t: BaseTotals): number => { let s = 0; for (let i = 0; i < c.keys.length; i++) s += c.ws[i]! * t[c.keys[i]!]; return s; };
+const lin = (c: Lin, t: BaseTotals): number => linC(compileLin(c), t);
+/** A category ready for the simulation loop: same arithmetic as `categoryValue`, without per-call lookups. */
+interface CompiledDef { code: string; lower: boolean; num: LinC; den?: LinC }
+const compileDef = (d: CategoryDef): CompiledDef => ({ code: d.code, lower: Boolean(d.lower), num: compileLin(d.num), ...(d.den ? { den: compileLin(d.den) } : {}) });
+const valueC = (d: CompiledDef, t: BaseTotals): number => {
+  const n = linC(d.num, t);
+  if (!d.den) return n;
+  const m = linC(d.den, t);
+  return m > 0 ? n / m : 0;
+};
 const defOf = (code: string): CategoryDef => {
   const d = BY_CODE.get(code);
   if (!d) throw new Error(`unknown category ${code}`);
@@ -264,16 +282,21 @@ function choleskyOf(m: readonly (readonly number[])[]): number[][] {
   return L;
 }
 const LUCK_CHOL = choleskyOf(BASE_LUCK_CORRELATION);
+const Z_BUF: number[] = Array<number>(LUCK_STATS.length).fill(0);
 
 /** One side's base totals after luck. Double- and triple-doubles are sampled game by game from each player's own rate. */
 function anyOutcome(a: AnyTotals, luck: boolean, g: () => number, rand: () => number, scale: number, needDD: boolean, needTD: boolean, extra?: BaseTotals): BaseTotals {
   const t = { ...a.t };
   if (luck) {
-    const z = LUCK_STATS.map(() => g());
-    LUCK_STATS.forEach((k, i) => {
-      const c = LUCK_CHOL[i]!.reduce((s, v, j) => s + v * z[j]!, 0);
+    // Same draws and the same arithmetic order as a map/reduce, without allocating per simulated week.
+    const n = LUCK_STATS.length, z = Z_BUF;
+    for (let i = 0; i < n; i++) z[i] = g();
+    for (let i = 0; i < n; i++) {
+      const row = LUCK_CHOL[i]!, k = LUCK_STATS[i]!;
+      let c = 0;
+      for (let j = 0; j < row.length; j++) c = c + row[j]! * z[j]!;
       t[k] = Math.max(0, t[k] * (1 + BASE_LUCK_SHARE[k] * scale * c));
-    });
+    }
     if (needDD) { let n = 0; for (const p of a.ddGames) if (rand() < p) n++; t.dd = n; }
     if (needTD) { let n = 0; for (const p of a.tdGames) if (rand() < p) n++; t.td = n; }
   }
@@ -309,7 +332,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
   const g = gaussianFrom(rand);
   const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
   const needDD = codes.includes("DD"), needTD = codes.includes("TD");
-  const defs = codes.map(defOf);
+  const defs = codes.map((c) => compileDef(defOf(c)));
   const wins = Array<number>(codes.length).fill(0);
   const dist = Array<number>(codes.length + 1).fill(0);
   let win = 0, tie = 0, puntWin = 0;
@@ -321,12 +344,13 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)]!;
     const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
     let won = 0, lost = 0, pWon = 0, pLost = 0;
-    defs.forEach((d, i) => {
-      const x = categoryValue(d.code, a), y = categoryValue(d.code, b);
+    for (let i = 0; i < defs.length; i++) {
+      const d = defs[i]!;
+      const x = valueC(d, a), y = valueC(d, b);
       const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
       if (better) { wins[i]!++; won++; } else if (worse) lost++;
       if (punted[i]) pLost++; else if (better) pWon++; else if (worse) pLost++;
-    });
+    }
     dist[won]!++;
     if (won > lost) win++; else if (won === lost) tie++;
     if (pWon > pLost) puntWin++;
@@ -398,10 +422,13 @@ export function simulatePoints(
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussianFrom(rand);
   const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  // pointsOf, precompiled: the same terms in the same order.
+  const terms = Object.keys(w).map((c) => ({ w: w[c]!, d: compileDef(defOf(c)) }));
+  const pts = (t: BaseTotals): number => { let s = 0; for (const x of terms) s += x.w * valueC(x.d, t); return s; };
   const needDD = (w.DD ?? 0) !== 0, needTD = (w.TD ?? 0) !== 0;
   const side = (a: AnyTotals, s: PointsSide | undefined): number =>
-    s ? s.banked + pointsOf(w, anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD))
-      : pointsOf(w, anyOutcome(a, luck, g, rand, scale, needDD, needTD));
+    s ? s.banked + pts(anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD))
+      : pts(anyOutcome(a, luck, g, rand, scale, needDD, needTD));
   let win = 0, tie = 0, sumMe = 0, sumOpp = 0;
   for (let k = 0; k < weeks; k++) {
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)]!;
