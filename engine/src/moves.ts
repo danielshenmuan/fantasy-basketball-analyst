@@ -27,6 +27,8 @@ export interface Entry {
 /** One scheduled week: games per team and the opponents the roster is simulated against. */
 export interface WeekEnv {
   start: string | null; gamesFor: (team?: string) => number; opponents: WeeklyTotals[] | AnyTotals[];
+  /** A matchup period longer than a week (issue #43): its length in weeks, for the luck. Absent: one week. */
+  periodWeeks?: number;
   /** Games this player plays this week (injury windows and ramp-up applied). Default: his team's games. */
   gamesOf?: (e: Entry) => number;
   /**
@@ -53,7 +55,7 @@ export interface ScoreEngine {
   totals(list: Entry[], gamesOf: (e: Entry) => number, slots: Slots): unknown;
   /** Sum of two totals (daily-lock leagues add up the days). */
   plus(a: unknown, b: unknown): unknown;
-  simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number; punt?: string[] }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number; /** With `punt`: weeks won with the punted categories counted as lost. */ puntWeekWin?: number };
+  simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number; periodWeeks?: number; punt?: string[] }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number; /** With `punt`: weeks won with the punted categories counted as lost. */ puntWeekWin?: number };
 }
 
 export interface MoveEnv {
@@ -134,9 +136,10 @@ export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWee
   const cats: Record<string, number> = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
     const mine = rosterTotals(list, w, env);
+    const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
     const r = env.engine
-      ? env.engine.simulate(mine, w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt })
-      : simulateWeeks(mine as WeeklyTotals, w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt });
+      ? env.engine.simulate(mine, w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt })
+      : simulateWeeks(mine as WeeklyTotals, w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt });
     week += r.weekWin;
     puntWin += r.puntWeekWin ?? 0;
     if (r.expectedPoints !== undefined) pts = (pts ?? 0) + r.expectedPoints;

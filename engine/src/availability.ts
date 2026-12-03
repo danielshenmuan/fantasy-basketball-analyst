@@ -24,9 +24,9 @@ const DAY = 86400000;
 export const addDays = (date: string, n: number): string => new Date(Date.parse(date + "T00:00:00Z") + n * DAY).toISOString().slice(0, 10);
 export const diffDays = (a: string, b: string): number => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
 
-/** Pretend game dates for a team when the data has no day-by-day schedule: `n` games spread evenly over the 7 days. */
-function evenDates(weekStart: string, n: number): string[] {
-  return Array.from({ length: n }, (_, i) => addDays(weekStart, Math.min(6, Math.floor(((i + 0.5) * 7) / n))));
+/** Pretend game dates for a team when the data has no day-by-day schedule: `n` games spread evenly over the `len` days. */
+function evenDates(weekStart: string, n: number, len = 7): string[] {
+  return Array.from({ length: n }, (_, i) => addDays(weekStart, Math.min(len - 1, Math.floor(((i + 0.5) * len) / n))));
 }
 
 export interface WeekGames {
@@ -39,11 +39,10 @@ export interface WeekGames {
 }
 
 /** Each game his team plays in the week with the weight he gets in it: 0 when he is out, the ramp share early in a return, else 1. */
-export function gameWeights(snapshot: Snapshot, team: string | undefined, weekStart: string, teamGames: number, av: Availability | undefined): { games: { date: string; w: number }[]; approximate: boolean } {
-  const weekEnd = addDays(weekStart, 6);
+export function gameWeights(snapshot: Snapshot, team: string | undefined, weekStart: string, teamGames: number, av: Availability | undefined, weekEnd = addDays(weekStart, 6)): { games: { date: string; w: number }[]; approximate: boolean } {
   const real = team ? gameDays(snapshot, team, weekStart, weekEnd) : null;
   const approximate = !real || (real.length === 0 && teamGames > 0);
-  const dates = !approximate ? real! : evenDates(weekStart, Math.round(teamGames));
+  const dates = !approximate ? real! : evenDates(weekStart, Math.round(teamGames), diffDays(weekStart, weekEnd) + 1);
   const back = av?.returnDate ?? null;
   let played = 0;
   if (av && back && av.ramp && back < weekStart && team) {
@@ -64,9 +63,9 @@ export function gameWeights(snapshot: Snapshot, team: string | undefined, weekSt
  * Games one player plays in the week starting `weekStart`, given his team's games that week and his availability.
  * `teamGames` is the count from the weekly schedule; real game dates come from the day-by-day schedule when the data has it.
  */
-export function gamesWithAvailability(snapshot: Snapshot, team: string | undefined, weekStart: string, teamGames: number, av: Availability | undefined): WeekGames {
+export function gamesWithAvailability(snapshot: Snapshot, team: string | undefined, weekStart: string, teamGames: number, av: Availability | undefined, weekEnd?: string): WeekGames {
   if (!av || !team) return { games: teamGames, teamGames, approximate: false };
-  const { games, approximate } = gameWeights(snapshot, team, weekStart, teamGames, av);
+  const { games, approximate } = gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd);
   const sum = games.reduce((s, g) => s + g.w, 0);
   return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
 }

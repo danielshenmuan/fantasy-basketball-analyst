@@ -213,6 +213,97 @@ function unfilledSlots(players, slots) {
   return slots.filter((_, s) => slotOf[s] < 0);
 }
 
+// src/period.ts
+var ordinary = (start) => ({ start, end: addDays(start, 6), days: 7, weeks: 1 });
+function checkPeriods(list, label) {
+  if (list === undefined)
+    return [];
+  if (!Array.isArray(list))
+    throw new Error(`${label} must be a list of {start, end} dates`);
+  return list.map((p, i) => {
+    const s = p?.start, e = p?.end;
+    if (typeof s !== "string" || typeof e !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e))
+      throw new Error(`${label}[${i}] needs start and end as YYYY-MM-DD`);
+    const d = diffDays(s, e) + 1;
+    if (d < 1 || d > 28)
+      throw new Error(`${label}[${i}]: end must be on or after start and the period at most 28 days`);
+    return { start: s, end: e };
+  });
+}
+function periodFrom(start, end) {
+  const days = diffDays(start, end) + 1;
+  return { start, end, days, weeks: days / 7 };
+}
+function periodAt(weekStart, periods, periodEnd) {
+  if (periodEnd) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd))
+      throw new Error("matchup.period_end must be YYYY-MM-DD");
+    const p = periodFrom(weekStart, periodEnd);
+    if (p.days < 1 || p.days > 28)
+      throw new Error(`matchup.period_end (${periodEnd}) must be on or after week_start (${weekStart}) and at most 28 days after it`);
+    return p;
+  }
+  const hit = periods.find((p) => weekStart >= p.start && weekStart <= p.end);
+  return hit ? periodFrom(hit.start, hit.end) : ordinary(weekStart);
+}
+function mergeIntoPeriods(weeks, periods) {
+  const out = [];
+  for (const w of weeks) {
+    const p = periodAt(w.start, periods);
+    const last = out[out.length - 1];
+    if (last && p.start === last.start && p.days > 7) {
+      for (const [t, n] of Object.entries(w.games))
+        last.games[t] = (last.games[t] ?? 0) + n;
+      if (w.tbd_slots)
+        last.tbd_slots = (last.tbd_slots ?? 0) + w.tbd_slots;
+      continue;
+    }
+    if (p.days > 7 && w.start !== p.start) {
+      out.push({ ...w, games: { ...w.games }, end: p.end, weeks: periodFrom(w.start, p.end).weeks });
+      continue;
+    }
+    out.push({ ...w, games: { ...w.games }, end: p.days > 7 ? p.end : addDays(w.start, 6), weeks: p.days > 7 ? p.weeks : 1 });
+  }
+  return out;
+}
+function periodGames(snapshot, weeks, p) {
+  const days = snapshot.schedule?.days;
+  if (days && Object.keys(days).some((d) => d >= p.start && d <= p.end)) {
+    const games2 = {};
+    let tbd2 = 0;
+    const tbdDays = [];
+    for (let d = p.start;d <= p.end; d = addDays(d, 1)) {
+      for (const t of days[d] ?? [])
+        games2[t] = (games2[t] ?? 0) + 1;
+      const n = snapshot.schedule?.tbd_days?.[d] ?? 0;
+      if (n) {
+        tbd2 += n;
+        tbdDays.push(d);
+      }
+    }
+    if (tbd2 === 0) {
+      for (const w of weeks)
+        if (w.start > addDays(p.start, -7) && w.start <= p.end)
+          tbd2 += w.tbd_slots ?? 0;
+    }
+    return { games: games2, tbd: tbd2, tbdDays };
+  }
+  const inP = weeks.filter((w) => w.start >= p.start && w.start <= p.end);
+  if (inP.length === 0)
+    return null;
+  const games = {};
+  let tbd = 0;
+  for (const w of inP) {
+    for (const [t, n] of Object.entries(w.games))
+      games[t] = (games[t] ?? 0) + n;
+    tbd += w.tbd_slots ?? 0;
+  }
+  return { games, tbd, tbdDays: [] };
+}
+var periodLuck = (weeks) => weeks === 1 ? 1 : 1 / Math.sqrt(weeks);
+var PERIOD_LUCK_NOTE = (p) => `This matchup period runs ${p.days} days (${p.start} to ${p.end}), not one week: games, the share left and luck all cover the whole period. ` + `Luck over the period is the one-week luck times ${periodLuck(p.weeks).toFixed(2)} (1 / sqrt(${+p.weeks.toFixed(2)} weeks)): measured on 2025-26 game logs, where two-week luck was 0.69 to 0.74 of one week's across categories.`;
+var PERIOD_TBD_NOTE = (n, p, tbdDays) => `WARNING: ${n} game slot(s) in this matchup period (${p.start} to ${p.end}${tbdDays.length ? `; on ${tbdDays.join(", ")}` : ""}) are still "TBD" in the NBA schedule (NBA Cup knockout games whose teams are not known yet). ` + `They are counted for nobody: no player gets a game for them, so the teams that end up playing them have game counts that are too low by one each. Treat these numbers as rougher, and run again once the teams are known.`;
+
 // src/matchup.ts
 var DEFAULT_WEEK_GAMES = 3.4;
 var DEFAULT_WEEKS = 1e4;
@@ -322,7 +413,7 @@ function simulateWeeks(me, opponents, opts = {}) {
   const luck = opts.luck ?? true;
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussian(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   const wins = Array(9).fill(0);
   const dist = Array(10).fill(0);
   let weekWins = 0, puntWins = 0;
@@ -602,14 +693,13 @@ var DEFAULT_RAMP = { games: 3, share: 0.8 };
 var DAY = 86400000;
 var addDays = (date, n) => new Date(Date.parse(date + "T00:00:00Z") + n * DAY).toISOString().slice(0, 10);
 var diffDays = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
-function evenDates(weekStart, n) {
-  return Array.from({ length: n }, (_, i) => addDays(weekStart, Math.min(6, Math.floor((i + 0.5) * 7 / n))));
+function evenDates(weekStart, n, len = 7) {
+  return Array.from({ length: n }, (_, i) => addDays(weekStart, Math.min(len - 1, Math.floor((i + 0.5) * len / n))));
 }
-function gameWeights(snapshot, team, weekStart, teamGames, av) {
-  const weekEnd = addDays(weekStart, 6);
+function gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd = addDays(weekStart, 6)) {
   const real = team ? gameDays(snapshot, team, weekStart, weekEnd) : null;
   const approximate = !real || real.length === 0 && teamGames > 0;
-  const dates = !approximate ? real : evenDates(weekStart, Math.round(teamGames));
+  const dates = !approximate ? real : evenDates(weekStart, Math.round(teamGames), diffDays(weekStart, weekEnd) + 1);
   const back = av?.returnDate ?? null;
   let played = 0;
   if (av && back && av.ramp && back < weekStart && team) {
@@ -625,10 +715,10 @@ function gameWeights(snapshot, team, weekStart, teamGames, av) {
   });
   return { games, approximate };
 }
-function gamesWithAvailability(snapshot, team, weekStart, teamGames, av) {
+function gamesWithAvailability(snapshot, team, weekStart, teamGames, av, weekEnd) {
   if (!av || !team)
     return { games: teamGames, teamGames, approximate: false };
-  const { games, approximate } = gameWeights(snapshot, team, weekStart, teamGames, av);
+  const { games, approximate } = gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd);
   const sum = games.reduce((s, g) => s + g.w, 0);
   return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
 }
@@ -660,7 +750,7 @@ function weeklyGamesByDay(c, start, side) {
   for (const r of side.chosen) {
     if (!r.active)
       continue;
-    for (const g of gameWeights(c.snapshot, r.entry.team, start, c.gamesFor(r.entry.team), r.av).games)
+    for (const g of gameWeights(c.snapshot, r.entry.team, start, c.gamesFor(r.entry.team), r.av, c.periodEnd).games)
       if (g.w > 0)
         out.set(g.date, (out.get(g.date) ?? 0) + 1);
   }
@@ -1110,7 +1200,7 @@ function simulateAny(me, opponents, codes, opts = {}) {
   const luck = opts.luck ?? true;
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussianFrom(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   const needDD = codes.includes("DD"), needTD = codes.includes("TD");
   const defs = codes.map((c) => compileDef(defOf(c)));
   const wins = Array(codes.length).fill(0);
@@ -1208,7 +1298,7 @@ function simulatePoints(me, opponents, w, opts = {}) {
   const luck = opts.luck ?? true;
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussianFrom(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   const terms = Object.keys(w).map((c) => ({ w: w[c], d: compileDef(defOf(c)) }));
   const pts = (t) => {
     let s = 0;
@@ -1280,7 +1370,7 @@ function runDaily(input, snapshot, m, a) {
     throw new Error("this league locks lineups weekly (league.lineup_lock): nothing can be changed after the week starts, so there is no daily lineup to model. Ask for next week's lineup instead.");
   if (!snapshot.schedule?.days)
     throw new Error("matchup.daily needs the day-by-day NBA schedule: pass it as `schedule_days` (skills/matchup/scripts/season-days.mjs prints it) or use a data file that has `schedule.days`.");
-  const weekEnd = addDays(a.weekStart, 6);
+  const weekEnd = a.weekEnd ?? addDays(a.weekStart, 6);
   const from = d.from ?? (a.hasBanked ? a.asOf : a.weekStart);
   const days = [];
   for (let x = from < a.weekStart ? a.weekStart : from;x <= weekEnd; x = addDays(x, 1))
@@ -1288,7 +1378,7 @@ function runDaily(input, snapshot, m, a) {
   if (days.length === 0)
     throw new Error(`matchup.daily.from (${from}) is after the week ends (${weekEnd})`);
   const toRow = (r) => {
-    const w = gameWeights(snapshot, r.entry.team, a.weekStart, a.gamesFor(r.entry.team), r.av);
+    const w = gameWeights(snapshot, r.entry.team, a.weekStart, a.gamesFor(r.entry.team), r.av, weekEnd);
     return { entry: r.entry, positions: r.positions, dates: new Map(w.games.map((g) => [g.date, g.w])), active: r.active };
   };
   const base = a.me.rows.map(toRow);
@@ -1512,7 +1602,7 @@ function runDaily(input, snapshot, m, a) {
       const e = a.estimated.get(h.player.id);
       if (!e || base.some((r) => r.entry.id === e.id))
         continue;
-      const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined);
+      const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd);
       const row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= firstAdd).map((g) => [g.date, 1])), active: true };
       if (row.dates.size === 0)
         continue;
@@ -1551,16 +1641,16 @@ function runDaily(input, snapshot, m, a) {
 }
 var DAILY_MOVES_NOTE = (slots, slotList) => `This league sets lineups daily (league.lineup_lock), so each move is scored day by day: there is no fixed starter/bench line. ` + `Each day the players placed in the counted slots (your ${slots} starters${slotList ? `, by the league's slots ${slotList.join(" ")} and each player's positions` : ""}) count, and nobody else does that day: ` + `a bench player counts on days when he is placed in a counted slot because a player ahead of him has no game. Typical opponents are fielded the same way (positions ignored for them). ` + `Because every rostered player can count, roster spots matter: a side left with more players than the league's roster spots drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers.`;
 var DAILY_FALLBACK_NOTE = "This league sets lineups daily (league.lineup_lock), but the data has no day-by-day NBA schedule for these weeks, so moves are scored with the weekly model (each lineup player's games all week; a bench player counts for nothing). Pass schedule_days to score them day by day.";
-function moveDays(snapshot, start, gamesFor) {
+function moveDays(snapshot, start, gamesFor, length = 7) {
   const sched = snapshot.schedule?.days;
   if (!start || !sched)
     return;
-  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const days = Array.from({ length }, (_, i) => addDays(start, i));
   if (!days.some((d) => sched[d] !== undefined))
     return;
   const byTeam = new Map;
   const byEntry = new WeakMap;
-  const build = (team, av) => new Map(gameWeights(snapshot, team, start, gamesFor(team), av).games.filter((g) => g.w > 0).map((g) => [g.date, g.w]));
+  const build = (team, av) => new Map(gameWeights(snapshot, team, start, gamesFor(team), av, days[days.length - 1]).games.filter((g) => g.w > 0).map((g) => [g.date, g.w]));
   const gamesOn = (e) => {
     if (e.avail) {
       let m2 = byEntry.get(e);
@@ -1617,12 +1707,12 @@ function resolveSide(list, label, side, ctx) {
       continue;
     const scen = scenarioById.get(hit.player.id);
     const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp));
-    const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate > addDays(ctx.weekStart, 6) ? ctx.weekStart : windowStart;
+    const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
     const teamGames = ctx.gamesFor(e.team);
     let games = teamGames, lost = 0, note;
     if (av && ctx.weekStart) {
-      const g = gamesWithAvailability(ctx.snapshot, e.team, ctx.weekStart, teamGames, av);
+      const g = gamesWithAvailability(ctx.snapshot, e.team, ctx.weekStart, teamGames, av, ctx.weekEnd);
       games = g.games;
       lost = Math.max(0, teamGames - g.games);
       if (g.approximate)
@@ -1977,22 +2067,23 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed) {
   const horizon = Math.max(1, Math.min(4, common.horizon_weeks ?? 2));
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1];
-  const first = mondayOf(snapshot.generated_at);
-  const scheduled = scheduleWeeks(snapshot).filter((x) => x.start >= first).slice(0, horizon);
+  const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
-  const mk = (start, games) => {
+  const mk = (start, games, p) => {
+    const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
-    const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail).games : gamesFor(e.team);
-    const daily = useDaily ? moveDays(snapshot, start, gamesFor) : undefined;
-    return { start, gamesFor, gamesOf, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {} }), ...daily ? { daily } : {} };
+    const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team);
+    const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
+    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {} }), ...daily ? { daily } : {} };
   };
-  const weeks = scheduled.length > 0 ? scheduled.map((x) => mk(x.start, x.games)) : [mk(null, null)];
+  const weeks = scheduled.length > 0 ? scheduled.map((x) => mk(x.start, x.games, x)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const x of scheduled)
     if (x.tbd_slots)
-      assumptions.push(`WARNING: ${x.tbd_slots} game slot(s) in the week of ${x.start} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.`);
+      assumptions.push(`WARNING: ${x.tbd_slots} game slot(s) in the ${x.weeks !== 1 ? `matchup period ${x.start} to ${x.end}` : `week of ${x.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${x.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
   assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance (more categories won than lost) against typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts on this league's categories, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
+  periodsNote(assumptions, scheduled);
   if (useDaily)
     dailyWording(assumptions, slots, slotList);
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, engine, ...useDaily ? { rosterSpots: roster_spots } : {} };
@@ -2027,13 +2118,14 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   const need = weights ? [] : neededStats(codes);
   const needShots = { fg: need.includes("fgm") || need.includes("fga"), ft: need.includes("ftm") || need.includes("fta") };
   const needOther = need.filter((k) => !["fgm", "fga", "ftm", "fta"].includes(k));
+  const mp = matchupPeriod(input, snapshot, m.week_start ?? thisMonday, (m.week_start ?? thisMonday) === thisMonday ? wk0 : undefined);
   if (sfIn) {
     if (!m.opponent || m.opponent.length === 0)
       throw new Error("matchup.so_far needs a real matchup.opponent");
     if (sfIn.games_left) {
       for (const [t, n] of Object.entries(sfIn.games_left))
-        if (!(Number.isInteger(n) && n >= 0 && n <= 7))
-          throw new Error(`matchup.so_far.games_left: ${t} must be a whole number of games from 0 to 7`);
+        if (!(Number.isInteger(n) && n >= 0 && n <= mp.maxLeft))
+          throw new Error(`matchup.so_far.games_left: ${t} must be a whole number of games from 0 to ${mp.maxLeft}`);
     } else if (!(sfIn.remaining_share >= 0 && sfIn.remaining_share <= 1))
       throw new Error("matchup.so_far needs games_left, or remaining_share between 0 and 1");
     if (weights) {
@@ -2051,19 +2143,24 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   const sf = liveScore === "fresh-week" ? undefined : sfIn;
   if (sfIn && !sf)
     assumptions.push(FRESH_WEEK_NOTE);
-  const weekStart = m.week_start ?? thisMonday;
-  const week = scheduleWeeks(snapshot).find((x) => x.start === weekStart) ?? (weekStart === thisMonday ? wk0 : undefined);
-  const gamesFor = (team) => week && team ? week.games[team] ?? 0 : DEFAULT_WEEK_GAMES;
-  const tbd = week?.tbd_slots ?? 0;
-  if (tbd > 0)
+  const weekStart = mp.weekStart;
+  const week = mp.week;
+  const pw = mp.long ? { periodWeeks: mp.period.weeks } : {};
+  const gamesFor = (team) => week && team ? week.games[team] ?? 0 : DEFAULT_WEEK_GAMES * mp.period.weeks;
+  const tbd = mp.tbd;
+  if (mp.tbdNote)
+    assumptions.unshift(mp.tbdNote);
+  else if (tbd > 0)
     assumptions.push(`WARNING: ${tbd} game slot(s) in the week of ${weekStart} are still "TBD" in the NBA schedule, so some teams' game counts may be too low. Treat these numbers as rougher.`);
-  assumptions.push(week ? `Games per player come from the NBA schedule for the week of ${weekStart}. Injuries and rest days are not modelled.` : `No schedule for the week of ${weekStart} in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`);
+  const span = mp.long ? `the matchup period ${mp.period.start} to ${mp.period.end} (${mp.period.days} days)` : `the week of ${weekStart}`;
+  assumptions.push(week ? `Games per player come from the NBA schedule for ${span}. Injuries and rest days are not modelled.` : mp.long ? `No schedule for ${span} in the data, so every player gets an average of ${DEFAULT_WEEK_GAMES} games a week.` : `No schedule for the week of ${weekStart} in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`);
   const leftFor = (team) => sf?.games_left && team ? sf.games_left[team] ?? 0 : 0;
   const ctx = {
     snapshot,
     estimated,
     gamesFor,
     weekStart: week ? weekStart : null,
+    ...mp.long ? { weekEnd: mp.period.end } : {},
     asOf: asOfOf(input, snapshot),
     ramp: input.ramp,
     scenarios: m.scenarios ?? [],
@@ -2111,7 +2208,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   }
   const weeks = m.weeks ?? DEFAULT_WEEKS;
   const bank = (b) => ({ ...ZERO_BASE(), ...Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v === "number")) });
-  const simOpts = { weeks, seed: input.seed ?? 1, slots };
+  const simOpts = { weeks, seed: input.seed ?? 1, slots, ...pw };
   const simulate = (totals, remaining, share, n = weeks, od) => {
     const o = { ...simOpts, weeks: n };
     const opps = od && !sf ? [od.remaining] : opponents;
@@ -2146,7 +2243,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     assumptions.push("Your lineup is not the best fit for the slots by this model. The recommendation is shown with its win chance; the numbers above use the lineup you gave.");
   }
   if (sf)
-    assumptions.push(sf.games_left ? `The week is under way: stats already banked are kept, and the games still to play (your lineup has ${Math.round(me.share * 100)}% of its week left, theirs ${Math.round(opp.share * 100)}%) are simulated from each player's own team games left. Games in progress or already counted by the league site must not be in the games left.` : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share * 100)}% of each team's games are simulated. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`);
+    assumptions.push(sf.games_left ? `The ${mp.long ? "matchup period" : "week"} is under way: stats already banked are kept, and the games still to play (your lineup has ${Math.round(me.share * 100)}% of its ${mp.long ? "period" : "week"} left, theirs ${Math.round(opp.share * 100)}%) are simulated from each player's own team games left. Games in progress or already counted by the league site must not be in the games left.` : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share * 100)}% of each team's games are simulated. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`);
   if (liveScore === "estimated") {
     const madeCount = neededStats(codes.filter((c) => c !== "FG%" && c !== "FT%")).some((k) => k === "fgm" || k === "ftm");
     assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}${madeCount ? " Points and made-shot categories in this league are counted from those estimated made shots, so they are rougher than the other banked stats." : ""}`);
@@ -2175,12 +2272,15 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
         return { win: s.weekWin, ...s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution, categories: s.categories } };
       }
     };
-    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine: engine2, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...opp ? { opp: opp.res } : {}, weeklyWin: r.weekWin });
+    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, ...mp.long ? { weekEnd: mp.period.end } : {}, lineupSlots, weeks, engine: engine2, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...opp ? { opp: opp.res } : {}, weeklyWin: r.weekWin });
   }
+  if (mp.long)
+    assumptions.push(PERIOD_LUCK_NOTE(mp.period));
   assumptions.push(`Week-to-week luck is measured on 2025-26 weekly results after removing game counts. ${weeks} simulated weeks, fixed seed. The simulation does not model ${availabilityApplied ? "other injuries, " : "injuries, "}lineup moves or streaming during the week${daily ? " except in the daily section" : ""}. ${weights ? "The side with more fantasy points wins; equal points are a tie." : "A week is won with more categories than the opponent; equal counts are a tie."}`);
   const pct = (x) => Math.round(x * 100);
   const out = {
     week_start: week ? weekStart : null,
+    ...mp.long ? { matchup_period: { start: mp.period.start, end: mp.period.end, days: mp.period.days } } : {},
     games_source: week ? "schedule" : "assumed",
     schedule_incomplete: tbd > 0,
     opponent: m.opponent && m.opponent.length > 0 ? "roster" : "typical",
@@ -2207,7 +2307,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   };
   const card = buildMatchupCard(out, {
     snapshot,
-    periodEnd: addDays(weekStart, 6),
+    periodEnd: mp.period.end,
     asOf: ctx.asOf,
     me: me.res,
     ...opp ? { opp: opp.res } : {},
@@ -2938,7 +3038,8 @@ function scoreRoster(roster, env, simWeeks = env.simWeeks) {
   const cats = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
     const mine = rosterTotals(list, w, env);
-    const r = env.engine ? env.engine.simulate(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt }) : simulateWeeks(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt });
+    const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
+    const r = env.engine ? env.engine.simulate(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt }) : simulateWeeks(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt });
     week += r.weekWin;
     puntWin += r.puntWeekWin ?? 0;
     if (r.expectedPoints !== undefined)
@@ -3294,7 +3395,19 @@ function outlookFor(input, snapshot) {
     }, snapshot);
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {} };
   };
-  return runOutlook(input.outlook, input.roster, weekWin, input.seed ?? 1);
+  const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
+  const seen = new Set;
+  const remaining = (input.outlook.remaining ?? []).filter((w) => {
+    const start = periodAt(w.week_start, periods).start;
+    if (seen.has(start))
+      return false;
+    seen.add(start);
+    return true;
+  });
+  const out = runOutlook({ ...input.outlook, remaining }, input.roster, weekWin, input.seed ?? 1);
+  if (remaining.length < (input.outlook.remaining ?? []).length)
+    out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
+  return out;
 }
 function dispatch(input, snapshot) {
   if (input.league.scoring && input.league.categories)
@@ -3432,20 +3545,50 @@ function withScheduleDays(input, snapshot) {
     return snapshot;
   return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days: input.schedule_days } };
 }
+function matchupPeriod(input, snapshot, weekStartIn, fallback) {
+  const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
+  const period = periodAt(weekStartIn, periods, input.matchup?.period_end);
+  if (period.days === 7) {
+    const week = scheduleWeeks(snapshot).find((w) => w.start === weekStartIn) ?? fallback;
+    return { period, long: false, weekStart: weekStartIn, ...week ? { week } : {}, tbd: week?.tbd_slots ?? 0, maxLeft: 7 };
+  }
+  const pg = periodGames(snapshot, scheduleWeeks(snapshot), period);
+  return {
+    period,
+    long: true,
+    weekStart: period.start,
+    ...pg ? { week: { games: pg.games, ...pg.tbd ? { tbd_slots: pg.tbd } : {} } } : {},
+    tbd: pg?.tbd ?? 0,
+    ...pg?.tbd ? { tbdNote: PERIOD_TBD_NOTE(pg.tbd, period, pg.tbdDays) } : {},
+    maxLeft: period.days
+  };
+}
+function periodsNote(assumptions, scheduled) {
+  const long = scheduled.filter((w) => w.weeks !== 1);
+  if (long.length === 0)
+    return;
+  assumptions.push(`Each entry of the horizon is one matchup period: ${long.map((w) => `${w.start} to ${w.end}`).join(", ")} ${long.length === 1 ? "is" : "are"} longer than a week and count${long.length === 1 ? "s" : ""} as one matchup with all ${long.length === 1 ? "its" : "their"} games. ` + PERIOD_LUCK_NOTE(periodFrom(long[0].start, long[0].end)).replace(/^This matchup period runs [^:]*: games, the share left and luck all cover the whole period\. /, ""));
+}
+function movePeriods(input, weeks, first) {
+  const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
+  const start = periods.length ? periodAt(first, periods).start : first;
+  return { list: mergeIntoPeriods(weeks.filter((w) => w.start >= start), periods), first: start };
+}
 function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNames) {
   const m = input.matchup;
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, m.lineup_slots, "matchup.lineup_slots");
   const lineupSlots = slotList ?? slots;
   const assumptions = [];
+  const mp = matchupPeriod(input, snapshot, m.week_start ?? mondayOf(snapshot.generated_at));
   const sfIn = m.so_far;
   if (sfIn) {
     if (!m.opponent || m.opponent.length === 0)
       throw new Error("matchup.so_far needs a real matchup.opponent");
     if (sfIn.games_left) {
       for (const [t, n] of Object.entries(sfIn.games_left))
-        if (!(Number.isInteger(n) && n >= 0 && n <= 7))
-          throw new Error(`matchup.so_far.games_left: ${t} must be a whole number of games from 0 to 7`);
+        if (!(Number.isInteger(n) && n >= 0 && n <= mp.maxLeft))
+          throw new Error(`matchup.so_far.games_left: ${t} must be a whole number of games from 0 to ${mp.maxLeft}`);
     } else if (!(sfIn.remaining_share >= 0 && sfIn.remaining_share <= 1))
       throw new Error("matchup.so_far needs games_left, or remaining_share between 0 and 1");
     for (const side of [sfIn.you, sfIn.opponent])
@@ -3459,21 +3602,24 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   const sf = liveScore === "fresh-week" ? undefined : sfIn;
   if (sfIn && !sf)
     assumptions.push(FRESH_WEEK_NOTE);
-  const weekStart = m.week_start ?? mondayOf(snapshot.generated_at);
-  const week = scheduleWeeks(snapshot).find((w) => w.start === weekStart);
-  const gamesFor = (team) => week && team ? week.games[team] ?? 0 : DEFAULT_WEEK_GAMES;
+  const weekStart = mp.weekStart;
+  const week = mp.week;
+  const pw = mp.long ? { periodWeeks: mp.period.weeks } : {};
+  const gamesFor = (team) => week && team ? week.games[team] ?? 0 : DEFAULT_WEEK_GAMES * mp.period.weeks;
   const fromSchedule = Boolean(week);
-  const tbd = week?.tbd_slots ?? 0;
-  assumptions.push(fromSchedule ? `Games per player come from the NBA schedule for the week of ${weekStart}. Injuries and rest days are not modelled${m.scenarios?.length ? " except the scenarios you gave" : ""}.` : `No schedule for the week of ${weekStart} in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games. A real week with more or fewer games changes the picture.`);
+  const tbd = mp.tbd;
+  const span = mp.long ? `the matchup period ${mp.period.start} to ${mp.period.end} (${mp.period.days} days)` : `the week of ${weekStart}`;
+  assumptions.push(fromSchedule ? `Games per player come from the NBA schedule for ${span}. Injuries and rest days are not modelled${m.scenarios?.length ? " except the scenarios you gave" : ""}.` : mp.long ? `No schedule for ${span} in the data, so every player gets an average of ${DEFAULT_WEEK_GAMES} games a week. A real period with more or fewer games changes the picture.` : `No schedule for the week of ${weekStart} in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games. A real week with more or fewer games changes the picture.`);
   const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline);
   if (tbd > 0)
-    assumptions.unshift(`WARNING: ${tbd} game slot(s) in the week of ${weekStart} are still "TBD" in the NBA schedule, so some teams' game counts may be too low. Check the real schedule and treat these numbers as rougher.`);
+    assumptions.unshift(mp.tbdNote ?? `WARNING: ${tbd} game slot(s) in the week of ${weekStart} are still "TBD" in the NBA schedule, so some teams' game counts may be too low. Check the real schedule and treat these numbers as rougher.`);
   const leftFor = (team) => sf?.games_left && team ? sf.games_left[team] ?? 0 : 0;
   const ctx = {
     snapshot,
     estimated,
     gamesFor,
     weekStart: fromSchedule ? weekStart : null,
+    ...mp.long ? { weekEnd: mp.period.end } : {},
     asOf: asOfOf(input, snapshot),
     ramp: input.ramp,
     scenarios: m.scenarios ?? [],
@@ -3519,6 +3665,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     weeks,
     seed: input.seed ?? 1,
     slots,
+    ...pw,
     ...sf && opp ? { progress: progressOf(me) } : {}
   });
   let recommended;
@@ -3532,13 +3679,14 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
       weeks,
       seed: input.seed ?? 1,
       slots,
+      ...pw,
       ...sf && opp && altSide ? { progress: progressOf({ ...me, remaining: altSide.remaining, share: altSide.share }) } : {}
     });
     recommended = { players: altRes.chosen.map((x) => ({ name: x.entry.name, ...altRes.slotOf.has(x) ? { slot: altRes.slotOf.get(x) } : {} })), week_win_pct: Math.round(ra.weekWin * 100) };
     assumptions.push(`Your lineup is not the best fit for the slots by this model. The recommendation is shown with its win chance; the numbers above use the lineup you gave.`);
   }
   if (sf)
-    assumptions.push(sf.games_left ? `The week is under way: stats already banked are kept, and the games still to play (your lineup has ${Math.round(me.share * 100)}% of its week left, theirs ${Math.round(opp.share * 100)}%) are simulated from each player's own team games left, per-game averages and luck. Games in progress or already counted by the league site must not be in the games left.` : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share * 100)}% of each team's games are simulated from per-game averages plus luck. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`);
+    assumptions.push(sf.games_left ? `The ${mp.long ? "matchup period" : "week"} is under way: stats already banked are kept, and the games still to play (your lineup has ${Math.round(me.share * 100)}% of its ${mp.long ? "period" : "week"} left, theirs ${Math.round(opp.share * 100)}%) are simulated from each player's own team games left, per-game averages and luck. Games in progress or already counted by the league site must not be in the games left.` : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share * 100)}% of each team's games are simulated from per-game averages plus luck. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`);
   if (liveScore === "estimated")
     assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}`);
   const availabilityApplied = [...me.res.rows, ...opp?.res.rows ?? []].some((x) => x.lost > 0 || x.av);
@@ -3563,17 +3711,21 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
           weeks: n,
           seed: input.seed ?? 1,
           slots,
+          ...pw,
           ...sf && opp ? { progress: { me: { banked: me.banked, remaining, share }, opponent: { banked: opp.banked, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}
         });
         return { win: s.weekWin, distribution: s.distribution, categories: s.categories };
       }
     };
-    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...opp ? { opp: opp.res } : {}, weeklyWin: r.weekWin });
+    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, ...mp.long ? { weekEnd: mp.period.end } : {}, lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...opp ? { opp: opp.res } : {}, weeklyWin: r.weekWin });
   }
+  if (mp.long)
+    assumptions.push(PERIOD_LUCK_NOTE(mp.period));
   assumptions.push(`Week-to-week luck is measured on 2025-26 weekly results after removing game counts. ${weeks} simulated weeks, fixed seed, so the same inputs give the same answer. ` + `The simulation does not model ${availabilityApplied ? "other injuries, " : "injuries, "}lineup moves or streaming during the week${daily ? " except in the daily section" : ""}.`);
   const pct = (x) => Math.round(x * 100);
   const out = {
     week_start: week ? weekStart : null,
+    ...mp.long ? { matchup_period: { start: mp.period.start, end: mp.period.end, days: mp.period.days } } : {},
     games_source: fromSchedule ? "schedule" : "assumed",
     schedule_incomplete: tbd > 0,
     opponent: m.opponent && m.opponent.length > 0 ? "roster" : "typical",
@@ -3596,7 +3748,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   };
   const card = buildMatchupCard(out, {
     snapshot,
-    periodEnd: addDays(weekStart, 6),
+    periodEnd: mp.period.end,
     asOf: ctx.asOf,
     me: me.res,
     ...opp ? { opp: opp.res } : {},
@@ -3622,14 +3774,16 @@ function estimatePlayers(snapshot, reference, currentSeason, baseline) {
 function seasonSetup(input, snapshot, near, mk) {
   if (!input.trade || input.trade.horizon === "weeks")
     return;
-  const list = seasonWeeks(snapshot, mondayOf(snapshot.generated_at));
+  const first = mondayOf(snapshot.generated_at);
+  const list = movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list;
   if (list.length === 0)
     return;
   const sims = Math.max(300, Math.ceil(near.simWeeks * near.weeks.length / list.length));
   const quickWeeks = Math.max(100, Math.ceil(Math.min(near.simWeeks, 2000) * near.weeks.length / list.length));
-  const weeks = list.map((w) => mk(w.start, w.games));
+  const weeks = list.map((w) => mk(w.start, w.games, w));
   const tbd = list.filter((w) => (w.tbd_slots ?? 0) > 0);
-  const note = `Headline numbers are the average week win chance over the ${list.length} week(s) left in the NBA regular season (weeks of ${list[0].start} to ${list[list.length - 1].start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
+  const merged = list.filter((w) => w.weeks !== 1);
+  const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") + `Headline numbers are the average week win chance over the ${list.length} week(s) left in the NBA regular season (weeks of ${list[0].start} to ${list[list.length - 1].start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
   return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note };
 }
 function moveSetup(input, common, snapshot, reference, currentSeason, baseline) {
@@ -3642,23 +3796,24 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline) 
   if (pool.length < teams * roster_spots)
     throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1];
-  const first = mondayOf(snapshot.generated_at);
-  const scheduled = scheduleWeeks(snapshot).filter((w) => w.start >= first).slice(0, horizon);
+  const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions = [];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
-  const mk = (start, games) => {
+  const mk = (start, games, p) => {
+    const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
-    const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail).games : gamesFor(e.team);
-    const daily = useDaily ? moveDays(snapshot, start, gamesFor) : undefined;
-    return { start, gamesFor, gamesOf, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {} }), ...daily ? { daily } : {} };
+    const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team);
+    const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
+    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {} }), ...daily ? { daily } : {} };
   };
-  const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games)) : [mk(null, null)];
+  const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games, w)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const w of scheduled)
     if (w.tbd_slots)
-      assumptions.push(`WARNING: ${w.tbd_slots} game slot(s) in the week of ${w.start} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.`);
+      assumptions.push(`WARNING: ${w.tbd_slots} game slot(s) in the ${w.weeks !== 1 ? `matchup period ${w.start} to ${w.end}` : `week of ${w.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${w.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
   assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance against typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
+  periodsNote(assumptions, scheduled);
   if (useDaily)
     dailyWording(assumptions, slots, slotList);
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, ...useDaily ? { rosterSpots: roster_spots } : {} };

@@ -30,6 +30,8 @@ With `league.slots` (and `positions` on every player of both rosters and on the 
 
 ## Daily-lock leagues
 
+**Two-week matchup periods** (NBA Cup knockout week, All-Star week): send the league card's `matchup_periods` as `league.matchup_periods`. Each such period then counts as one matchup with all its games and luck scaled for its length, in the rest-of-season numbers and in `next_weeks` (where it is one entry of `horizon_weeks`). When the current period is one of them, say so before the numbers.
+
 When the league sets lineups every day (the league card's `lineup` is `daily`; most Yahoo and ESPN leagues), send `"lineup_lock":"daily"` in `league`. Trades (evaluate and search) are then scored day by day with the same model as the matchup's daily section. In those words when you explain it: **there is no fixed starter/bench line; each day the players placed in the counted slots (the league's starters, positions respected when `league.slots` and positions are given) count, and nobody else does that day.** So a bench player has value on the days a starter ahead of him has no game. The typical opponents are fielded the same way.
 
 - Roster spots matter in this mode: a side left with more players than `roster_spots` drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers. In a 2-for-1 the side receiving two players drops its lowest-valued one; the side giving two gets a replacement-level player in the open spot. Say so when quoting an uneven trade.

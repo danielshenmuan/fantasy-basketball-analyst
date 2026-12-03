@@ -62,6 +62,8 @@ If the script cannot run at all (no Node, no file access), tell the user the ana
 
 ## Known limits (mention one only when it changes the answer for this roster)
 
+- **Two-week matchup periods: warn first.** When the current matchup period is longer than a week (the league card's `matchup_periods`, or the host's matchup header spans more than 7 days: the NBA Cup knockout week and the All-Star week), say so before the numbers: the team check's weekly win chance is for a typical one-week matchup, and this period is one matchup over two weeks, with about twice the games. For this period's real matchup, point to the `matchup` skill, which models the whole period.
+
 - **Players are valued from their last three completed seasons, not from this season's games.** The one exception is a player with no completed season (a rookie): he is judged on this season's games, which can swing a lot early on. A player with fewer than 5 games this season and no history counts as an average player (`none`). If the roster has a rookie or a returning player, say the number is less certain.
 - A veteran who is playing far above or below his past seasons is not adjusted for it.
 - Positions, injuries to starters, rest days and daily lineup limits are not modelled. The weekly simulation does use the real game counts when the data has the schedule.

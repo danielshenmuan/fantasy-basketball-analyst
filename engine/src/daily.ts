@@ -147,7 +147,10 @@ export function runDaily<T>(
   input: { as_of?: string; league: { lineup_lock?: "daily" | "weekly" } },
   snapshot: Snapshot, m: { daily?: DailyInput; scenarios?: Scenario[] },
   a: {
-    me: SideResult; weekStart: string; lineupSlots: Slots; weeks: number; engine: DailyEngine<T>; estimated: Map<number, Entry>;
+    me: SideResult; weekStart: string;
+    /** Last day of the matchup period (issue #43). Default: the Sunday after `weekStart`. */
+    weekEnd?: string;
+    lineupSlots: Slots; weeks: number; engine: DailyEngine<T>; estimated: Map<number, Entry>;
     gamesFor: (team?: string) => number; asOf: string; hasBanked: boolean; assumptions: string[];
     /** The real opponent's roster, when there is one. */
     opp?: SideResult;
@@ -159,14 +162,14 @@ export function runDaily<T>(
   const notes: string[] = [];
   if (input.league.lineup_lock === "weekly") throw new Error("this league locks lineups weekly (league.lineup_lock): nothing can be changed after the week starts, so there is no daily lineup to model. Ask for next week's lineup instead.");
   if (!snapshot.schedule?.days) throw new Error("matchup.daily needs the day-by-day NBA schedule: pass it as `schedule_days` (skills/matchup/scripts/season-days.mjs prints it) or use a data file that has `schedule.days`.");
-  const weekEnd = addDays(a.weekStart, 6);
+  const weekEnd = a.weekEnd ?? addDays(a.weekStart, 6);
   const from = d.from ?? (a.hasBanked ? a.asOf : a.weekStart);
   const days: string[] = [];
   for (let x = from < a.weekStart ? a.weekStart : from; x <= weekEnd; x = addDays(x, 1)) days.push(x);
   if (days.length === 0) throw new Error(`matchup.daily.from (${from}) is after the week ends (${weekEnd})`);
 
   const toRow = (r: SideRow): Row => {
-    const w = gameWeights(snapshot, r.entry.team, a.weekStart, a.gamesFor(r.entry.team), r.av);
+    const w = gameWeights(snapshot, r.entry.team, a.weekStart, a.gamesFor(r.entry.team), r.av, weekEnd);
     return { entry: r.entry, positions: r.positions, dates: new Map(w.games.map((g) => [g.date, g.w])), active: r.active };
   };
   const base = a.me.rows.map(toRow);
@@ -356,7 +359,7 @@ export function runDaily<T>(
       if (h.status !== "matched") { notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`); continue; }
       const e = a.estimated.get(h.player.id);
       if (!e || base.some((r) => r.entry.id === e.id)) continue;
-      const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined);
+      const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd);
       const row: Row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= firstAdd).map((g) => [g.date, 1])), active: true };
       if (row.dates.size === 0) continue;
       let best: { drop: Row | null; win: number } | null = null;
@@ -401,15 +404,15 @@ export const DAILY_FALLBACK_NOTE =
  * The days of the week starting `start` for a daily-lock league: each player's game days with their weight (injury windows and
  * ramp-up applied). Undefined when there is no day-by-day schedule for that week.
  */
-export function moveDays(snapshot: Snapshot, start: string | null, gamesFor: (team?: string) => number): DailyWeek | undefined {
+export function moveDays(snapshot: Snapshot, start: string | null, gamesFor: (team?: string) => number, length = 7): DailyWeek | undefined {
   const sched = snapshot.schedule?.days;
   if (!start || !sched) return undefined;
-  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const days = Array.from({ length }, (_, i) => addDays(start, i));
   if (!days.some((d) => sched[d] !== undefined)) return undefined;
   const byTeam = new Map<string, Map<string, number>>();
   const byEntry = new WeakMap<Entry, Map<string, number>>();
   const build = (team: string | undefined, av: Entry["avail"]) =>
-    new Map(gameWeights(snapshot, team, start, gamesFor(team), av).games.filter((g) => g.w > 0).map((g) => [g.date, g.w] as const));
+    new Map(gameWeights(snapshot, team, start, gamesFor(team), av, days[days.length - 1]).games.filter((g) => g.w > 0).map((g) => [g.date, g.w] as const));
   const gamesOn = (e: Entry): Map<string, number> => {
     if (e.avail) {
       let m = byEntry.get(e);

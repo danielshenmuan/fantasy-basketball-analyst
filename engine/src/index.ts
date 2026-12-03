@@ -15,6 +15,7 @@ export { analyzeAny, type AnyAnalyzeOutput, type AnyMatchupOutput, type AnyBanke
 export { parseCategories, isStandardNine, SUPPORTED_CATEGORIES } from "./anycat";
 export { assignLineup, pickLineup, unfilledSlots, parsePositions, parseSlots, slotCount, eligible, ANY_POSITION, type Slots } from "./lineup";
 export { gamesWithAvailability, gameWeights, availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availability";
+export { periodAt, periodFrom, periodLuck, mergeIntoPeriods, type MatchupPeriod, type Period } from "./period";
 export type { PlayerRef, Scenario } from "./analyze";
 export type { DailyInput, DailyOutput } from "./daily";
 export { buildMatchupCard, renderMatchupCard, likelyScore, toneOf, type MatchupCard } from "./card";

@@ -1,4 +1,5 @@
 import { LUCK_REFERENCE_SLOTS, luckScale, DEFAULT_WEEKS, dayPicker, draftLeagues } from "./matchup";
+import { periodLuck } from "./period";
 import { BASE_LUCK_CORRELATION, BASE_LUCK_SHARE, LUCK_STATS, type LuckStat } from "./lucktable";
 import { pickLineup, type Slots } from "./lineup";
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
@@ -308,6 +309,8 @@ function anyOutcome(a: AnyTotals, luck: boolean, g: () => number, rand: () => nu
 export interface AnySide { banked: BaseTotals; remaining: AnyTotals; share: number }
 export interface AnySimOptions {
   weeks?: number; seed?: number; luck?: boolean; slots?: number;
+  /** Length of the matchup period in weeks (issue #43): luck is scaled by 1 / sqrt(periodWeeks), measured. Default 1. */
+  periodWeeks?: number;
   progress?: { me: AnySide; opponent: AnySide };
   /** Your stated punt categories: counted as lost every week for `puntWeekWin` only (issue #38). */
   punt?: string[];
@@ -330,7 +333,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
   const luck = opts.luck ?? true;
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussianFrom(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   const needDD = codes.includes("DD"), needTD = codes.includes("TD");
   const defs = codes.map((c) => compileDef(defOf(c)));
   const wins = Array<number>(codes.length).fill(0);
@@ -414,14 +417,14 @@ export interface PointsResult {
 /** Head-to-head points: the side with more points in the week wins. Luck as in `simulateAny`. */
 export function simulatePoints(
   me: AnyTotals, opponents: AnyTotals[], w: Weights,
-  opts: { weeks?: number; seed?: number; luck?: boolean; slots?: number; progress?: { me: PointsSide; opponent: PointsSide } } = {},
+  opts: { weeks?: number; seed?: number; luck?: boolean; slots?: number; periodWeeks?: number; progress?: { me: PointsSide; opponent: PointsSide } } = {},
 ): PointsResult {
   if (opponents.length === 0) throw new Error("simulatePoints: no opponents");
   const weeks = opts.weeks ?? DEFAULT_WEEKS;
   const luck = opts.luck ?? true;
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussianFrom(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   // pointsOf, precompiled: the same terms in the same order.
   const terms = Object.keys(w).map((c) => ({ w: w[c]!, d: compileDef(defOf(c)) }));
   const pts = (t: BaseTotals): number => { let s = 0; for (const x of terms) s += x.w * valueC(x.d, t); return s; };

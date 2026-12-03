@@ -12,6 +12,7 @@ Plays the rest of the season out many times: each remaining week's win chance co
 Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order); ask the user only for what cannot be read:
 
 1. **League settings** (the league card or the `setup` skill): teams, slots, categories or scoring, **playoff teams, the first playoff week, tiebreaker** and the lineup lock.
+   **Two-week matchup periods** (NBA Cup knockout week, All-Star week): send the league card's `matchup_periods` as `league.matchup_periods`. Each such period then counts as one matchup with all its games and luck scaled for its length. List each period once in `remaining`, by its first Monday (a second week inside it is left out, and the assumptions say so).
 2. **Your roster** (with `positions` when the league has slots, and each player's live injury tag and return date, as in the `matchup` skill).
 3. **Your record** so far (wins, losses, ties) and, if the host shows it, your value of the league's tiebreaker (for example total category wins or points for).
 4. **Every other team's record** (and tiebreaker value) from the standings page. Without them the output has only your projected wins, and says so.

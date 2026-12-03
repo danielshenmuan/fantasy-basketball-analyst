@@ -1,6 +1,7 @@
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
 import { pickLineup, slotCount, type Slots } from "./lineup";
 import type { Category, SeasonAverages } from "./types";
+import { periodLuck } from "./period";
 
 /**
  * Weekly head-to-head simulation (decision D12). Expected weekly total = per-game average x the games that week
@@ -98,6 +99,8 @@ export interface SideProgress { banked: WeeklyTotals; remaining: WeeklyTotals; s
 /** `slots`: players who count in each lineup. Luck was measured at 13 and scales with sqrt(13 / slots). */
 export interface SimulateWeeksOptions {
   weeks?: number; seed?: number; luck?: boolean; slots?: number;
+  /** Length of the matchup period in weeks (issue #43): luck is scaled by 1 / sqrt(periodWeeks), measured. Default 1. */
+  periodWeeks?: number;
   /**
    * A week already under way. Per side: what is already banked, what is still expected over the games left, and `share`
    * (0 to 1), the part of the side's week still to play, which sets how much luck is left in it.
@@ -171,7 +174,7 @@ export function simulateWeeks(me: WeeklyTotals, opponents: WeeklyTotals[], opts:
   const luck = opts.luck ?? true;
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussian(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   const wins = Array<number>(9).fill(0);
   const dist = Array<number>(10).fill(0);
   let weekWins = 0, puntWins = 0;

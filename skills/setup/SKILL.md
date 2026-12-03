@@ -46,7 +46,7 @@ Read the whole settings page, not just the roster size. Write down what is there
 - Starting spots (players who count each week) **and the slot list** (PG, SG, G, SF, PF, F, C, Util), bench spots, IL slots **and which injury statuses the league lets into IL**
 - Lineup lock: daily or weekly
 - Weekly add limit
-- Matchup length (usually one week)
+- Matchup length (usually one week) **and every matchup period longer than a week**, with its first and last day. Hosts merge two NBA weeks into one matchup when the NBA schedule is thin: the **NBA Cup knockout week** (2026-27: Mon 2026-11-30 to Sun 2026-12-13) and the **All-Star break week**. Read them from the league's schedule page (Yahoo shows each matchup's date range in the week header and on the schedule; ESPN lists matchup periods with their scoring periods), never from memory: leagues differ. Save them as `matchup_periods`; tell the user which periods are two weeks long, and that the matchup, waiver, trade and outlook numbers treat each one as a single matchup with all its games.
 
 **Season end**
 - Playoffs: how many teams, which week they start, how many weeks they last
@@ -86,7 +86,7 @@ Format: head-to-head, 9 categories (PTS REB AST STL BLK 3PM FG% FT% TO)
 Tie rule: equal categories won = a tied week
 Teams: 14   Starters: 10   Bench: 3   IL: 4
 Slots: PG SG G SF PF F C C UTIL UTIL   IL accepts: OUT
-Lineup: daily   Weekly adds: 4   Matchup: 1 week
+Lineup: daily   Weekly adds: 4   Matchup: 1 week (two weeks: 2026-11-30 to 2026-12-13 NBA Cup; the All-Star period as read)
 Playoffs: 8 teams, from week 21, 3 weeks
 Tiebreakers: category tie = no win for either side
 Waivers: priority   Trade deadline: Feb 20
@@ -118,7 +118,7 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
   "format": "h2h",
   "lineup": "daily",
   "weekly_add_limit": 4,
-  "matchup_weeks": 1,
+  "matchup_periods": [{ "start": "2026-11-30", "end": "2026-12-13" }],
   "playoffs": { "teams": 8, "start_week": 21, "weeks": 3 },
   "tiebreakers": "...",
   "waivers": "priority",
@@ -128,6 +128,6 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
 }
 ```
 
-`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
+`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
 
 Finish by telling the user what was saved, that they can now ask for a team check any time, and where the card is.

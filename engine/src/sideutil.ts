@@ -25,6 +25,8 @@ export interface SideContext {
   gamesFor: (team?: string) => number;
   /** Monday of the week, or null when the week has no schedule (games are an average, injury windows cannot be placed). */
   weekStart: string | null;
+  /** Last day of the matchup period (issue #43). Default: the Sunday after `weekStart`. */
+  weekEnd?: string;
   asOf: string;
   ramp: { games: number; share: number } | false | undefined;
   scenarios: Scenario[];
@@ -82,12 +84,12 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     const scen = scenarioById.get(hit.player.id);
     const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp));
     // A scenario with no out_from that returns after the week ends loses the whole week, including days already past.
-    const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate! > addDays(ctx.weekStart, 6) ? ctx.weekStart : windowStart;
+    const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate! > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
     const teamGames = ctx.gamesFor(e.team);
     let games = teamGames, lost = 0, note: string | undefined;
     if (av && ctx.weekStart) {
-      const g = gamesWithAvailability(ctx.snapshot, e.team, ctx.weekStart, teamGames, av);
+      const g = gamesWithAvailability(ctx.snapshot, e.team, ctx.weekStart, teamGames, av, ctx.weekEnd);
       games = g.games; lost = Math.max(0, teamGames - g.games);
       if (g.approximate) ctx.assumptions.push(`${hit.player.name}: the data has no day-by-day schedule, so his games lost are spread evenly over the week (approximate).`);
     } else if (av) ctx.assumptions.push(`${hit.player.name}: no schedule for this week, so his injury window is not applied.`);

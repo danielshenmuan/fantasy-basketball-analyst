@@ -39,6 +39,20 @@ Measured on 1,500 random 13-player rosters over the 25 full weeks of 2025-26, **
 
 FG% swings about 2.4 percentage points and FT% about 4.1. Luck is correlated across the counting categories at 0.1 to 0.3, except PTS and 3PM at 0.63 (threes are points). Luck shrinks with the square root of the number of players in the lineup: it was re-measured at 10 players and came out 1.15x, so the engine scales by sqrt(13 / lineup slots).
 
+## Two-week matchup periods (NBA Cup and All-Star weeks)
+
+Hosts merge two NBA weeks into one matchup when the NBA schedule is thin: the NBA Cup knockout week (2026-27: Mon 2026-11-30 to Sun 2026-12-13) and the All-Star week. The request gives the period with `matchup.period_end` (read from the host's matchup header), or the league card's `matchup_periods` as `league.matchup_periods`. The whole period is then the matchup: each player's games, the games left and the share left, the daily lineups and streaming, and the waiver and trade horizons (where the period is one entry, one matchup) all cover its 14 days. A league with no period given plays Monday-to-Sunday weeks, exactly as before.
+
+Luck over the period is the one-week luck times 1 / sqrt(weeks in the period), **measured**: on the same 2025-26 game logs and method (1,500 random 13-player rosters), luck over 12 two-week periods was 0.69 to 0.74 of the one-week luck across categories and FG% / FT% (1 / sqrt(2) = 0.71). `engine/scripts/measure-period-luck.py` reproduces it:
+
+| | PTS | REB | AST | STL | BLK | 3PM | TO | FG% | FT% |
+|---|---|---|---|---|---|---|---|---|---|
+| one week | 7.9% | 9.0% | 10.9% | 17.5% | 23.0% | 14.4% | 13.4% | 2.48 pts | 4.22 pts |
+| two weeks | 5.8% | 6.5% | 8.0% | 12.0% | 16.1% | 10.2% | 9.5% | 1.72 pts | 2.94 pts |
+| ratio | 0.73 | 0.72 | 0.74 | 0.69 | 0.70 | 0.71 | 0.71 | 0.69 | 0.70 |
+
+NBA Cup knockout games whose teams are not known yet ("TBD" in the schedule) are counted for nobody: no player gets a game for them, so the teams that end up playing them are one game short each. The output says how many fall in the period, first.
+
 ## Any category list
 
 Design: ADR 0001 (`docs/adr/0001-any-category-engine.md`). When a league does not use exactly the standard nine, `engine/src/anycat.ts` runs instead. The standard nine keep their own path and their numbers did not change (regression tests).

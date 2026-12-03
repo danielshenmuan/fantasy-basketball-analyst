@@ -87,7 +87,7 @@ function weeklyGamesByDay(c: CardContext, start: string, side: SideResult): Map<
   const out = new Map<string, number>();
   for (const r of side.chosen) {
     if (!r.active) continue;
-    for (const g of gameWeights(c.snapshot, r.entry.team, start, c.gamesFor(r.entry.team), r.av).games)
+    for (const g of gameWeights(c.snapshot, r.entry.team, start, c.gamesFor(r.entry.team), r.av, c.periodEnd).games)
       if (g.w > 0) out.set(g.date, (out.get(g.date) ?? 0) + 1);
   }
   return out;
