@@ -3,7 +3,7 @@ import {
   type AnyPlayer, type AnyTotals, type AnySide, type Baseline, type BaseKey, type BaseTotals, type PlayerBase,
 } from "./anycat";
 import {
-  asOfOf, lineupSetting, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
+  asOfOf, lineupSetting, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
 } from "./analyze";
@@ -115,7 +115,7 @@ const engineFor = (codes: string[], weights?: Weights): ScoreEngine => ({
   simulate: (me, opps, o) => {
     if (weights) { const p = simulatePoints(me as AnyTotals, opps as AnyTotals[], weights, o); return { weekWin: p.weekWin, categories: Object.fromEntries(codes.map((c) => [c, 0])), expectedPoints: p.expectedMe }; }
     const r = simulateAny(me as AnyTotals, opps as AnyTotals[], codes, o);
-    return { weekWin: r.weekWin, categories: r.categories };
+    return { weekWin: r.weekWin, categories: r.categories, ...(r.puntWeekWin !== undefined ? { puntWeekWin: r.puntWeekWin } : {}) };
   },
 });
 
@@ -194,6 +194,8 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   }
   if (input.matchup) out.matchup = runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights);
   if (input.waiver || input.trade) {
+    // A points league has no categories to punt (issue #38): refuse a stated punt in plain words.
+    for (const m of [input.waiver, input.trade]) parsePunt(m?.punt, codes, Boolean(weights));
     const st = anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed);
     if (input.waiver) out.waiver = waiverWith(input, snapshot, st);
     if (input.trade) out.trade = tradeWith(input, snapshot, st);

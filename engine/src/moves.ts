@@ -39,7 +39,7 @@ export interface ScoreEngine {
   /** Categories this engine scores, in order. */
   codes: string[];
   totals(list: Entry[], gamesOf: (e: Entry) => number, slots: Slots): unknown;
-  simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number };
+  simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number; punt?: string[] }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number; /** With `punt`: weeks won with the punted categories counted as lost. */ puntWeekWin?: number };
 }
 
 export interface MoveEnv {
@@ -58,9 +58,11 @@ export interface MoveEnv {
   /** Fills a lineup spot nobody fills: the last player a league of this size would draft. */
   replacement: Entry;
   engine?: ScoreEngine;
+  /** The user's stated punt categories (issue #38): scored as `puntWeekWin` beside the overall numbers, which do not change. */
+  punt?: string[];
 }
 
-export interface Score { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points, averaged over the weeks. */ points?: number }
+export interface Score { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points, averaged over the weeks. */ points?: number; /** With `env.punt`: weekly win chance with the punted categories counted as lost. */ puntWeekWin?: number }
 
 /** Weekly win chance and per-category win chance of a roster, averaged over the environment's weeks. */
 const lineupOf = (env: MoveEnv): Slots => env.slotList ?? env.slots;
@@ -71,22 +73,24 @@ const gamesIn = (w: WeekEnv) => (e: Entry): number => (w.gamesOf ? w.gamesOf(e) 
 export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWeeks): Score {
   const pad = Math.max(0, env.slots - roster.length);
   const list = pad > 0 ? [...roster, ...Array<Entry>(pad).fill(fillerOf(env))] : roster;
-  let week = 0, pts: number | undefined;
+  let week = 0, pts: number | undefined, puntWin = 0;
+  const punt = env.punt?.length ? { punt: env.punt } : {};
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats: Record<string, number> = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
     const r = env.engine
-      ? env.engine.simulate(env.engine.totals(list, gamesIn(w), lineupOf(env)), w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots })
+      ? env.engine.simulate(env.engine.totals(list, gamesIn(w), lineupOf(env)), w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt })
       : simulateWeeks(
           weeklyTotals(list.map((p) => ({ averages: p.averages, games: gamesIn(w)(p), value: p.value, positions: p.positions })), lineupOf(env)),
-          w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots });
+          w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt });
     week += r.weekWin;
+    puntWin += r.puntWeekWin ?? 0;
     if (r.expectedPoints !== undefined) pts = (pts ?? 0) + r.expectedPoints;
     for (const c of codes) cats[c]! += r.categories[c]!;
   }
   const n = env.weeks.length;
   for (const c of codes) cats[c]! /= n;
-  return { weekWin: week / n, categories: cats, ...(pts !== undefined ? { points: pts / n } : {}) };
+  return { weekWin: week / n, categories: cats, ...(pts !== undefined ? { points: pts / n } : {}), ...(env.punt?.length ? { puntWeekWin: puntWin / n } : {}) };
 }
 
 const diff = (a: Score, b: Score): Record<string, number> =>

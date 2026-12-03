@@ -1,6 +1,6 @@
 import { analyzeAny, type AnyAnalyzeOutput } from "./analyzeAny";
 import { analyzeRoto, type RotoInput, type RotoOutput, type RotoStandingInput } from "./analyzeRoto";
-import { isStandardNine, parseCategories, parseWeights, untrackedScoring } from "./anycat";
+import { categoryCode, isStandardNine, parseCategories, parseWeights, untrackedScoring } from "./anycat";
 import { assessTeam, type RosterPlayer, type TeamAssessment } from "./assess";
 import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
@@ -93,6 +93,11 @@ interface MoveCommon {
   horizon_weeks?: number;
   /** Simulated weeks per score. Default 6000. */
   weeks?: number;
+  /**
+   * Categories the user has said they punt (their own stated choice, or the league card's stated strategy; never
+   * suggested by the analyst). Adds punt fit beside the overall numbers, which do not change (issue #38). Not for points leagues.
+   */
+  punt?: string[];
 }
 export interface WaiverInput extends MoveCommon {
   /** Available players to consider (names read from the league's free-agent list, with positions when the league has slots). */
@@ -140,7 +145,11 @@ export interface WaiverOutput {
     categories_delta_points?: MoveCategoryDelta;
     /** Points leagues only: change in expected fantasy points for the week against the roster as it stands. */
     expected_week_points_delta?: number;
+    /** When you stated a punt: this move's week win chance and change with the punted categories counted as lost, and the change in each category not punted. */
+    punt_fit?: { week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta };
   }[];
+  /** When you stated a punt: the categories, and the week win chance as it stands with them counted as lost every week. Moves are still ranked on the overall numbers. */
+  punt_fit?: { punted: string[]; baseline_week_win_pct: number };
   /**
    * Candidates not ranked. This is a limit of the model, not a verdict on the player: it counts only the best
    * `lineup_slots` players each week and treats everyone else as sitting all week; it does not model days when starters are off.
@@ -151,7 +160,7 @@ export interface WaiverOutput {
   /** Open active roster spots after those moves: an add needs no drop while one is open. */
   open_spots: number;
   /** When `adds_left` was given: the best use of those adds, found by re-simulating the combined roster (never a sum of single moves). */
-  best_use_of_adds?: { adds_left: number; moves: { add: string; drop: string | null }[]; week_win_pct: number; delta_points: number; note?: string };
+  best_use_of_adds?: { adds_left: number; moves: { add: string; drop: string | null }[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number } };
   /** Injury statuses read from the league page that changed a player's games, and tags counted as playing. */
   injury_notes: string[];
   /** True when a week in `weeks_used` still has schedule games with a team to be announced. */
@@ -176,7 +185,9 @@ export interface NotRanked {
   /** Plain-words sentence to relay, including the model limit. */
   explanation: string;
 }
-export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[] }
+export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit }
+/** Punt fit (issue #38): the week win chance with the user's stated punt categories counted as lost every week, and the change in each category not punted. */
+export interface PuntFit { punted: string[]; before_week_win_pct: number; after_week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta }
 export interface TradeOutput {
   mode: "evaluate" | "search";
   weeks_used: string[];
@@ -744,11 +755,39 @@ export function resolveList(
 
 export const pct1 = (x: number) => Math.round(x * 1000) / 10;
 const catDelta = (d: Record<string, number>): MoveCategoryDelta => Object.fromEntries(Object.keys(d).map((c) => [c, pct1(d[c]!)]));
-const side = (b: Score, a: Score, delta: number, cd: Record<string, number>, empty: string[] = [], pointsDelta?: number): TradeSide => ({
+const side = (b: Score, a: Score, delta: number, cd: Record<string, number>, empty: string[] = [], pointsDelta?: number, punted?: string[]): TradeSide => ({
   before_week_win_pct: Math.round(b.weekWin * 100), after_week_win_pct: Math.round(a.weekWin * 100), delta_points: pct1(delta),
   ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd) }),
   ...(empty.length ? { empty_slots: empty } : {}),
+  ...(punted && b.puntWeekWin !== undefined && a.puntWeekWin !== undefined ? {
+    punt_fit: {
+      punted, before_week_win_pct: Math.round(b.puntWeekWin * 100), after_week_win_pct: Math.round(a.puntWeekWin * 100),
+      delta_points: pct1(a.puntWeekWin - b.puntWeekWin), categories_delta_points: unpunted(catDelta(cd), punted),
+    },
+  } : {}),
 });
+const unpunted = (d: MoveCategoryDelta, punted: string[]): MoveCategoryDelta => Object.fromEntries(Object.entries(d).filter(([c]) => !punted.includes(c)));
+
+/**
+ * The user's stated punt categories as this league's codes (issue #38). Host names are accepted ("Free throw
+ * percentage" -> FT%). Refused, in plain words: in a points league (no categories), unknown names (named), a category
+ * the league does not score, and every category at once. Undefined or empty: no punt.
+ */
+export function parsePunt(punt: unknown, codes: readonly string[], pointsLeague = false): string[] | undefined {
+  if (punt === undefined || punt === null) return undefined;
+  if (!Array.isArray(punt) || punt.some((x) => typeof x !== "string")) throw new Error('punt must be a list of category names, for example ["FT%", "TO"]');
+  if (pointsLeague) throw new Error("This is a points league: there are no categories to punt, so punt is not accepted. Leave it out; moves are scored on expected fantasy points.");
+  if (punt.length === 0) return undefined;
+  const unknown = punt.filter((n) => !categoryCode(n));
+  if (unknown.length) throw new Error(`punt: unknown categor${unknown.length === 1 ? "y" : "ies"} ${unknown.join(", ")}. This league's categories: ${codes.join(" ")}.`);
+  const mapped = [...new Set(punt.map((n) => categoryCode(n)!))];
+  const notIn = mapped.filter((c) => !codes.includes(c));
+  if (notIn.length) throw new Error(`punt: ${notIn.join(", ")} ${notIn.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
+  if (mapped.length >= codes.length) throw new Error("punt names every category of this league: nothing would be left to win. Punt only the categories you have chosen to give up.");
+  return codes.filter((c) => mapped.includes(c));
+}
+const puntNote = (punted: string[]): string =>
+  `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
 
 function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): WaiverOutput {
   const w = input.waiver!;
@@ -820,9 +859,12 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const noPosC = cands.filter((p) => !p.positions).map((p) => p.name);
   if (slotMode && noPosC.length > 0) extra.push(`WARNING: no positions were given for ${noPosC.length} available player(s) (${noPosC.slice(0, 5).join(", ")}${noPosC.length > 5 ? ", ..." : ""}): they can only fill a UTIL slot.`);
   if (plan.moved.length > 0) extra.push(`Assumed moved to your injured list (the league lets their status in, and slots are open): ${plan.moved.join(", ")}. That frees ${plan.moved.length} roster spot(s).`);
-  const env = { ...st.env, openSpots: plan.openSpots, checkSlots };
+  const punted = parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
+  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}) };
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
+  const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
+    ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined);
   let bestUse: WaiverOutput["best_use_of_adds"];
   if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
@@ -842,12 +884,14 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
         left = left.filter((p) => p.id !== m.add.id);
       }
       const after = scoreRoster(cur, env);
+      const pf = picked.length > 0 ? puntOf(after) : undefined;
       const none = picked.length === 0 ? { note: "No add helps this week: every candidate move lowers or leaves unchanged your weekly win chance." } : {};
       bestUse = {
         adds_left: w.adds_left, moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null })),
         week_win_pct: winPct(after.weekWin), delta_points: pct1(after.weekWin - base.weekWin),
         ...none,
         ...(picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {}),
+        ...(pf ? { punt_fit: pf } : {}),
       };
     }
   }
@@ -858,11 +902,13 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       add: m.add.name, drop: m.drop?.name ?? null, week_win_pct: winPct(m.after.weekWin),
       delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta),
       add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
+      ...(punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after)!, categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}),
     })),
+    ...(punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {}),
     ...(bestUse ? { best_use_of_adds: bestUse } : {}),
     il_moves: plan.moved, open_spots: plan.openSpots, injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots)),
-    names, assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked."],
+    names, assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
   };
 }
 
@@ -895,7 +941,8 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const slotMode = Boolean(st.env.slotList);
   const noPos = [...mine, ...theirs].filter((p) => !p.positions).map((p) => p.name);
   const checkSlots = slotMode && noPos.length === 0;
-  const env = { ...st.env, checkSlots };
+  const punted = parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
+  const env = { ...st.env, checkSlots, ...(punted ? { punt: punted } : {}) };
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = { weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete, injury_notes: notes, names };
   if (t.search) {
@@ -909,10 +956,10 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
       mode: "search", ...base,
       offers: offers.map((o) => ({
         give: o.give.name, get: o.get.name,
-        you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta),
+        you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta, punted),
         other_team: side(o.theirs.before, o.theirs.after, o.theirs.delta, o.theirs.categoryDelta, o.theirs.emptySlots, o.theirs.pointsDelta),
       })),
-      assumptions: [...st.assumptions, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled."],
+      assumptions: [...st.assumptions, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");
@@ -922,7 +969,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
   const you = evaluateTrade(mine, give, get, env);
-  const out: TradeOutput = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta), assumptions: [...st.assumptions, ...slotNote] };
+  const out: TradeOutput = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta, punted), assumptions: [...st.assumptions, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
     const them = evaluateTrade(theirs, get, give, env);
     out.other_team = side(them.before, them.after, them.delta, them.categoryDelta, them.emptySlots, them.pointsDelta);

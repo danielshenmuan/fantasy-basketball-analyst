@@ -279,6 +279,8 @@ export interface AnySide { banked: BaseTotals; remaining: AnyTotals; share: numb
 export interface AnySimOptions {
   weeks?: number; seed?: number; luck?: boolean; slots?: number;
   progress?: { me: AnySide; opponent: AnySide };
+  /** Your stated punt categories: counted as lost every week for `puntWeekWin` only (issue #38). */
+  punt?: string[];
 }
 export interface AnyResult {
   weeks: number;
@@ -288,6 +290,8 @@ export interface AnyResult {
   weekWin: number; weekTie: number; weekLoss: number;
   /** distribution[k] = share of weeks you win exactly k categories. */
   distribution: number[];
+  /** When `punt` was given: share of weeks still won (more categories won than lost) with the punted ones counted as lost. */
+  puntWeekWin?: number;
 }
 
 export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string[], opts: AnySimOptions = {}): AnyResult {
@@ -301,27 +305,31 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
   const defs = codes.map(defOf);
   const wins = Array<number>(codes.length).fill(0);
   const dist = Array<number>(codes.length + 1).fill(0);
-  let win = 0, tie = 0;
+  let win = 0, tie = 0, puntWin = 0;
+  const punted = codes.map((c) => Boolean(opts.punt?.includes(c)));
   const side = (a: AnyTotals, s: AnySide | undefined): BaseTotals =>
     s ? anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD, s.banked)
       : anyOutcome(a, luck, g, rand, scale, needDD, needTD);
   for (let w = 0; w < weeks; w++) {
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)]!;
     const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
-    let won = 0, lost = 0;
+    let won = 0, lost = 0, pWon = 0, pLost = 0;
     defs.forEach((d, i) => {
       const x = categoryValue(d.code, a), y = categoryValue(d.code, b);
       const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
       if (better) { wins[i]!++; won++; } else if (worse) lost++;
+      if (punted[i]) pLost++; else if (better) pWon++; else if (worse) pLost++;
     });
     dist[won]!++;
     if (won > lost) win++; else if (won === lost) tie++;
+    if (pWon > pLost) puntWin++;
   }
   return {
     weeks,
     categories: Object.fromEntries(codes.map((c, i) => [c, wins[i]! / weeks])),
     weekWin: win / weeks, weekTie: tie / weeks, weekLoss: (weeks - win - tie) / weeks,
     distribution: dist.map((x) => x / weeks),
+    ...(opts.punt ? { puntWeekWin: puntWin / weeks } : {}),
   };
 }
 

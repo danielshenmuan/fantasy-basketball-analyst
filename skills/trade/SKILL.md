@@ -28,6 +28,13 @@ Before running, check the trade moves players across: each player the user gives
 
 With `league.slots` (and `positions` on every player of both rosters and on the players you give and get) a trade that would leave a required lineup slot with nobody eligible is flagged with `empty_slots` and is never offered in a search. Without positions the output says the check is off.
 
+## A punt the user has stated
+
+Only when the user has **stated** that they punt categories, in this chat or as `strategy.punt` on their league card ("Stated strategy: punt FT%, TO"), send them as `trade.punt`, for example `"punt":["FT%","TO"]` (host names work too). Never suggest a punt, never infer one from weak categories, and never add one the user did not state. If the card's strategy is a punt, say in one line that you are using it ("Using your stated punt of FT% and TO from your league card").
+
+- The script refuses a punt in a points league (there are no categories), a category name it does not know (it names it) and a category the league does not score. Relay the message plainly; do not approximate.
+- The overall numbers do not change with a punt. Punt fit is reported beside them.
+
 ## Run the analysis
 
 **Evaluate a trade** (any number of players each way):
@@ -53,6 +60,7 @@ echo '{"league":{"teams":14,"roster_spots":13},
 Look at the `trade` object:
 
 - `you`: `before_week_win_pct`, `after_week_win_pct`, `delta_points` (the change in your weekly win chance, in percentage points) and `categories_delta_points` (the change in each category's win chance; for a custom category list these are the league's own categories). In a points league there are no categories: `categories_delta_points` is absent and `expected_week_points_delta` gives the change in your expected fantasy points for the week instead. A `delta_points` under about 1 is not a meaningful change: say "no real change".
+- `you.punt_fit` (only when a punt was sent): `punted`, `before_week_win_pct`, `after_week_win_pct` and `delta_points` with the punted categories counted as lost every week, and `categories_delta_points` for the categories not punted only. The other side has no punt fit (their strategy is unknown).
 - `other_team`: the same for the other side, when their roster was given.
 - `offers` (search mode): one-for-one swaps that raise your weekly win chance without lowering theirs, best for the user first, each with both sides' numbers.
 - `games_source`: `schedule` means real game counts; `assumed` means an average week for everyone, so say the numbers are rougher.
@@ -64,7 +72,8 @@ Look at the `trade` object:
 ## How to talk about it
 
 - **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any trade number, is that the NBA schedule for the weeks used still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
-- Lead with what the trade does to the user's weekly win chance, then which categories gain and lose, in words. If the other team's numbers are available, say whether the trade helps both sides, one side, or neither. A trade that helps the other team more than you is a measured fact, not a verdict: the user decides.
+- Lead with what the trade does to the user's weekly win chance, then which categories gain and lose, in words.
+- **Punt fit, when a punt was sent: say it right after the overall number, never instead of it.** For example: "Overall your week win chance goes from 52% to 55% (+3). With your stated punt of FT% and TO counted as lost every week, it goes from 31% to 38% (+7)." Then the category changes for the non-punted categories. Call the punt "your stated punt", never a finding or a recommendation. If the overall and punt-fit changes point different ways, say both plainly and let the user decide. If the other team's numbers are available, say whether the trade helps both sides, one side, or neither. A trade that helps the other team more than you is a measured fact, not a verdict: the user decides.
 - **Do not add advice of your own**: no "you should accept", no guesses about what the other owner will want, no suggestions that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
 - A search finds swaps that look good on paper for both rosters. It does not know what the other owner values, positions, or injuries. Say so.
 - A win chance is not a prediction. The simulation does not model injuries, rest days, lineup moves or streaming during the week.
@@ -83,3 +92,5 @@ For a head-to-head points league, give `league.scoring` instead of `league.categ
 ## Roto leagues
 
 In a roto league (`league.format: "roto"`, standings and every roster as in the `team-check` skill) give `trade.partner` (the other team's name exactly as in `league.standings`), `trade.give` and `trade.get`. The output `trade` has `you` and `partner_side`, each with `before`, `after` (expected roto points, expected place, first and top chances), the changes in them, and for you `categories_delta`. Both rosters change; all other teams hold their rosters. Report the numbers for both sides without judging the trade yourself. Trade search is not available in roto.
+
+With a stated punt (`trade.punt`), `you.punt_fit` gives `expected_points_before`, `expected_points_after` and `delta_expected_points` with the punted categories left out of the user's roto total, and `categories_delta` for the other categories. Places and finish chances are not recomputed for it: say the punt fit in roto points only, after the overall numbers.

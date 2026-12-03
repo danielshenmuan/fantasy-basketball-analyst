@@ -34,6 +34,13 @@ Read all three in one pass without asking for pasted text: follow `../analyst/re
 - After a return, a player's first 3 games count at 80% (an assumption, not measured; the user can change it with `ramp`, or turn it off with `"ramp":false`).
 - Today's date for these windows is `as_of` (default: the data file's date).
 
+## A punt the user has stated
+
+Only when the user has **stated** that they punt categories, in this chat or as `strategy.punt` on their league card ("Stated strategy: punt FT%, TO"), send them as `waiver.punt`, for example `"punt":["FT%","TO"]` (host names work too). Never suggest a punt, never infer one from weak categories, and never add one the user did not state. If the card's strategy is a punt, say in one line that you are using it ("Using your stated punt of FT% and TO from your league card").
+
+- The script refuses a punt in a points league (there are no categories), a category name it does not know (it names it) and a category the league does not score. Relay the message plainly; do not approximate.
+- The overall numbers do not change with a punt. Punt fit is reported beside them.
+
 ## Run the analysis
 
 Write the request as JSON and run the script with Node 18 or newer, using the live data file (refreshed every night):
@@ -54,6 +61,7 @@ Look at the `waiver` object:
 
 - `baseline_week_win_pct`: the user's weekly win chance as the roster stands, averaged over `weeks_used`.
 - `moves`: best first, ranked by what the added player contributes. Each has `add`, the `drop` that serves it best, `week_win_pct` after the move, `delta_points` (change in weekly win chance, in percentage points, against the roster as it stands), `drop_only_points` (what dropping that player alone would do), `add_effect_points` (the add's own contribution: `delta_points` minus `drop_only_points`), `add_confidence`, `add_games_basis` (games of history behind the estimate) and `categories_delta_points` (the league's own categories for a custom list). In a points league there are no categories: `categories_delta_points` is absent and `expected_week_points_delta` gives the change in expected fantasy points for the week instead. Quote `add_effect_points` as the value of the add; if `drop_only_points` is large, say part of the gain comes from the drop.
+- `punt_fit` (only when a punt was sent): `punted` and `baseline_week_win_pct`, the week win chance as the roster stands with the punted categories counted as lost every week. Each move then has `punt_fit` with `week_win_pct`, `delta_points` and `categories_delta_points` (non-punted categories only), and `best_use_of_adds` has `punt_fit` too. The ranking is still on the overall numbers.
 - `add_confidence`: `low` means the estimate rests on few games. Say so.
 - `not_ranked`: every candidate not in `moves`, with a reason and a plain-words `explanation` (also `rank_if_added`, `would_replace`, `would_replace_rank`). Each is labelled "not counted by this model". Relay the `explanation`. `bench-only`: he would rank outside the counted lineup spots by weekly production. `no-gain-from-add`: he would enter the lineup but is not above the player he replaces. Never say these players are useless, worth nothing, or have "no lineup effect": the model counts only the best `lineup_slots` players each week and treats everyone else as sitting all week; it does not model days when starters are off, when a bench player does play in a daily-lineup league. Say that plainly as a limit of the model, give where he ranks and who he would replace, and never quote a win-chance number for them. `below-top`: ranked below the moves shown; say there are more and offer a longer list.
 - A `delta_points` under about 1 is not a meaningful change: say "no real change". Quote the others as "about +N points".
@@ -67,6 +75,7 @@ Look at the `waiver` object:
 
 - **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any pickup, drop or win-chance number, is that the NBA schedule for the weeks used still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
 - Lead with the best measured moves and what they do to the weekly win chance. Then say which categories each one moves, using the category deltas, in words.
+- **Punt fit, when a punt was sent: say it right after each move's overall number, never instead of it.** For example: "Adding X for Y: about +3 points overall; with your stated punt of FT% and TO counted as lost, about +6." Use the non-punted category changes for the words about categories. Call the punt "your stated punt", never a finding or a recommendation. Do not re-rank the moves by punt fit yourself; if a lower-ranked move has the better punt fit, say both numbers and let the user decide.
 - **Do not add advice of your own**: do not say a player "fits your build", do not suggest punting a category, and do not recommend moves that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
 - Tell the user about the weekly add limit if the best moves outnumber the adds left, and let them choose; `best_use_of_adds` is the measured best group.
 - A win chance is not a prediction. The simulation does not model injuries, rest days, lineup moves or streaming during the week, and positions are ignored unless the league has slots. For streaming a roster spot for the days left in a week, use the `matchup` skill's daily option.
@@ -85,3 +94,5 @@ For a head-to-head points league, give `league.scoring` instead of `league.categ
 ## Roto leagues
 
 In a roto league (`league.format: "roto"`, standings and every roster as in the `team-check` skill) the same `waiver.candidates` list is scored by what each add does to the **rest of the season**: the output is `waiver.moves`, each with the best drop (or `null` when a roster spot is open), `delta_expected_points` (change in expected final roto points), `delta_first_pct` and `delta_top_pct` (points of chance to finish first and in the top places), and `categories_delta` (change in expected points per category). `waiver.baseline` is the team as it stands. `none_improve: true` means no candidate helps: say so. There is no weekly win chance and no add limit in this mode. Rest-of-season value counts every rostered player, with no bench or lineup limits, and a candidate's games are his share of his team's remaining games (an assumption). Never recommend a move on your own judgment; report these numbers only.
+
+With a stated punt (`waiver.punt`), `waiver.punt_fit.baseline_expected_points` is the user's expected roto points with the punted categories left out, and each move has `punt_fit` with `expected_points` and `delta_expected_points` on the same basis. Places and finish chances are not recomputed for it: say the punt fit in roto points only, after the overall numbers.

@@ -325,34 +325,43 @@ function simulateWeeks(me, opponents, opts = {}) {
   const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
   const wins = Array(9).fill(0);
   const dist = Array(10).fill(0);
-  let weekWins = 0;
+  let weekWins = 0, puntWins = 0;
+  const punted = CAT_ORDER.map((c) => Boolean(opts.punt?.includes(c)));
   for (let w = 0;w < weeks; w++) {
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)];
     const pr = opts.progress;
     const a = pr ? finalOutcome(pr.me, luck, g, scale) : outcome(me, luck, g, scale);
     const b = pr ? finalOutcome(pr.opponent, luck, g, scale) : outcome(opp, luck, g, scale);
-    let won = 0;
+    let won = 0, wonPunt = 0;
     for (let i = 0;i < 7; i++) {
       const isTO = i === 6;
       if (isTO ? a.cnt[i] < b.cnt[i] : a.cnt[i] > b.cnt[i]) {
         wins[i]++;
         won++;
+        if (punted[i])
+          wonPunt++;
       }
     }
     if (a.fg > b.fg) {
       wins[7]++;
       won++;
+      if (punted[7])
+        wonPunt++;
     }
     if (a.ft > b.ft) {
       wins[8]++;
       won++;
+      if (punted[8])
+        wonPunt++;
     }
     dist[won]++;
     if (won >= 5)
       weekWins++;
+    if (won - wonPunt >= 5)
+      puntWins++;
   }
   const categories = Object.fromEntries(CAT_ORDER.map((c, i) => [c, wins[i] / weeks]));
-  return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks) };
+  return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...opts.punt ? { puntWeekWin: puntWins / weeks } : {} };
 }
 function typicalOpponents(players, settings, slots, gamesFor, opts = {}) {
   const { teams, rosterSpots } = settings;
@@ -702,12 +711,13 @@ function simulateAny(me, opponents, codes, opts = {}) {
   const defs = codes.map(defOf);
   const wins = Array(codes.length).fill(0);
   const dist = Array(codes.length + 1).fill(0);
-  let win = 0, tie = 0;
+  let win = 0, tie = 0, puntWin = 0;
+  const punted = codes.map((c) => Boolean(opts.punt?.includes(c)));
   const side = (a, s) => s ? anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD, s.banked) : anyOutcome(a, luck, g, rand, scale, needDD, needTD);
   for (let w = 0;w < weeks; w++) {
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)];
     const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
-    let won = 0, lost = 0;
+    let won = 0, lost = 0, pWon = 0, pLost = 0;
     defs.forEach((d, i) => {
       const x = categoryValue(d.code, a), y = categoryValue(d.code, b);
       const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
@@ -716,12 +726,20 @@ function simulateAny(me, opponents, codes, opts = {}) {
         won++;
       } else if (worse)
         lost++;
+      if (punted[i])
+        pLost++;
+      else if (better)
+        pWon++;
+      else if (worse)
+        pLost++;
     });
     dist[won]++;
     if (won > lost)
       win++;
     else if (won === lost)
       tie++;
+    if (pWon > pLost)
+      puntWin++;
   }
   return {
     weeks,
@@ -729,7 +747,8 @@ function simulateAny(me, opponents, codes, opts = {}) {
     weekWin: win / weeks,
     weekTie: tie / weeks,
     weekLoss: (weeks - win - tie) / weeks,
-    distribution: dist.map((x) => x / weeks)
+    distribution: dist.map((x) => x / weeks),
+    ...opts.punt ? { puntWeekWin: puntWin / weeks } : {}
   };
 }
 var MISSED = {};
@@ -1574,7 +1593,7 @@ var engineFor = (codes, weights) => ({
       return { weekWin: p.weekWin, categories: Object.fromEntries(codes.map((c) => [c, 0])), expectedPoints: p.expectedMe };
     }
     const r = simulateAny(me, opps, codes, o);
-    return { weekWin: r.weekWin, categories: r.categories };
+    return { weekWin: r.weekWin, categories: r.categories, ...r.puntWeekWin !== undefined ? { puntWeekWin: r.puntWeekWin } : {} };
   }
 });
 function analyzeAny(input, snapshotIn, codes, weights) {
@@ -1657,6 +1676,8 @@ function analyzeAny(input, snapshotIn, codes, weights) {
   if (input.matchup)
     out.matchup = runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights);
   if (input.waiver || input.trade) {
+    for (const m of [input.waiver, input.trade])
+      parsePunt(m?.punt, codes, Boolean(weights));
     const st = anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed);
     if (input.waiver)
       out.waiver = waiverWith(input, snapshot, st);
@@ -2354,6 +2375,11 @@ function analyzeRoto(input, snapshotIn) {
       table
     }
   };
+  const wPunt = parsePunt(input.waiver?.punt, codes), tPunt = parsePunt(input.trade?.punt, codes);
+  const withoutPunt = (r, ti, punted) => r.teams[ti].expectedPoints - punted.reduce((s, c) => s + r.teams[ti].categoryPoints[codes.indexOf(c)], 0);
+  for (const p of [wPunt, tPunt])
+    if (p)
+      assumptions.push(`Punt fit uses the categories you stated you punt (${p.join(", ")}): it is your expected roto points with them left out of your total, and the change in each other category. This is your stated strategy, not a finding. Places and finish chances are not recomputed for it; the overall numbers do not change.`);
   const moveSim = input.waiver || input.trade ? prepareRoto(teams, codes, { sims: moveSims, seed }) : null;
   const moveBase = moveSim?.evaluate();
   const delta = (a, ti, b) => {
@@ -2378,7 +2404,14 @@ function analyzeRoto(input, snapshotIn) {
         const roster = d === null ? [...myPlayers, add] : myPlayers.map((p, i) => i === d ? add : p);
         const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx], players: roster }]]));
         const dl = delta(r, meIdx, moveBase);
-        const mv = { add: ce.name, drop: d === null ? null : mine[d].name, expected_points: finish(r, meIdx).expected_points, ...dl, categories_delta: catDelta(r, meIdx, moveBase) };
+        const mv = {
+          add: ce.name,
+          drop: d === null ? null : mine[d].name,
+          expected_points: finish(r, meIdx).expected_points,
+          ...dl,
+          categories_delta: catDelta(r, meIdx, moveBase),
+          ...wPunt ? { punt_fit: { expected_points: r1(withoutPunt(r, meIdx, wPunt)), delta_expected_points: r2(withoutPunt(r, meIdx, wPunt) - withoutPunt(moveBase, meIdx, wPunt)) } } : {}
+        };
         if (!best || mv.delta_expected_points > best.delta_expected_points)
           best = mv;
       }
@@ -2387,7 +2420,7 @@ function analyzeRoto(input, snapshotIn) {
     }
     names.push(...wNames);
     moves.sort((a, b) => b.delta_expected_points - a.delta_expected_points);
-    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0) };
+    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {} };
   }
   if (input.trade && moveSim && moveBase) {
     const t = input.trade;
@@ -2408,7 +2441,19 @@ function analyzeRoto(input, snapshotIn) {
     const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx], players: mineAfter }], [partnerIdx, { ...teams[partnerIdx], players: theirsAfter }]]));
     out.trade = {
       partner: teams[partnerIdx].name,
-      you: { before: finish(moveBase, meIdx), after: finish(r, meIdx), ...delta(r, meIdx, moveBase), categories_delta: catDelta(r, meIdx, moveBase) },
+      you: {
+        before: finish(moveBase, meIdx),
+        after: finish(r, meIdx),
+        ...delta(r, meIdx, moveBase),
+        categories_delta: catDelta(r, meIdx, moveBase),
+        ...tPunt ? { punt_fit: {
+          punted: tPunt,
+          expected_points_before: r1(withoutPunt(moveBase, meIdx, tPunt)),
+          expected_points_after: r1(withoutPunt(r, meIdx, tPunt)),
+          delta_expected_points: r2(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
+          categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c)))
+        } } : {}
+      },
       partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) }
     };
   }
@@ -2549,12 +2594,14 @@ var gamesIn = (w) => (e) => w.gamesOf ? w.gamesOf(e) : w.gamesFor(e.team);
 function scoreRoster(roster, env, simWeeks = env.simWeeks) {
   const pad = Math.max(0, env.slots - roster.length);
   const list = pad > 0 ? [...roster, ...Array(pad).fill(fillerOf(env))] : roster;
-  let week = 0, pts;
+  let week = 0, pts, puntWin = 0;
+  const punt = env.punt?.length ? { punt: env.punt } : {};
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
-    const r = env.engine ? env.engine.simulate(env.engine.totals(list, gamesIn(w), lineupOf(env)), w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots }) : simulateWeeks(weeklyTotals(list.map((p) => ({ averages: p.averages, games: gamesIn(w)(p), value: p.value, positions: p.positions })), lineupOf(env)), w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots });
+    const r = env.engine ? env.engine.simulate(env.engine.totals(list, gamesIn(w), lineupOf(env)), w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt }) : simulateWeeks(weeklyTotals(list.map((p) => ({ averages: p.averages, games: gamesIn(w)(p), value: p.value, positions: p.positions })), lineupOf(env)), w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...punt });
     week += r.weekWin;
+    puntWin += r.puntWeekWin ?? 0;
     if (r.expectedPoints !== undefined)
       pts = (pts ?? 0) + r.expectedPoints;
     for (const c of codes)
@@ -2563,7 +2610,7 @@ function scoreRoster(roster, env, simWeeks = env.simWeeks) {
   const n = env.weeks.length;
   for (const c of codes)
     cats[c] /= n;
-  return { weekWin: week / n, categories: cats, ...pts !== undefined ? { points: pts / n } : {} };
+  return { weekWin: week / n, categories: cats, ...pts !== undefined ? { points: pts / n } : {}, ...env.punt?.length ? { puntWeekWin: puntWin / n } : {} };
 }
 var diff = (a, b) => Object.fromEntries(Object.keys(a.categories).map((c) => [c, a.categories[c] - b.categories[c]]));
 var pointsDiff = (a, b) => a.points !== undefined && b.points !== undefined ? a.points - b.points : undefined;
@@ -3257,13 +3304,44 @@ function resolveList(list, snapshot, estimated, names, suffix = "", ctx) {
 }
 var pct1 = (x) => Math.round(x * 1000) / 10;
 var catDelta = (d) => Object.fromEntries(Object.keys(d).map((c) => [c, pct1(d[c])]));
-var side = (b, a, delta, cd, empty = [], pointsDelta) => ({
+var side = (b, a, delta, cd, empty = [], pointsDelta, punted) => ({
   before_week_win_pct: Math.round(b.weekWin * 100),
   after_week_win_pct: Math.round(a.weekWin * 100),
   delta_points: pct1(delta),
   ...pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd) },
-  ...empty.length ? { empty_slots: empty } : {}
+  ...empty.length ? { empty_slots: empty } : {},
+  ...punted && b.puntWeekWin !== undefined && a.puntWeekWin !== undefined ? {
+    punt_fit: {
+      punted,
+      before_week_win_pct: Math.round(b.puntWeekWin * 100),
+      after_week_win_pct: Math.round(a.puntWeekWin * 100),
+      delta_points: pct1(a.puntWeekWin - b.puntWeekWin),
+      categories_delta_points: unpunted(catDelta(cd), punted)
+    }
+  } : {}
 });
+var unpunted = (d, punted) => Object.fromEntries(Object.entries(d).filter(([c]) => !punted.includes(c)));
+function parsePunt(punt, codes, pointsLeague = false) {
+  if (punt === undefined || punt === null)
+    return;
+  if (!Array.isArray(punt) || punt.some((x) => typeof x !== "string"))
+    throw new Error('punt must be a list of category names, for example ["FT%", "TO"]');
+  if (pointsLeague)
+    throw new Error("This is a points league: there are no categories to punt, so punt is not accepted. Leave it out; moves are scored on expected fantasy points.");
+  if (punt.length === 0)
+    return;
+  const unknown = punt.filter((n) => !categoryCode(n));
+  if (unknown.length)
+    throw new Error(`punt: unknown categor${unknown.length === 1 ? "y" : "ies"} ${unknown.join(", ")}. This league's categories: ${codes.join(" ")}.`);
+  const mapped = [...new Set(punt.map((n) => categoryCode(n)))];
+  const notIn = mapped.filter((c) => !codes.includes(c));
+  if (notIn.length)
+    throw new Error(`punt: ${notIn.join(", ")} ${notIn.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
+  if (mapped.length >= codes.length)
+    throw new Error("punt names every category of this league: nothing would be left to win. Punt only the categories you have chosen to give up.");
+  return codes.filter((c) => mapped.includes(c));
+}
+var puntNote = (punted) => `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
 function runWaiver(input, snapshot, reference, currentSeason, baseline) {
   const w = input.waiver;
   if (!Array.isArray(w.candidates) || w.candidates.length === 0)
@@ -3335,9 +3413,11 @@ function waiverWith(input, snapshot, st) {
     extra.push(`WARNING: no positions were given for ${noPosC.length} available player(s) (${noPosC.slice(0, 5).join(", ")}${noPosC.length > 5 ? ", ..." : ""}): they can only fill a UTIL slot.`);
   if (plan.moved.length > 0)
     extra.push(`Assumed moved to your injured list (the league lets their status in, and slots are open): ${plan.moved.join(", ")}. That frees ${plan.moved.length} roster spot(s).`);
-  const env = { ...st.env, openSpots: plan.openSpots, checkSlots };
+  const punted = parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
+  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...punted ? { punt: punted } : {} };
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x) => Math.round(x * 100);
+  const puntOf = (after) => punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined;
   let bestUse;
   if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0)
@@ -3359,6 +3439,7 @@ function waiverWith(input, snapshot, st) {
         left = left.filter((p) => p.id !== m.add.id);
       }
       const after = scoreRoster(cur, env);
+      const pf = picked.length > 0 ? puntOf(after) : undefined;
       const none = picked.length === 0 ? { note: "No add helps this week: every candidate move lowers or leaves unchanged your weekly win chance." } : {};
       bestUse = {
         adds_left: w.adds_left,
@@ -3366,7 +3447,8 @@ function waiverWith(input, snapshot, st) {
         week_win_pct: winPct(after.weekWin),
         delta_points: pct1(after.weekWin - base.weekWin),
         ...none,
-        ...picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {}
+        ...picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {},
+        ...pf ? { punt_fit: pf } : {}
       };
     }
   }
@@ -3384,15 +3466,17 @@ function waiverWith(input, snapshot, st) {
       add_effect_points: pct1(m.addDelta),
       add_confidence: m.add.confidence ?? "none",
       add_games_basis: Math.round(m.add.effectiveGames ?? 0),
-      ...m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }
+      ...m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) },
+      ...punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after), categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}
     })),
+    ...punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {},
     ...bestUse ? { best_use_of_adds: bestUse } : {},
     il_moves: plan.moved,
     open_spots: plan.openSpots,
     injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots)),
     names,
-    assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked."]
+    assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : []]
   };
 }
 function checkTradeSides(give, get, myIds) {
@@ -3421,7 +3505,8 @@ function tradeWith(input, snapshot, st) {
   const slotMode = Boolean(st.env.slotList);
   const noPos = [...mine, ...theirs].filter((p) => !p.positions).map((p) => p.name);
   const checkSlots = slotMode && noPos.length === 0;
-  const env = { ...st.env, checkSlots };
+  const punted = parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
+  const env = { ...st.env, checkSlots, ...punted ? { punt: punted } : {} };
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = { weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete, injury_notes: notes, names };
   if (t.search) {
@@ -3437,10 +3522,10 @@ function tradeWith(input, snapshot, st) {
       offers: offers.map((o) => ({
         give: o.give.name,
         get: o.get.name,
-        you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta),
+        you: side(o.mine.before, o.mine.after, o.mine.delta, o.mine.categoryDelta, o.mine.emptySlots, o.mine.pointsDelta, punted),
         other_team: side(o.theirs.before, o.theirs.after, o.theirs.delta, o.theirs.categoryDelta, o.theirs.emptySlots, o.theirs.pointsDelta)
       })),
-      assumptions: [...st.assumptions, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled."]
+      assumptions: [...st.assumptions, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...punted ? [puntNote(punted)] : []]
     };
   }
   if (!t.give?.length || !t.get?.length)
@@ -3450,7 +3535,7 @@ function tradeWith(input, snapshot, st) {
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
   const you = evaluateTrade(mine, give, get, env);
-  const out = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta), assumptions: [...st.assumptions, ...slotNote] };
+  const out = { mode: "evaluate", ...base, you: side(you.before, you.after, you.delta, you.categoryDelta, you.emptySlots, you.pointsDelta, punted), assumptions: [...st.assumptions, ...slotNote, ...punted ? [puntNote(punted)] : []] };
   if (theirs.length > 0) {
     const them = evaluateTrade(theirs, get, give, env);
     out.other_team = side(them.before, them.after, them.delta, them.categoryDelta, them.emptySlots, them.pointsDelta);

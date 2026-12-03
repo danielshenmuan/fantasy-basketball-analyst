@@ -70,8 +70,8 @@ Never offer a punt, a build, or a "give up this category" suggestion as your own
 
 So at this step:
 - Report only what was measured: which categories the team is built to win and which it is losing.
-- If the user asks whether to punt something, say the analysis cannot measure that yet, and give the measured view instead.
-- Do not store a punt in the profile unless the user states one themselves, and then save it as their stated choice, not as a finding.
+- If the user asks whether to punt something, say the analysis cannot recommend one, and give the measured view instead.
+- Do not store a punt in the profile unless the user states one themselves, and then save it as their stated choice, not as a finding. Save it as the categories exactly as the league names them: on the card `Stated strategy: punt FT%, TO`, and in the JSON `"strategy": {"punt": ["FT%", "TO"]}`. The `trade` and `waiver` skills pass it as `punt` and report punt fit beside the overall numbers. A points league has no categories to punt: do not save one there.
 
 ## 8. Save the league card
 
@@ -128,6 +128,6 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
 }
 ```
 
-`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
+`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
 
 Finish by telling the user what was saved, that they can now ask for a team check any time, and where the card is.

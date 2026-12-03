@@ -1,4 +1,4 @@
-import { asOfOf, checkTradeSides, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
+import { asOfOf, checkTradeSides, parsePunt, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
 import { baseOf, categoryCode, isLowerCategory, parseCategories, ratioKeys, STANDARD_NINE, type BaseKey, type PlayerBase } from "./anycat";
 import { availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availability";
 import { asFraction } from "./banked";
@@ -42,7 +42,11 @@ export interface RotoMove {
   add: string; drop: string | null; expected_points: number; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number;
   /** Change in expected roto points by category (code -> points). */
   categories_delta: Record<string, number>;
+  /** When you stated a punt: expected roto points with the punted categories left out of your total, and the change. */
+  punt_fit?: { expected_points: number; delta_expected_points: number };
 }
+/** Punt fit in roto (issue #38): your expected roto points with your stated punt categories left out, and the change in each category not punted. */
+export interface RotoPuntFit { punted: string[]; expected_points_before: number; expected_points_after: number; delta_expected_points: number; categories_delta: Record<string, number> }
 export interface RotoOutput {
   roto: true;
   categories_used: string[];
@@ -59,8 +63,8 @@ export interface RotoOutput {
     categories: RotoCategoryRow[];
     table: RotoTableRow[];
   };
-  waiver?: { baseline: RotoFinish; moves: RotoMove[]; none_improve: boolean };
-  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number> }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number } };
+  waiver?: { baseline: RotoFinish; moves: RotoMove[]; none_improve: boolean; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number } };
+  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number } };
 }
 
 const band = (frac: number): Band => (frac >= 0.85 ? "elite" : frac >= 0.6 ? "strong" : frac >= 0.4 ? "neutral" : "weak");
@@ -257,6 +261,10 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     },
   };
 
+  // The user's stated punt (issue #38): punted categories are left out of the user's roto total. Places and finish chances are not recomputed.
+  const wPunt = parsePunt(input.waiver?.punt, codes), tPunt = parsePunt(input.trade?.punt, codes);
+  const withoutPunt = (r: RotoResult, ti: number, punted: string[]) => r.teams[ti]!.expectedPoints - punted.reduce((s, c) => s + r.teams[ti]!.categoryPoints[codes.indexOf(c)]!, 0);
+  for (const p of [wPunt, tPunt]) if (p) assumptions.push(`Punt fit uses the categories you stated you punt (${p.join(", ")}): it is your expected roto points with them left out of your total, and the change in each other category. This is your stated strategy, not a finding. Places and finish chances are not recomputed for it; the overall numbers do not change.`);
   const moveSim = input.waiver || input.trade ? prepareRoto(teams, codes, { sims: moveSims, seed }) : null;
   const moveBase = moveSim?.evaluate();
   const delta = (a: RotoResult, ti: number, b: RotoResult) => {
@@ -281,14 +289,17 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
         const roster = d === null ? [...myPlayers, add] : myPlayers.map((p, i) => (i === d ? add : p));
         const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx]!, players: roster }]]));
         const dl = delta(r, meIdx, moveBase);
-        const mv: RotoMove = { add: ce.name, drop: d === null ? null : mine[d]!.name, expected_points: finish(r, meIdx).expected_points, ...dl, categories_delta: catDelta(r, meIdx, moveBase) };
+        const mv: RotoMove = {
+          add: ce.name, drop: d === null ? null : mine[d]!.name, expected_points: finish(r, meIdx).expected_points, ...dl, categories_delta: catDelta(r, meIdx, moveBase),
+          ...(wPunt ? { punt_fit: { expected_points: r1(withoutPunt(r, meIdx, wPunt)), delta_expected_points: r2(withoutPunt(r, meIdx, wPunt) - withoutPunt(moveBase, meIdx, wPunt)) } } : {}),
+        };
         if (!best || mv.delta_expected_points > best.delta_expected_points) best = mv;
       }
       if (best) moves.push(best);
     }
     names.push(...wNames);
     moves.sort((a, b) => b.delta_expected_points - a.delta_expected_points);
-    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0) };
+    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...(wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {}) };
   }
 
   if (input.trade && moveSim && moveBase) {
@@ -308,7 +319,14 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx]!, players: mineAfter }], [partnerIdx, { ...teams[partnerIdx]!, players: theirsAfter }]]));
     out.trade = {
       partner: teams[partnerIdx]!.name,
-      you: { before: finish(moveBase, meIdx), after: finish(r, meIdx), ...delta(r, meIdx, moveBase), categories_delta: catDelta(r, meIdx, moveBase) },
+      you: {
+        before: finish(moveBase, meIdx), after: finish(r, meIdx), ...delta(r, meIdx, moveBase), categories_delta: catDelta(r, meIdx, moveBase),
+        ...(tPunt ? { punt_fit: {
+          punted: tPunt, expected_points_before: r1(withoutPunt(moveBase, meIdx, tPunt)), expected_points_after: r1(withoutPunt(r, meIdx, tPunt)),
+          delta_expected_points: r2(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
+          categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c))),
+        } } : {}),
+      },
       partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) },
     };
   }

@@ -90,6 +90,8 @@ export interface MatchupResult {
   weekWin: number;
   /** distribution[k] = share of weeks the first team wins exactly k categories (k = 0..9). */
   distribution: number[];
+  /** When `punt` was given: share of weeks still won with the punted categories counted as lost for the first team (issue #38). */
+  puntWeekWin?: number;
 }
 
 export interface SideProgress { banked: WeeklyTotals; remaining: WeeklyTotals; share: number }
@@ -101,6 +103,8 @@ export interface SimulateWeeksOptions {
    * (0 to 1), the part of the side's week still to play, which sets how much luck is left in it.
    */
   progress?: { me: SideProgress; opponent: SideProgress };
+  /** The first team's stated punt categories: counted as lost every week for `puntWeekWin` only (issue #38). */
+  punt?: string[];
 }
 
 function gaussian(rand: () => number): () => number {
@@ -170,24 +174,26 @@ export function simulateWeeks(me: WeeklyTotals, opponents: WeeklyTotals[], opts:
   const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS);
   const wins = Array<number>(9).fill(0);
   const dist = Array<number>(10).fill(0);
-  let weekWins = 0;
+  let weekWins = 0, puntWins = 0;
+  const punted = CAT_ORDER.map((c) => Boolean(opts.punt?.includes(c)));
   for (let w = 0; w < weeks; w++) {
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)]!;
     const pr = opts.progress;
     const a = pr ? finalOutcome(pr.me, luck, g, scale) : outcome(me, luck, g, scale);
     const b = pr ? finalOutcome(pr.opponent, luck, g, scale) : outcome(opp, luck, g, scale);
-    let won = 0;
+    let won = 0, wonPunt = 0;
     for (let i = 0; i < 7; i++) {
       const isTO = i === 6; // lower turnovers wins
-      if (isTO ? a.cnt[i]! < b.cnt[i]! : a.cnt[i]! > b.cnt[i]!) { wins[i]!++; won++; }
+      if (isTO ? a.cnt[i]! < b.cnt[i]! : a.cnt[i]! > b.cnt[i]!) { wins[i]!++; won++; if (punted[i]) wonPunt++; }
     }
-    if (a.fg > b.fg) { wins[7]!++; won++; }
-    if (a.ft > b.ft) { wins[8]!++; won++; }
+    if (a.fg > b.fg) { wins[7]!++; won++; if (punted[7]) wonPunt++; }
+    if (a.ft > b.ft) { wins[8]!++; won++; if (punted[8]) wonPunt++; }
     dist[won]!++;
     if (won >= 5) weekWins++;
+    if (won - wonPunt >= 5) puntWins++;
   }
   const categories = Object.fromEntries(CAT_ORDER.map((c, i) => [c, wins[i]! / weeks])) as CategoryWins;
-  return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks) };
+  return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...(opts.punt ? { puntWeekWin: puntWins / weeks } : {}) };
 }
 
 export interface DraftablePlayer { averages: SeasonAverages; team?: string; value: number }
