@@ -62,7 +62,7 @@ Show what you read: the league settings as a short list, and the full roster. As
 
 ## 6. First team check
 
-Run the team-check skill on this roster (the script is `skills/team-check/scripts/analyze.mjs` in this plugin). Give the user the picture in plain words: the strengths, the holes, and which holes look cheapest to fix. Quote rounded numbers and say how the numbers were measured.
+Run the team-check skill on this roster (the script is `skills/team-check/scripts/analyze.mjs` in this plugin). Give the user the picture in plain words: the strengths, the holes, and which holes look cheapest to fix. Quote rounded numbers and say how the numbers were measured: before the first percentile, state its benchmark, counted set and exclusions from `percentile_basis` (simulated drafts of a league the same size, not a rank in this league; the best lineup; IL players left out).
 
 ## 7. Strategy and punts: measured only
 

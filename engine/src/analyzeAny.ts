@@ -5,7 +5,7 @@ import {
 import {
   asOfOf, lineupSetting, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
-  leftOutWarnings,
+  leftOutWarnings, percentileBasis, type PercentileBasis,
 } from "./analyze";
 import { gamesWithAvailability } from "./availability";
 import { runDaily, type DailyEngine } from "./daily";
@@ -69,6 +69,8 @@ export interface AnyAnalyzeOutput {
   ranking: { category: string; band: Band; percentile: number }[];
   /** Points leagues: the stat weights, and where your expected week sits among typical teams (no luck). */
   points?: { weights: Weights; expected_week_points: number; percentile: number; band: Band };
+  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. */
+  percentile_basis: PercentileBasis;
   assumptions: string[];
   matchup?: AnyMatchupOutput;
   waiver?: WaiverOutput;
@@ -179,6 +181,10 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     custom_categories: true, categories_used: codes,
     snapshot: { generated_at: snapshot.generated_at, reference_season: snapshot.reference_season },
     league: input.league, names, ranking, assumptions, warnings: [],
+    percentile_basis: percentileBasis({
+      teams, leagues: 300, counted: Math.min(slots0, myEntries.length), week: true,
+      il: input.roster.filter((r) => r.status === "IL").map((r) => { const h = resolvePlayer(r.name, snapshot.players); return h.status === "matched" ? h.player.name : r.name; }),
+    }),
   };
 
   if (weights) {

@@ -272,3 +272,20 @@ describe("analyze: team-check bands count only the lineup, so they agree with th
     expect(ten.categories.PTS.benchmark.median).not.toBe(all.categories.PTS.benchmark.median);
   });
 });
+
+describe("percentile basis (#34)", () => {
+  test("states the benchmark, the counted set and the players left out", () => {
+    const lg = { teams: 12, roster_spots: 10 };
+    const r = [...roster, "Jalen Brunson", "Jarrett Allen", "Tyrese Haliburton"].map((name) => ({ name }));
+    const o = analyze({ league: lg, roster: [...r, { name: "Mikal Bridges", status: "IL" as const }] }, snapshot);
+    const b = o.percentile_basis;
+    expect(b.benchmark).toContain("12-team");
+    expect(b.benchmark).toContain("not a rank in your league");
+    expect(b.counted_players).toBe(10);
+    expect(b.excluded_bench.length).toBe(2);
+    expect(b.excluded_il).toEqual(["Mikal Bridges"]);
+    expect(b.excluded_bench).toEqual(o.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name));
+    expect(b.say).toContain("percentile");
+    expect(b.say).toContain("Mikal Bridges");
+  });
+});

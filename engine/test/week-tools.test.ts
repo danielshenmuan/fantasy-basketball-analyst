@@ -155,6 +155,13 @@ describe("daily lineups and streaming (#5)", () => {
     expect(o.baseline_week_win_pct).toBeGreaterThanOrEqual(0);
     expect(o.rough).toBe(false);
   });
+  test("names the number 'week win chance with daily lineups', never a daily win chance (#34)", () => {
+    const o = analyze(input({}), snapshot).matchup!.daily!;
+    expect(o.label).toBe("week win chance with daily lineups");
+    expect(o.notes.join(" ")).toContain("week win chance with daily lineups");
+    expect(o.notes.join(" ").toLowerCase()).not.toContain("daily win chance");
+    expect(o.notes.join(" ")).not.toContain("the daily number");
+  });
   test("benching a player on all days changes the result, labelled against the baseline", () => {
     const o = analyze(input({ bench: [{ name: nm(weak[0]!) }] }), snapshot).matchup!.daily!;
     expect(o.changes![0]!.label).toContain("benches");

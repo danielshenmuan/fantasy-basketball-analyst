@@ -42,6 +42,6 @@ Follow `../analyst/reading-a-league.md`: read, in one pass and without asking fo
 
 ## 4. Hand off
 
-Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt or draft help.
+Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt or draft help. When any result has `schedule_incomplete: true`, say so first, before any trade, waiver, matchup or outlook number: the NBA schedule still has games with a team to be announced, so some game counts may be low. State the benchmark before any percentile (`percentile_basis`), and call the daily-lineup number the "week win chance with daily lineups".
 
 If the engine cannot run, say the analysis is unavailable. Do not estimate.

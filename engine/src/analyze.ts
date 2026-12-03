@@ -277,6 +277,32 @@ export interface PlayerGames {
   /** Where his availability comes from: your assumption, or the status read from the league page. */
   note?: string;
 }
+/** The benchmark, the counted set and the players left out, for the headline percentiles (issue #34). */
+export interface PercentileBasis {
+  /** What the team is compared with: simulated drafts of a league the same size, not the user's real league. */
+  benchmark: string;
+  /** Players summed: your best lineup of active players. */
+  counted_players: number;
+  counted: string;
+  /** Players on IL: left out of every percentile. */
+  excluded_il: string[];
+  /** Active players outside the counted lineup (when the engine names them). */
+  excluded_bench?: string[];
+  /** One plain sentence to say before quoting any percentile. */
+  say: string;
+}
+export function percentileBasis(o: { teams: number; leagues: number; counted: number; il: string[]; bench?: string[]; week: boolean }): PercentileBasis {
+  const benchmark = `teams from ${o.leagues} simulated ${o.teams}-team snake drafts (a benchmark of a league the same size, not a rank in your league)`;
+  const counted = `your best ${o.counted} active players (the lineup that counts)${o.week ? ", with this week's games" : ""}`;
+  const left = [
+    ...(o.il.length ? [`${o.il.join(", ")} (IL)`] : []),
+    ...(o.bench?.length ? [`${o.bench.join(", ")} (bench)`] : []),
+  ];
+  return {
+    benchmark, counted_players: o.counted, counted, excluded_il: o.il, ...(o.bench ? { excluded_bench: o.bench } : {}),
+    say: `Each percentile is your team's standing among ${benchmark}. It counts ${counted}${left.length ? `; left out: ${left.join("; ")}` : ""}. The 1st percentile means weaker than almost every simulated team, not last place in your league.`,
+  };
+}
 export interface NameResult {
   input: string;
   status: "matched" | "ambiguous" | "not_found";
@@ -293,6 +319,8 @@ export interface AnalyzeOutput extends TeamAssessment {
   warnings: string[];
   /** Plain list for the agent to speak from: strongest to weakest by percentile. */
   ranking: { category: Category; band: Band; percentile: number }[];
+  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. */
+  percentile_basis: PercentileBasis;
   matchup?: MatchupOutput;
   waiver?: WaiverOutput;
   trade?: TradeOutput;
@@ -323,8 +351,8 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
     const o = analyzeLeague({
       ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster,
       matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
-    }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed" } };
-    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source };
+    }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean } };
+    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}) };
   };
   return runOutlook(input.outlook!, input.roster, weekWin, input.seed ?? 1);
 }
@@ -415,6 +443,11 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     snapshot: { generated_at: snapshot.generated_at, reference_season: snapshot.reference_season },
     baseline: blendInfo,
     league: input.league, names, ranking,
+    percentile_basis: percentileBasis({
+      teams, leagues: benchmark.leagues, counted: result.players.filter((p) => p.counted).length, week: false,
+      il: result.players.filter((p) => p.status === "IL").map((p) => p.name),
+      bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name),
+    }),
     warnings: leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]),
     ...(matchup ? { matchup } : {}),
     ...(waiver ? { waiver } : {}),

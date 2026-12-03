@@ -13,6 +13,16 @@ describe("outlook (the season played out)", () => {
   });
   const roster = [{ name: "a" }];
 
+  test("flags a remaining week whose schedule still has TBD games, without changing any number (#34)", () => {
+    const tbd = weeks(10)[2]!.week_start;
+    const ww: WeekWin = (w) => ({ win: 0.6, tie: 0, source: "schedule", ...(w === tbd ? { incomplete: true } : {}) });
+    const o = runOutlook(base(), roster, ww), plain = runOutlook(base(), roster, flat(0.6));
+    expect(o.schedule_incomplete).toBe(true);
+    expect(o.per_week.filter((x) => x.schedule_incomplete).map((x) => x.week_start)).toEqual([tbd]);
+    expect(plain.schedule_incomplete).toBe(false);
+    expect(o.playoffs).toEqual(plain.playoffs!);
+  });
+
   test("expected wins are the record plus the sum of the weekly win chances", () => {
     const o = runOutlook(base({ standings: undefined }), roster, flat(0.6));
     expect(o.expected_final_wins).toBeGreaterThan(10.7);

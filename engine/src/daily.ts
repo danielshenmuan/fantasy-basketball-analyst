@@ -38,7 +38,9 @@ export interface DailyInput {
 export interface DailyOutput {
   from: string;
   days: string[];
-  /** Win chance with the best lineup set each remaining day. */
+  /** What to call `baseline_week_win_pct` when quoting it (issue #34): never "daily win chance". */
+  label: "week win chance with daily lineups";
+  /** Week win chance with daily lineups: the best lineup set each remaining day. */
   baseline_week_win_pct: number;
   /** Share of the lineup's games left to play; under a third the number is rougher (luck was measured on whole weeks). */
   share_left: number;
@@ -53,13 +55,13 @@ export interface DailyOutput {
    * Why this number can differ from the weekly `week_win_pct` (issue #33). Additive and measured; no other number depends on it.
    * The weekly model sums each lineup player's games over the week; the daily model fields the best lineup every day, so a
    * bench player starts on days when a starter has no game. When the opponent is a real roster, `opponent_daily_week_win_pct`
-   * gives him the same day-by-day fielding (the headline daily number does not: it keeps his weekly total).
+   * gives him the same day-by-day fielding (the headline week win chance with daily lineups does not: it keeps his weekly total).
    */
   compare_with_weekly: {
     weekly_week_win_pct: number;
-    /** The headline daily number: both sides fielded day by day (the opponent too, when a real roster is given). */
+    /** The headline week win chance with daily lineups: both sides fielded day by day (the opponent too, when a real roster is given). */
     daily_week_win_pct: number;
-    /** What the daily number would be with only your side fielded day by day and the opponent kept at his weekly total (biased toward you; not for quoting). */
+    /** What the week win chance with daily lineups would be with only your side fielded day by day and the opponent kept at his weekly total (biased toward you; not for quoting). */
     you_only_daily_week_win_pct?: number;
     /** Games in the days modelled: the weekly model's lineup vs the best lineup each day. */
     your_games: { weekly_lineup: number; daily_lineup: number; from_bench: number };
@@ -75,7 +77,7 @@ export interface DailyOutput {
 }
 
 export interface SetVsBest {
-  /** Both sides as set on the site (days with no set lineup: the best lineup). Equals the daily number on the plain roster. */
+  /** Both sides as set on the site (days with no set lineup: the best lineup). Equals the week win chance with daily lineups on the plain roster. */
   as_set_week_win_pct: number;
   /** Your side at its best each day, the opponent as set. */
   your_best_week_win_pct: number;
@@ -195,7 +197,7 @@ export function runDaily<T>(
     };
   });
   const out: DailyOutput = {
-    from: days[0]!, days, baseline_week_win_pct: Math.round(baseEval.win * 100), share_left: Math.round(baseEval.share * 100) / 100,
+    from: days[0]!, days, label: "week win chance with daily lineups", baseline_week_win_pct: Math.round(baseEval.win * 100), share_left: Math.round(baseEval.share * 100) / 100,
     rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never,
   };
   if (out.rough) notes.push("Less than a third of the lineup's games are left. Luck was measured on whole weeks and scaled down for the part left, so these numbers are rougher.");
@@ -237,7 +239,7 @@ export function runDaily<T>(
     for (const [k, v] of savedS) starts.set(k, v);
     for (const [k, v] of savedB) benches.set(k, v);
     out.compare_with_weekly = cmp;
-    notes.push(`The weekly matchup number counts each lineup player's games all week; the daily number fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
+    notes.push(`The weekly matchup number counts each lineup player's games all week; the week win chance with daily lineups fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
   }
 
   if (mySet.size > 0 || oppSet.size > 0) {

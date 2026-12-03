@@ -1084,6 +1084,7 @@ function runDaily(input, snapshot, m, a) {
   const out = {
     from: days[0],
     days,
+    label: "week win chance with daily lineups",
     baseline_week_win_pct: Math.round(baseEval.win * 100),
     share_left: Math.round(baseEval.share * 100) / 100,
     rough: baseEval.share < 1 / 3,
@@ -1133,7 +1134,7 @@ function runDaily(input, snapshot, m, a) {
     for (const [k, v] of savedB)
       benches.set(k, v);
     out.compare_with_weekly = cmp;
-    notes.push(`The weekly matchup number counts each lineup player's games all week; the daily number fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
+    notes.push(`The weekly matchup number counts each lineup player's games all week; the week win chance with daily lineups fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
   }
   if (mySet.size > 0 || oppSet.size > 0) {
     const savedS = new Map(starts), savedB = new Map(benches), savedMy = new Map(mySet), savedOpp = new Map(oppSet);
@@ -1622,7 +1623,17 @@ function analyzeAny(input, snapshotIn, codes, weights) {
     names,
     ranking,
     assumptions,
-    warnings: []
+    warnings: [],
+    percentile_basis: percentileBasis({
+      teams,
+      leagues: 300,
+      counted: Math.min(slots0, myEntries.length),
+      week: true,
+      il: input.roster.filter((r) => r.status === "IL").map((r) => {
+        const h = resolvePlayer(r.name, snapshot.players);
+        return h.status === "matched" ? h.player.name : r.name;
+      })
+    })
   };
   if (weights) {
     const mine = pointsOf(weights, mine0.t);
@@ -2776,8 +2787,10 @@ function runOutlook(inp, roster, weekWin, seed = 1) {
       opponent: x.w.opponent && x.w.opponent.length > 0 ? "roster" : "typical",
       win_pct: Math.round(x.win * 100),
       tie_pct: Math.round(x.tie * 100),
-      games_source: x.source
+      games_source: x.source,
+      ...x.incomplete ? { schedule_incomplete: true } : {}
     })),
+    schedule_incomplete: base.per.some((x) => x.incomplete),
     final_wins_pct: finalWinsPct,
     ...inp.playoffs.tiebreaker ? { tiebreaker: inp.playoffs.tiebreaker } : {},
     assumptions
@@ -2809,6 +2822,22 @@ function runOutlook(inp, roster, weekWin, seed = 1) {
 }
 
 // src/analyze.ts
+function percentileBasis(o) {
+  const benchmark = `teams from ${o.leagues} simulated ${o.teams}-team snake drafts (a benchmark of a league the same size, not a rank in your league)`;
+  const counted = `your best ${o.counted} active players (the lineup that counts)${o.week ? ", with this week's games" : ""}`;
+  const left = [
+    ...o.il.length ? [`${o.il.join(", ")} (IL)`] : [],
+    ...o.bench?.length ? [`${o.bench.join(", ")} (bench)`] : []
+  ];
+  return {
+    benchmark,
+    counted_players: o.counted,
+    counted,
+    excluded_il: o.il,
+    ...o.bench ? { excluded_bench: o.bench } : {},
+    say: `Each percentile is your team's standing among ${benchmark}. It counts ${counted}${left.length ? `; left out: ${left.join("; ")}` : ""}. The 1st percentile means weaker than almost every simulated team, not last place in your league.`
+  };
+}
 function check(input) {
   const { teams, roster_spots } = input.league ?? {};
   if (!Number.isInteger(teams) || teams < 4 || teams > 30)
@@ -2841,7 +2870,7 @@ function outlookFor(input, snapshot) {
       roster,
       matchup: { week_start: weekStart, weeks, ...opponent ? { opponent } : {}, ...input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {} }
     }, snapshot);
-    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source };
+    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {} };
   };
   return runOutlook(input.outlook, input.roster, weekWin, input.seed ?? 1);
 }
@@ -2938,6 +2967,14 @@ function analyze(input, snapshotIn) {
     league: input.league,
     names,
     ranking,
+    percentile_basis: percentileBasis({
+      teams,
+      leagues: benchmark.leagues,
+      counted: result.players.filter((p) => p.counted).length,
+      week: false,
+      il: result.players.filter((p) => p.status === "IL").map((p) => p.name),
+      bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name)
+    }),
     warnings: leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]),
     ...matchup ? { matchup } : {},
     ...waiver ? { waiver } : {},

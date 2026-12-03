@@ -160,3 +160,16 @@ describe("waiver output names only what the league scores (#31)", () => {
     expect(Object.keys(w.moves[0]!.categories_delta_points!)).toEqual(["PTS", "REB", "AST", "STL", "BLK", "3PM", "FG%", "FT%", "TO"]);
   });
 });
+
+describe("percentile basis (#34)", () => {
+  test("custom categories and points state the benchmark, the counted set and IL players left out", () => {
+    const r = [...roster, { name: "Mikal Bridges", status: "IL" as const }];
+    for (const lg of [{ ...league, categories: cats }, { ...league, scoring: { Points: 1, Rebounds: 1.2, Assists: 1.5, Steals: 3, Blocks: 3, Turnovers: -1 } }]) {
+      const o = analyzeLeague({ league: lg, roster: r } as never, snapshot) as AnyAnalyzeOutput;
+      expect(o.percentile_basis.benchmark).toContain("12-team");
+      expect(o.percentile_basis.benchmark).toContain("not a rank in your league");
+      expect(o.percentile_basis.excluded_il).toEqual(["Mikal Bridges"]);
+      expect(o.percentile_basis.say).toContain("Mikal Bridges");
+    }
+  });
+});

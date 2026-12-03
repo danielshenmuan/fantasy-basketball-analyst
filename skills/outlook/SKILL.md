@@ -41,13 +41,15 @@ echo '{"league":{"teams":12,"roster_spots":13,"slots":["PG","SG","G","SF","PF","
 Look at the `outlook` object:
 
 - `expected_final_wins` and `final_wins_pct` (chance of each final win total).
-- `per_week`: each remaining week's win and tie chance, whether the opponent was a `roster` or `typical`, and `games_source` (`assumed` means no schedule for that week: say the number is rougher).
+- `per_week`: each remaining week's win and tie chance, whether the opponent was a `roster` or `typical`, and `games_source` (`assumed` means no schedule for that week: say the number is rougher). A week with `schedule_incomplete: true` still has NBA games with a team to be announced.
+- `schedule_incomplete`: true when any remaining week's NBA schedule still has games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
 - `playoffs` (needs standings): `make_pct`, `bye_pct`, `seed_pct` (chance of each seed), `round_win_pct` (chance of winning each round you play, given you are in it), `title_pct`, and `tiebreak_decides_pct` (how often your spot hung on a tie in the record, which the tiebreaker or a coin flip settled).
 - `move`: the same numbers with the change, `delta_wins`, `delta_playoff_points` and `delta_title_points`. Quote it as a difference between two simulations.
 - `assumptions`: include the important ones, always these three: the roster is held as it stands (no future adds, trades or injuries); other teams' remaining games are coin flips because their rosters are not known, so the top and bottom of the table are understated; the playoff rounds use a typical opponent.
 
 ## How to talk about it
 
+- **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any playoff, win or title number, is that the NBA schedule for one or more remaining weeks (name them from `per_week`) still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
 - Lead with the playoff chance and projected wins, then the seed and title chances, then the move if one was asked.
 - These are probabilities for the roster as it stands, not predictions. Do not say a team is "safe" or "doomed"; say the chance.
 - Do not add advice of your own (which category to give up, who to target): only what the script measured. A recommendation to punt is never made.

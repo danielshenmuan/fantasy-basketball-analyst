@@ -46,7 +46,9 @@ export interface OutlookSummary {
 }
 export interface OutlookOutput extends OutlookSummary {
   weeks_left: number;
-  per_week: { week_start: string; opponent: "roster" | "typical"; win_pct: number; tie_pct: number; games_source: "schedule" | "assumed" | "unknown" }[];
+  per_week: { week_start: string; opponent: "roster" | "typical"; win_pct: number; tie_pct: number; games_source: "schedule" | "assumed" | "unknown"; /** The week's NBA schedule still has games with a team to be announced. */ schedule_incomplete?: true }[];
+  /** True when a remaining week's NBA schedule still has games with a team to be announced: some game counts may be low (issue #34). */
+  schedule_incomplete: boolean;
   /** Chance of each final regular-season win total. */
   final_wins_pct: Record<string, number>;
   move?: { label: string; expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number };
@@ -55,7 +57,7 @@ export interface OutlookOutput extends OutlookSummary {
 }
 
 /** What the weekly simulation says for one week and roster: win and tie chance (0 to 1). */
-export type WeekWin = (weekStart: string, roster: PlayerRef[], opponent: PlayerRef[] | undefined, weeks: number) => { win: number; tie: number; source: "schedule" | "assumed" };
+export type WeekWin = (weekStart: string, roster: PlayerRef[], opponent: PlayerRef[] | undefined, weeks: number) => { win: number; tie: number; source: "schedule" | "assumed"; /** The week's schedule still has TBD games. */ incomplete?: boolean };
 
 const nextPow2 = (n: number) => { let b = 1; while (b < n) b *= 2; return b; };
 
@@ -146,8 +148,9 @@ export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: Week
     weeks_left: inp.remaining.length, ...base.summary,
     per_week: base.per.map((x) => ({
       week_start: x.w.week_start, opponent: x.w.opponent && x.w.opponent.length > 0 ? "roster" : "typical",
-      win_pct: Math.round(x.win * 100), tie_pct: Math.round(x.tie * 100), games_source: x.source,
+      win_pct: Math.round(x.win * 100), tie_pct: Math.round(x.tie * 100), games_source: x.source, ...(x.incomplete ? { schedule_incomplete: true as const } : {}),
     })),
+    schedule_incomplete: base.per.some((x) => x.incomplete),
     final_wins_pct: finalWinsPct, ...(inp.playoffs.tiebreaker ? { tiebreaker: inp.playoffs.tiebreaker } : {}), assumptions,
   };
   if (inp.move) {

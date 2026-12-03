@@ -58,13 +58,14 @@ Look at the `waiver` object:
 - `not_ranked`: every candidate not in `moves`, with a reason and a plain-words `explanation` (also `rank_if_added`, `would_replace`, `would_replace_rank`). Each is labelled "not counted by this model". Relay the `explanation`. `bench-only`: he would rank outside the counted lineup spots by weekly production. `no-gain-from-add`: he would enter the lineup but is not above the player he replaces. Never say these players are useless, worth nothing, or have "no lineup effect": the model counts only the best `lineup_slots` players each week and treats everyone else as sitting all week; it does not model days when starters are off, when a bench player does play in a daily-lineup league. Say that plainly as a limit of the model, give where he ranks and who he would replace, and never quote a win-chance number for them. `below-top`: ranked below the moves shown; say there are more and offer a longer list.
 - A `delta_points` under about 1 is not a meaningful change: say "no real change". Quote the others as "about +N points".
 - `games_source`: `schedule` means real game counts; `assumed` means an average week for everyone, so say the numbers are rougher.
-- `schedule_incomplete`: true means a week still has NBA games with a team to be announced, so some game counts may be low. Say so before quoting numbers.
+- `schedule_incomplete`: true means a week still has NBA games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
 - `names`: for any `ambiguous` or `not_found` player, ask the user which player they meant. Do not guess.
 - `warnings`: players left out of the numbers (name not found or ambiguous). Say these first, before any result, and ask which player was meant. Hosts' short names ("M. Johnson Jr. (DAL, PF)") are accepted as typed; pass the team and position when the host shows them.
 - `assumptions`: include the important ones.
 
 ## How to talk about it
 
+- **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any pickup, drop or win-chance number, is that the NBA schedule for the weeks used still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
 - Lead with the best measured moves and what they do to the weekly win chance. Then say which categories each one moves, using the category deltas, in words.
 - **Do not add advice of your own**: do not say a player "fits your build", do not suggest punting a category, and do not recommend moves that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
 - Tell the user about the weekly add limit if the best moves outnumber the adds left, and let them choose; `best_use_of_adds` is the measured best group.
@@ -75,7 +76,7 @@ Look at the `waiver` object:
 ## Points leagues
 
 For a head-to-head points league, give `league.scoring` instead of `league.categories`: the stat names exactly as the host's scoring page shows them, each with its weight (negative for a penalty), for example `{"Points":1,"Rebounds":1.2,"Assists":1.5,"Steals":3,"Blocks":3,"Turnovers":-1,"Field goals made":0.5,"Field goals attempted":-0.5}`. Read the league's scoring settings page for these; do not guess. Never send both. The script stops and names any stat it does not track, and refuses a weight on a percentage or ratio (weight the made and attempted counts instead).
-- The result has `custom_categories: true` and a `points` block: the weights and where the user's expected week points sit among typical teams (percentile and band). There is no per-category ranking.
+- The result has `custom_categories: true` and a `points` block: the weights and where the user's expected week points sit among typical teams (percentile and band). There is no per-category ranking. State `percentile_basis` (benchmark, counted set, IL players left out) before quoting the percentile.
 - `matchup` gives `week_win_pct`, `week_tie_pct`, `week_loss_pct` and `expected_points` (you, opponent, margin). Say all three chances.
 - A week already under way needs `so_far` with `you.points`, `opponent.points` and `games_left` per team (as in a category league).
 - Technical fouls, flagrant fouls, ejections and quad-doubles are not tracked: put them in `league.scoring` anyway and the script leaves them out and says `NOT SCORED` in `assumptions`. Tell the user.
