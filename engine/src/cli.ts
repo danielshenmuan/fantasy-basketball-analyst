@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
 import { renderMatchupCard, renderTeamCheckCard, renderTradeCard, type MatchupCard, type TeamCheckCard, type TradeCard } from "./card";
+import { renderWaiverCard, type WaiverCard } from "./card-waiver";
 import { analyzeLeague, type AnalyzeInput } from "./analyze";
 import { renderOutlookCard, type OutlookCard } from "./card-outlook";
 import type { Snapshot } from "./snapshot";
@@ -12,7 +13,8 @@ Prints the team assessment as JSON.
   --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
   --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.
   --trade-card-html <file>  also write the trade card (an HTML fragment) to <file>, when the request has a trade.
-  --outlook-card-html <file>  also write the outlook card (an HTML fragment) to <file>, when the request has an outlook.`;
+  --outlook-card-html <file>  also write the outlook card (an HTML fragment) to <file>, when the request has an outlook.
+  --waiver-card-html <file>  also write the waiver card (an HTML fragment) to <file>, when the request has a waiver (head-to-head only).`;
 
 async function loadSnapshot(src: string): Promise<Snapshot> {
   if (!src.startsWith("https://")) return JSON.parse(readFileSync(src, "utf8")) as Snapshot;
@@ -59,6 +61,12 @@ try {
       const card = (out as { outlook?: { card?: OutlookCard } }).outlook?.card;
       if (!card) throw new Error("--outlook-card-html needs a request with an outlook");
       writeFileSync(outlookCardPath, renderOutlookCard(card) + "\n");
+    }
+    const waiverCardPath = arg("--waiver-card-html");
+    if (waiverCardPath) {
+      const card = (out as { waiver?: { card?: WaiverCard } }).waiver?.card;
+      if (!card) throw new Error("--waiver-card-html: this request has no waiver card (roto waivers have none)");
+      writeFileSync(waiverCardPath, renderWaiverCard(card) + "\n");
     }
     console.log(JSON.stringify(out, null, 2));
   }

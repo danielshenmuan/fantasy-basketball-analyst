@@ -20,3 +20,4 @@ export type { PlayerRef, Scenario } from "./analyze";
 export type { DailyInput, DailyOutput } from "./daily";
 export { buildMatchupCard, renderMatchupCard, buildTeamCheckCard, renderTeamCheckCard, buildTradeCard, renderTradeCard, likelyScore, toneOf, type MatchupCard, type TeamCheckCard, type TradeCard } from "./card";
 export { buildOutlookCard, renderOutlookCard, type OutlookCard } from "./card-outlook";
+export { buildWaiverCard, renderWaiverCard, type WaiverCard } from "./card-waiver";

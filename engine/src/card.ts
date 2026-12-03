@@ -151,13 +151,13 @@ export function buildMatchupCard(o: CardSource, c: CardContext): MatchupCard {
   return card;
 }
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+export const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const short = (d: string) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
-const num = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
+export const num = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
 
 /** Scoped styles. Host variables first (Claude's inline visuals), then plain fallbacks for light and dark. No gradients, no shadows. */
-const CSS = `
+export const CSS = `
 .fa-card{--fa-bg:var(--color-background-primary,#ffffff);--fa-soft:var(--color-background-secondary,#f4f4f1);--fa-text:var(--color-text-primary,#1f1f1d);--fa-muted:var(--color-text-secondary,#6b6a66);--fa-line:var(--color-border-tertiary,#e3e2dd);--fa-win:var(--color-text-success,#2e7d4f);--fa-loss:var(--color-text-danger,#c0392b);--fa-even:var(--color-text-tertiary,#a3a29c);--fa-today:var(--color-text-info,#2f6fb5);
 font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color:var(--fa-text);background:var(--fa-bg);border:1px solid var(--fa-line);border-radius:var(--border-radius-lg,12px);padding:20px;max-width:560px;box-sizing:border-box;font-weight:400;line-height:1.4}
 @media (prefers-color-scheme:dark){.fa-card{--fa-bg:var(--color-background-primary,#1f1f1e);--fa-soft:var(--color-background-secondary,#2a2a28);--fa-text:var(--color-text-primary,#ecebe7);--fa-muted:var(--color-text-secondary,#a3a29c);--fa-line:var(--color-border-tertiary,#3a3a37);--fa-win:var(--color-text-success,#5fbf86);--fa-loss:var(--color-text-danger,#e8776b);--fa-even:var(--color-text-tertiary,#7a7974);--fa-today:var(--color-text-info,#6ea8e8)}}
@@ -319,7 +319,7 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
 }
 
 /** Styles the team-check card adds to the shared card styles: band pills in role tints, and the notes. */
-const TEAM_CSS = `
+export const TEAM_CSS = `
 .fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
 @media (prefers-color-scheme:dark){.fa-card{--fa-win-bg:var(--color-background-success,#1e3326);--fa-loss-bg:var(--color-background-danger,#3a2320);--fa-win-line:var(--color-border-success,#2f5a3e)}}
 .fa-card .fa-rows.fa-team{grid-template-columns:auto auto 1fr auto}
@@ -364,7 +364,7 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
 }
-const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+export const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 /** The shared card styles, for cards built in their own files (card-outlook.ts). */
 export { CSS as CARD_CSS, TEAM_CSS as TEAM_CARD_CSS };
 

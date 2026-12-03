@@ -1093,6 +1093,99 @@ function renderTradeCard(card) {
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;
 }
 
+// src/card-waiver.ts
+var MAX_ROWS = 6;
+function horizonLabel(periodWeeks) {
+  const long = periodWeeks.some((w) => w !== 1);
+  if (periodWeeks.length <= 1)
+    return long ? "this matchup period" : "this week";
+  return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
+}
+function topCategories(d, order, skip = []) {
+  const list = order.filter((k) => (k in d) && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k] }));
+  list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
+  return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= 1);
+}
+function buildWaiverCard(o, c) {
+  const horizon = horizonLabel(c.periodWeeks);
+  const punted = o.punt_fit?.punted;
+  const notes = [...c.leftOut ?? []];
+  if (o.schedule_incomplete)
+    notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
+  const rows = o.moves.slice(0, MAX_ROWS).map((m) => ({
+    add: m.add,
+    drop: m.drop,
+    delta_points: m.delta_points,
+    ...m.punt_fit ? { punt_delta_points: m.punt_fit.delta_points } : {},
+    ...o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {},
+    ...c.points ? m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {} : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, punted) } : {}
+  }));
+  const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
+  const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
+  const parts = [];
+  if (noGain)
+    parts.push(`${noGain} candidate${noGain === 1 ? "" : "s"} whose best move adds nothing to your week win chance`);
+  if (slot)
+    parts.push(`${slot} candidate${slot === 1 ? "" : "s"} for whom every drop would leave a required lineup slot empty`);
+  return {
+    kind: "waiver",
+    header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
+    baseline: { week_win_pct: o.baseline_week_win_pct, ...o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {} },
+    rows,
+    games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
+    more: Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
+    ...parts.length ? { left_out: `Left out: ${parts.join("; ")}.` } : {},
+    ...rows.length === 0 ? { none: `No pickup raises your win chance ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {},
+    notes
+  };
+}
+var WAIVER_CSS = `
+.fa-card .fa-wlist{border-top:1px solid var(--fa-line);padding-top:4px}
+.fa-card .fa-wrow{padding:10px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wrow:last-child{border-bottom:0}
+.fa-card .fa-wtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px;margin-bottom:6px}
+.fa-card .fa-wname{min-width:0}
+.fa-card .fa-wname small{color:var(--fa-muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wdrop{color:var(--fa-muted)}
+.fa-card .fa-wnum{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.fa-card .fa-wmeta{font-size:12px;color:var(--fa-muted);margin-top:6px;display:flex;gap:4px 14px;flex-wrap:wrap}
+.fa-card .fa-wmeta b{font-weight:500;color:var(--fa-text)}
+.fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
+.fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
+.fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+`;
+var dir = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+function renderWaiverCard(card) {
+  const h = card.header;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const b = card.baseline;
+  html += `<div class="fa-sub"><span>Week win chance as it stands <b>${b.week_win_pct}%</b></span>` + (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + `</div>`;
+  if (card.none) {
+    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
+  } else {
+    const scale = Math.max(...card.rows.map((r) => Math.abs(r.delta_points)), 1);
+    html += `<div class="fa-rowlabel">Change in your week win chance, ${esc(h.horizon)} (points)</div><div class="fa-wlist">` + card.rows.map((r, i) => {
+      const w = Math.min(100, Math.max(0, r.delta_points) / scale * 100);
+      const meta = [];
+      if (r.games !== undefined)
+        meta.push(`<span><b>${num(r.games)}</b> ${esc(card.games_label)}</span>`);
+      if (r.expected_points_delta !== undefined)
+        meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
+      if (r.categories?.length)
+        meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signed(c.delta_points)}</b>`).join(", ")}</span>`);
+      if (r.punt_delta_points !== undefined)
+        meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
+      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` + `<span class="fa-wnum ${dir(r.delta_points)}">${signed(r.delta_points)}</span></div>` + `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` + (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
+    }).join("") + `</div>`;
+    if (card.more)
+      html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+  }
+  if (card.left_out)
+    html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}</style>${html}${notes}</div>`;
+}
+
 // src/lucktable.ts
 var LUCK_STATS = ["minutes", "fgm", "fga", "ftm", "fta", "fg3m", "fg3a", "oreb", "dreb", "ast", "stl", "blk", "turnovers", "pf"];
 var BASE_LUCK_SHARE = { minutes: 0.0425, fgm: 0.0819, fga: 0.0653, ftm: 0.1633, fta: 0.1523, fg3m: 0.1442, fg3a: 0.0914, oreb: 0.1657, dreb: 0.0987, ast: 0.1088, stl: 0.1749, blk: 0.2295, turnovers: 0.1344, pf: 0.1195 };
@@ -4413,7 +4506,9 @@ function waiverWith(input, snapshot, st) {
       };
     }
   }
-  return {
+  const w0 = st.env.weeks[0];
+  const gamesFirst = (e) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
+  const out = {
     weeks_used: st.weeksUsed,
     games_source: st.gamesSource,
     schedule_incomplete: st.scheduleIncomplete,
@@ -4427,6 +4522,7 @@ function waiverWith(input, snapshot, st) {
       add_effect_points: pct1(m.addDelta),
       add_confidence: m.add.confidence ?? "none",
       add_games_basis: Math.round(m.add.effectiveGames ?? 0),
+      add_games: gamesFirst(m.add),
       ...m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) },
       ...punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after), categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}
     })),
@@ -4439,6 +4535,15 @@ function waiverWith(input, snapshot, st) {
     names,
     assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : []]
   };
+  out.card = buildWaiverCard(out, {
+    categoryOrder: [...st.env.engine?.codes ?? CATEGORIES],
+    points: Boolean(input.league.scoring),
+    daily: st.env.weeks.some((w2) => w2.daily),
+    teamName: input.team_name,
+    periodWeeks: st.env.weeks.map((w2) => w2.periodWeeks ?? 1),
+    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, ""))
+  });
+  return out;
 }
 function checkTradeSides(give, get, myIds) {
   const both = give.filter((p) => get.some((q) => q.id === p.id));
@@ -4546,7 +4651,8 @@ Prints the team assessment as JSON.
   --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
   --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.
   --trade-card-html <file>  also write the trade card (an HTML fragment) to <file>, when the request has a trade.
-  --outlook-card-html <file>  also write the outlook card (an HTML fragment) to <file>, when the request has an outlook.`;
+  --outlook-card-html <file>  also write the outlook card (an HTML fragment) to <file>, when the request has an outlook.
+  --waiver-card-html <file>  also write the waiver card (an HTML fragment) to <file>, when the request has a waiver (head-to-head only).`;
 async function loadSnapshot(src) {
   if (!src.startsWith("https://"))
     return JSON.parse(readFileSync(src, "utf8"));
@@ -4600,6 +4706,14 @@ try {
       if (!card)
         throw new Error("--outlook-card-html needs a request with an outlook");
       writeFileSync(outlookCardPath, renderOutlookCard(card) + `
+`);
+    }
+    const waiverCardPath = arg("--waiver-card-html");
+    if (waiverCardPath) {
+      const card = out.waiver?.card;
+      if (!card)
+        throw new Error("--waiver-card-html: this request has no waiver card (roto waivers have none)");
+      writeFileSync(waiverCardPath, renderWaiverCard(card) + `
 `);
     }
     console.log(JSON.stringify(out, null, 2));

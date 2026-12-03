@@ -1,0 +1,154 @@
+import { CSS, TEAM_CSS, cap, esc, num, signed } from "./card";
+import type { WaiverOutput } from "./analyze";
+
+/**
+ * The waiver card: exactly the numbers the inline visual shows, all taken from the waiver output (nothing recomputed). A ranked
+ * list of the engine's top pickups in its own order, each with the change in the user's week win chance over the horizon the
+ * waiver output uses, the added player's games this period and the one or two categories the move changes most.
+ */
+export interface WaiverCard {
+  kind: "waiver";
+  header: {
+    /** The team's name as the league shows it; "Your team" when none was given. */
+    team: string;
+    /** "9 categories", the count of a custom list, or "points", with ", daily lineups" when scored day by day. */
+    format: string;
+    /** What the numbers cover: "this week", "this matchup period", "next 2 weeks", "next 2 matchup periods". */
+    horizon: string;
+  };
+  /** The week win chance as the roster stands, and with the user's stated punt counted as lost (only when one was stated). */
+  baseline: { week_win_pct: number; punt?: { punted: string[]; week_win_pct: number } };
+  /** The engine's moves in its order, at most six. */
+  rows: {
+    add: string;
+    /** null: an open roster spot, nobody dropped. */
+    drop: string | null;
+    /** Change in week win chance, percentage points, against the roster as it stands. */
+    delta_points: number;
+    /** Only with a stated punt: the same change with the punted categories counted as lost. */
+    punt_delta_points?: number;
+    /** The added player's games in the first period of the horizon. Absent when the data has no schedule. */
+    games?: number;
+    /** Category leagues: the one or two categories this move changes most (punted ones left out when a punt was stated). */
+    categories?: { name: string; delta_points: number }[];
+    /** Points leagues: change in expected week points. */
+    expected_points_delta?: number;
+  }[];
+  /** "games this week" or "games this period" (a period longer than a week). */
+  games_label: string;
+  /** Moves the engine ranked below the ones shown. */
+  more: number;
+  /** One line: candidates left out because their best move adds nothing to the win chance, or would empty a required slot. */
+  left_out?: string;
+  /** When no move helps: the plain sentence the card shows instead of a list. */
+  none?: string;
+  /** Only warnings that change what a number means. */
+  notes: string[];
+}
+
+/** What `buildWaiverCard` needs besides the waiver output: labels and the games of each add, no number recomputed. */
+export interface WaiverCardContext {
+  categoryOrder: string[];
+  points: boolean;
+  daily: boolean;
+  teamName?: string;
+  /** Length in weeks of each entry of the horizon (1 for an ordinary week, 2 for a two-week matchup period). */
+  periodWeeks: number[];
+  /** Players left out (names not found or ambiguous), as plain sentences. */
+  leftOut?: string[];
+}
+
+const MAX_ROWS = 6;
+
+function horizonLabel(periodWeeks: number[]): string {
+  const long = periodWeeks.some((w) => w !== 1);
+  if (periodWeeks.length <= 1) return long ? "this matchup period" : "this week";
+  return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
+}
+
+/** The one or two categories a move changes most: the largest by size; the second only when it is 1 point or more. */
+function topCategories(d: Record<string, number>, order: string[], skip: string[] = []): { name: string; delta_points: number }[] {
+  const list = order.filter((k) => k in d && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k]! }));
+  list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
+  return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= 1);
+}
+
+export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCard {
+  const horizon = horizonLabel(c.periodWeeks);
+  const punted = o.punt_fit?.punted;
+  const notes = [...(c.leftOut ?? [])];
+  if (o.schedule_incomplete) notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
+  const rows: WaiverCard["rows"] = o.moves.slice(0, MAX_ROWS).map((m) => ({
+    add: m.add, drop: m.drop, delta_points: m.delta_points,
+    ...(m.punt_fit ? { punt_delta_points: m.punt_fit.delta_points } : {}),
+    ...(o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {}),
+    ...(c.points
+      ? (m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {})
+      : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, punted) } : {}),
+  }));
+  const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
+  const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
+  const parts: string[] = [];
+  if (noGain) parts.push(`${noGain} candidate${noGain === 1 ? "" : "s"} whose best move adds nothing to your week win chance`);
+  if (slot) parts.push(`${slot} candidate${slot === 1 ? "" : "s"} for whom every drop would leave a required lineup slot empty`);
+  return {
+    kind: "waiver",
+    header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
+    baseline: { week_win_pct: o.baseline_week_win_pct, ...(o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}) },
+    rows,
+    games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
+    more: Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
+    ...(parts.length ? { left_out: `Left out: ${parts.join("; ")}.` } : {}),
+    ...(rows.length === 0 ? { none: `No pickup raises your win chance ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {}),
+    notes,
+  };
+}
+
+/** Styles the waiver card adds to the shared card styles: one block per pickup. */
+const WAIVER_CSS = `
+.fa-card .fa-wlist{border-top:1px solid var(--fa-line);padding-top:4px}
+.fa-card .fa-wrow{padding:10px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wrow:last-child{border-bottom:0}
+.fa-card .fa-wtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px;margin-bottom:6px}
+.fa-card .fa-wname{min-width:0}
+.fa-card .fa-wname small{color:var(--fa-muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wdrop{color:var(--fa-muted)}
+.fa-card .fa-wnum{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.fa-card .fa-wmeta{font-size:12px;color:var(--fa-muted);margin-top:6px;display:flex;gap:4px 14px;flex-wrap:wrap}
+.fa-card .fa-wmeta b{font-weight:500;color:var(--fa-text)}
+.fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
+.fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
+.fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+`;
+
+const dir = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
+
+/** The waiver card as a self-contained HTML fragment, in the same look as the matchup, team-check and trade cards. */
+export function renderWaiverCard(card: WaiverCard): string {
+  const h = card.header;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const b = card.baseline;
+  html += `<div class="fa-sub"><span>Week win chance as it stands <b>${b.week_win_pct}%</b></span>` +
+    (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + `</div>`;
+  if (card.none) {
+    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
+  } else {
+    const scale = Math.max(...card.rows.map((r) => Math.abs(r.delta_points)), 1);
+    html += `<div class="fa-rowlabel">Change in your week win chance, ${esc(h.horizon)} (points)</div><div class="fa-wlist">` + card.rows.map((r, i) => {
+      const w = Math.min(100, (Math.max(0, r.delta_points) / scale) * 100);
+      const meta: string[] = [];
+      if (r.games !== undefined) meta.push(`<span><b>${num(r.games)}</b> ${esc(card.games_label)}</span>`);
+      if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
+      if (r.categories?.length) meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signed(c.delta_points)}</b>`).join(", ")}</span>`);
+      if (r.punt_delta_points !== undefined) meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
+      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` +
+        `<span class="fa-wnum ${dir(r.delta_points)}">${signed(r.delta_points)}</span></div>` +
+        `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` +
+        (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
+    }).join("") + `</div>`;
+    if (card.more) html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+  }
+  if (card.left_out) html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}</style>${html}${notes}</div>`;
+}

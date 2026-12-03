@@ -66,6 +66,15 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 (Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) `horizon_weeks` is how many upcoming weeks to average, this week first (default 2, at most 4). If the download fails, run with `--snapshot ../team-check/data/snapshot.json` and tell the user the data may be out of date. If the script cannot run, say the analysis is unavailable and do not estimate.
 
+## Show the waiver card (where the chat app can draw it)
+
+Add `--waiver-card-html card.html` to the command above: the script still prints the JSON, and also writes the waiver card, a self-contained HTML fragment, to that file. Head-to-head only: roto waivers have no card.
+
+- **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`waiver.card` in the JSON holds the same numbers).
+- **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
+
+What it shows: the team name (send `team_name` in the request, as the league shows it), the league format (`9 categories`, the count of a custom list or `points`, with `daily lineups` in a daily-lock league) and the horizon the numbers cover (`this week`, `this matchup period`, or `next 2 weeks`); the week win chance as the roster stands, and beside it, only when the user stated a punt, the same with the punt counted as lost; then at most six pickups in the engine's own order, each "Add X → drop Y" (or "open roster spot"), its signed change in week win chance as a bar from zero, the added player's games in the first week or period, and the one or two categories the move changes most (in a points league, the change in expected week points instead), with the punt fit when a punt was stated. A line counts any further ranked moves, and one says how many candidates were left out because their best move adds nothing to the win chance or would leave a required lineup slot empty. When no move helps, the card says "No pickup raises your win chance" for the horizon, with no list. In a daily-lock league every number on it is the day-by-day one.
+
 ## Read the result
 
 Look at the `waiver` object:

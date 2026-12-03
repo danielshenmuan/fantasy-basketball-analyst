@@ -17,6 +17,7 @@ import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
+import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
 import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
@@ -156,6 +157,8 @@ export interface WaiverOutput {
     add_confidence: "high" | "medium" | "low" | "none";
     /** Games of history behind the add's estimate (recency-weighted, capped per season). */
     add_games_basis: number;
+    /** Games the added player has in the first period of `weeks_used` (injury window applied). */
+    add_games?: number;
     /** Not given for points leagues (no categories): see `expected_week_points_delta`. */
     categories_delta_points?: MoveCategoryDelta;
     /** Points leagues only: change in expected fantasy points for the week against the roster as it stands. */
@@ -182,6 +185,8 @@ export interface WaiverOutput {
   schedule_incomplete: boolean;
   names: NameResult[];
   assumptions: string[];
+  /** The numbers the waiver card shows (see card-waiver.ts); `--waiver-card-html <file>` renders it. */
+  card?: import("./card-waiver").WaiverCard;
 }
 export interface NotRanked {
   add: string;
@@ -1065,13 +1070,15 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       };
     }
   }
-  return {
+  const w0 = st.env.weeks[0]!;
+  const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
+  const out: WaiverOutput = {
     weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete,
     baseline_week_win_pct: winPct(base.weekWin),
     moves: moves.map((m) => ({
       add: m.add.name, drop: m.drop?.name ?? null, week_win_pct: winPct(m.after.weekWin),
       delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta),
-      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
+      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
       ...(punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after)!, categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}),
     })),
     ...(punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {}),
@@ -1080,6 +1087,12 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     names, assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
   };
+  out.card = buildWaiverCard(out, {
+    categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily),
+    teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
+    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")),
+  });
+  return out;
 }
 
 /**
