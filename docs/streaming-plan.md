@@ -1,0 +1,42 @@
+# Multi-day streaming plan (issue #44)
+
+`matchup.daily.stream` used to rank single adds, each kept to the end of the week. `daily.stream_plan` now plans the streaming spot day by day within the adds left: "add A Monday, swap to B Wednesday, swap to C Friday".
+
+## Method (owner decision, option A)
+
+Step by step. Step one is the best single add on the first add day (`streaming.moves[0]`, the existing scoring). Then, while adds are left, every later day and every free-agent candidate not yet used is tried as a swap for the streamer the plan added; the best swap (on the quick 2,500 simulated weeks) is re-scored at full size and kept only if it raises the week win chance with daily lineups. A step that does not ends the plan. All steps use the same fixed-seed simulated weeks, so they compare fairly.
+
+- Step one may drop any rostered player (or use an open spot), as before. Later steps drop only the plan's own streamer, never a core player mid-week. A player the plan dropped is not added back (he goes to waivers).
+- `league.adds_effective` (league card) or `daily.stream.adds_effective`: `"same_day"` (default; Yahoo and ESPN free agents) or `"next_day"`: the added player plays from the day after the move and the player dropped keeps the day of the move. It applies to `streaming.moves` too. Candidates must be free agents.
+- Never more steps than `adds_left`.
+- Output: dated steps (date of the move, add, drop, days he plays while he holds the spot, week win chance after the step and its change), the three week win chances (no moves, best single add, the plan), adds used, and a timeline of every day of the matchup period (who holds the spot, counted or not, each add on its day). Two-week periods give 14 days.
+
+Nothing else changed: every existing output is byte-identical (26 requests: all docs/cards samples plus four daily streaming variants). The daily streaming card changes by design: with a one-step plan it is the old card plus the new `chances` and `timeline`; with more steps the headline and the move list are the plan's.
+
+## Measurement (2025-26, 18 weeks, 180 requests)
+
+Script: `engine/scripts/stream-plan-backtest.ts` (the real engine on a snapshot built per week from the calibration back-test's game export). Weeks: every full week from the sixth (18 weeks, 2025-11-24 to 2026-04-06). Each week, players with 15+ games before it, averaged over those games. A 10-team, 13-player league drafted snake-style by pre-week value (each pick among the best 3 left). **No real free-agent lists exist for 2025-26, so the pool is built by rule: everyone outside the 130 rostered players, ranked by the same pre-week value; the candidates are the best 15 of them whose team plays that week.** Each team plays the next (1-2, 3-4, ...), both sides get a request: as of Monday, 10 lineup slots, standard nine, both rosters fielded day by day, 4 adds left, same-day adds, 10,000 simulated weeks. The schedule is the days teams really played.
+
+Points of week win chance with daily lineups:
+
+| | Mean | p10 | p25 | Median | p75 | p90 | Max |
+|---|---|---|---|---|---|---|---|
+| Plan over the single best add | +3.3 | 0 | +1.8 | +3.5 | +4.7 | +5.9 | +11.6 |
+| Plan over no moves | +11.0 | +6.0 | +8.0 | +10.4 | +13.9 | +16.8 | +29.5 |
+| (Single best add over no moves) | +7.7 | +3.6 | +4.9 | +7.1 | +10.0 | +12.8 | +19.3 |
+
+Plan over the single best add, by size: 23 requests 0 (the plan stopped after the first add), 13 under 1 point, 34 from 1 to 3, 75 from 3 to 5, 28 from 5 to 8, 7 over 8. Never below 0.
+
+- **How often the plan beats the single best add:** 87.2% of requests (80.0% by a point or more).
+- **Adds used:** 2.43 on average of 4 (1 add: 23 requests, 2: 84, 3: 46, 4: 27). Every request had a helpful first add.
+- **Runtime per request:** median 1.34 s (p90 1.61 s, max 1.89 s) for the whole matchup request with 15 candidates. With 30 candidates (the sample requests) the single-add ranking alone takes about 1.5 s and the plan adds 1 to 2 s (2.5 s for three adds in a week, 3.6 s for four adds in a two-week period).
+
+**Next-day adds** (same requests, `adds_effective: "next_day"`, for information): plan over the single best add +3.1 on average (median +3.5, p90 +5.9, max +12.4); plan over no moves +9.3 (single best add over no moves +6.2); the plan beats the single best add in 82.2% of requests (75.0% by a point or more); 2.36 adds used on average (1: 32, 2: 67, 3: 66, 4: 15); median 1.34 s per request.
+
+## Option B (information only, not shipped)
+
+Keeping the best 3 partial plans at each step instead of 1, on the same 180 requests: B beats A in 67 (37%), by +1.7 points on average when it does (max +7.2; 33 requests by a point or more); equal in 111; worse in 2 (by at most 2.0: B ranks branches on the quick simulation). Mean over all requests +0.6 points. B uses 2.69 adds on average and takes a median 1.55 s per request (p90 2.17 s).
+
+## Caveats
+
+Pre-week averages and the real schedule only: no injuries or rest known in advance, and the plan's numbers are the engine's quotes, not realised results. The free-agent pool is the rule above, not a real league's wire. 13-player rosters with 10 slots and no positions, as in the other back-tests.

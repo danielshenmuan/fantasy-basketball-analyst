@@ -33,6 +33,8 @@ export interface DailyInput {
     /** Allow an add with no drop (an open roster spot). */
     open_spot?: boolean;
     top?: number;
+    /** When an add can play: "same_day" (default) or "next_day". Overrides `league.adds_effective`. */
+    adds_effective?: "same_day" | "next_day";
   };
 }
 
@@ -74,6 +76,12 @@ export interface DailyOutput {
     moves: { add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean }[];
   };
   /**
+   * The multi-day streaming plan (issue #44): the streaming spot used day by day within the adds left. Step one is the best single
+   * add (`streaming.moves[0]`); each later step swaps the streamer the plan added for another candidate on a later day, and is kept
+   * only when it raises the week win chance. Core players are never dropped after step one. Advice only: the user makes the moves.
+   */
+  stream_plan?: StreamPlan;
+  /**
    * Why this number can differ from the weekly `week_win_pct` (issue #33). Additive and measured; no other number depends on it.
    * The weekly model sums each lineup player's games over the week; the daily model fields the best lineup every day, so a
    * bench player starts on days when a starter has no game. When the opponent is a real roster, `opponent_daily_week_win_pct`
@@ -110,6 +118,32 @@ export interface DailyOutput {
   /** Category leagues: whole percent of these simulated weeks you win each category (the card's rows, beside the headline). */
   categories_pct?: Record<string, number>;
   notes: string[];
+}
+
+export interface StreamPlan {
+  adds_effective: "same_day" | "next_day";
+  /** Adds left this week, when given. The plan never uses more. */
+  adds_left?: number;
+  adds_used: number;
+  /** The three week win chances with daily lineups: no moves, the single best add kept all week, the full plan. */
+  no_moves_week_win_pct: number;
+  single_add_week_win_pct: number;
+  plan_week_win_pct: number;
+  /** Unrounded points, plan minus no moves and plan minus the single best add (one decimal). */
+  delta_points: number;
+  gain_over_single_points: number;
+  /**
+   * The moves in order. `date`: the day the user makes the add (with next-day adds he plays from the day after). `drop`: step one
+   * drops a rostered player (null: an open spot); later steps drop the streamer the plan added before. `days_played`: the days the
+   * added player has a game while he holds the spot. `week_win_pct` and `delta_points`: the week win chance with the plan up to and
+   * including this step, and its change from the step before (from no moves for step one).
+   */
+  steps: { date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number }[];
+  /**
+   * Every day of the matchup period: who holds the streaming spot (the player step one drops, or null for an open spot, until the
+   * first add plays), and how he stands that day. `add`: the name added that day (the day the move is made). Empty with no steps.
+   */
+  timeline: { date: string; holder: string | null; state: "past" | "counted" | "not_counted" | "no_game"; add?: string }[];
 }
 
 /** Where one player stands on one day of the lineup grid. */
@@ -174,7 +208,7 @@ function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
 interface Row { entry: Entry; positions?: string[]; dates: Map<string, number>; active: boolean }
 
 export function runDaily<T>(
-  input: { as_of?: string; league: { lineup_lock?: "daily" | "weekly" } },
+  input: { as_of?: string; league: { lineup_lock?: "daily" | "weekly"; adds_effective?: "same_day" | "next_day" } },
   snapshot: Snapshot, m: { daily?: DailyInput; scenarios?: Scenario[] },
   a: {
     me: SideResult; weekStart: string;
@@ -395,20 +429,32 @@ export function runDaily<T>(
     const ref = starts.size === 0 && benches.size === 0 ? baseEval.win : evaluate(base, a.weeks, fullGames).win;
     // A pickup is made now: it cannot play on days before as_of (nor before the days modelled).
     const firstAdd = a.asOf > days[0]! ? a.asOf : days[0]!;
+    const effective = s.adds_effective ?? input.league.adds_effective ?? "same_day";
+    if (effective !== "same_day" && effective !== "next_day") throw new Error('adds_effective must be "same_day" or "next_day"');
+    const nextDay = effective === "next_day";
+    // The first day an add can play. Next-day adds: the day after the move, and the player dropped keeps the days before.
+    const playStart = nextDay ? addDays(firstAdd, 1) : firstAdd;
+    const keepUntil = (r: Row, start: string): Row => ({ ...r, dates: new Map([...r.dates].filter(([x]) => x < start)) });
+    const withAdd = (drop: Row | null, add: Row) => (nextDay
+      ? base.map((r) => (r === drop ? keepUntil(r, playStart) : r))
+      : base.filter((r) => r !== drop)).concat(add);
     const quick = Math.min(a.weeks, 2500);
     const drops: (Row | null)[] = [...base.filter((r) => r.active), ...(s.open_spot ? [null] : [])];
     const found: { c: Row; drop: Row | null; win: number }[] = [];
+    /** Every candidate found, for the plan's later steps: his team's game days in the period. */
+    const pool: { entry: Entry; positions?: string[]; games: string[] }[] = [];
     for (const c of s.candidates) {
       const h = resolvePlayer(c.name, snapshot.players);
       if (h.status !== "matched") { notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`); continue; }
       const e = a.estimated.get(h.player.id);
       if (!e || base.some((r) => r.entry.id === e.id)) continue;
       const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd);
-      const row: Row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= firstAdd).map((g) => [g.date, 1])), active: true };
+      const row: Row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
+      pool.push({ entry: e, positions: row.positions, games: w.games.map((g) => g.date) });
       if (row.dates.size === 0) continue;
       let best: { drop: Row | null; win: number } | null = null;
       for (const drop of drops) {
-        const rows = base.filter((r) => r !== drop).concat(row);
+        const rows = withAdd(drop, row);
         const win = evaluate(rows, quick, fullGames).win;
         if (!best || win > best.win) best = { drop, win };
       }
@@ -416,9 +462,9 @@ export function runDaily<T>(
     }
     found.sort((x, y) => y.win - x.win);
     const top = found.slice(0, s.top ?? 5).map((f) => {
-      const rows = base.filter((r) => r !== f.drop).concat(f.c);
+      const rows = withAdd(f.drop, f.c);
       const win = evaluate(rows, a.weeks, fullGames).win;
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win };
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win, f, rows };
     }).sort((x, y) => y.win - x.win);
     out.streaming = {
       ...(s.adds_left !== undefined ? { adds_left: s.adds_left } : {}),
@@ -428,10 +474,114 @@ export function runDaily<T>(
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0,
       })),
     };
+    out.stream_plan = streamPlan({
+      ref, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks,
+      evaluate: (rows, n) => evaluate(rows, n, fullGames).win, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
+    });
     notes.push("A streamer is added now and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.");
     if (s.adds_left === 0) notes.push("You have no adds left this week: these are shown for information only.");
   }
   return out;
+}
+
+/** Partial plans kept at each step (issue #44): 1 is the step-by-step plan the owner approved (option A). */
+export const PLAN_BEAM = 1;
+
+interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string; win: number; used: Set<number>; steps: StreamPlan["steps"]; spans: { name: string; start: string; addDay: string }[] }
+
+/**
+ * The multi-day streaming plan (issue #44), step by step: step one is the best single add; then, while adds are left, the best
+ * swap of the plan's streamer for another candidate on a later day (every later day and candidate scored on the same fixed-seed
+ * simulated weeks, the quick size first, the chosen one at full size). A step that does not raise the week win chance ends it.
+ */
+function streamPlan(p: {
+  ref: number; top?: { add: string; drop: string | null; days_played: string[]; win: number; f: { c: Row; drop: Row | null }; rows: Row[] };
+  addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
+  pool: { entry: Entry; positions?: string[]; games: string[] }[]; quick: number; weeks: number;
+  evaluate: (rows: Row[], weeks: number) => number; pickDay: (rows: Row[], date: string) => Row[];
+}): StreamPlan {
+  const r1 = (x: number) => Math.round(x * 1000) / 10;
+  const single = p.top ? p.top.win : p.ref;
+  const plan: StreamPlan = {
+    adds_effective: p.effective, ...(p.addsLeft !== undefined ? { adds_left: p.addsLeft } : {}), adds_used: 0,
+    no_moves_week_win_pct: Math.round(p.ref * 100), single_add_week_win_pct: Math.round(single * 100), plan_week_win_pct: Math.round(p.ref * 100),
+    delta_points: 0, gain_over_single_points: r1(p.ref - single), steps: [], timeline: [],
+  };
+  const limit = p.addsLeft ?? Infinity;
+  if (!p.top || limit < 1 || !(p.top.win > p.ref)) return plan;
+  const nextDay = p.effective === "next_day";
+  const first: PlanState = {
+    rows: p.top.rows, streamer: p.top.f.c, start: p.playStart, addDay: p.firstAdd, win: p.top.win,
+    used: new Set([p.top.f.c.entry.id]),
+    steps: [{ date: p.firstAdd, add: p.top.add, drop: p.top.drop, days_played: p.top.days_played, week_win_pct: Math.round(p.top.win * 100), delta_points: r1(p.top.win - p.ref) }],
+    spans: [{ name: p.top.add, start: p.playStart, addDay: p.firstAdd }],
+  };
+  const swaps = (st: PlanState) => {
+    const out: { rows: Row[]; c: Row; start: string; day: string; win: number }[] = [];
+    for (const day of p.days) {
+      if (day <= st.addDay) continue;
+      const start = nextDay ? addDays(day, 1) : day;
+      if (start > p.weekEnd) break;
+      const kept: Row = { ...st.streamer, dates: new Map([...st.streamer.dates].filter(([x]) => x < start)) };
+      const rest = st.rows.filter((r) => r !== st.streamer).concat(kept);
+      for (const c of p.pool) {
+        if (st.used.has(c.entry.id)) continue;
+        const dates = new Map(c.games.filter((g) => g >= start && g <= p.weekEnd).map((g) => [g, 1] as [string, number]));
+        if (dates.size === 0) continue;
+        const row: Row = { entry: c.entry, positions: c.positions, dates, active: true };
+        const rows = rest.concat(row);
+        out.push({ rows, c: row, start, day, win: p.evaluate(rows, p.quick) });
+      }
+    }
+    return out;
+  };
+  let beam = [first], best = first;
+  while (beam.length > 0 && best.steps.length < limit) {
+    const next: PlanState[] = [];
+    for (const st of beam) {
+      if (st.steps.length >= limit) continue;
+      const cand = swaps(st).sort((x, y) => y.win - x.win).slice(0, PLAN_BEAM);
+      for (const c of cand) {
+        const win = p.evaluate(c.rows, p.weeks);
+        if (!(win > st.win)) continue; // no harmful (or idle) step: this branch of the plan ends
+        const prev = st.spans[st.spans.length - 1]!;
+        next.push({
+          rows: c.rows, streamer: c.c, start: c.start, addDay: c.day, win, used: new Set([...st.used, c.c.entry.id]),
+          steps: [...st.steps, { date: c.day, add: c.c.entry.name, drop: prev.name, days_played: [...c.c.dates.keys()].sort(), week_win_pct: Math.round(win * 100), delta_points: r1(win - st.win) }],
+          spans: [...st.spans, { name: c.c.entry.name, start: c.start, addDay: c.day }],
+        });
+      }
+    }
+    next.sort((x, y) => y.win - x.win);
+    beam = next.slice(0, PLAN_BEAM);
+    if (beam[0] && beam[0].win > best.win) best = beam[0];
+  }
+  // The days each streamer played: the days before the next one starts.
+  for (let i = 0; i < best.steps.length - 1; i++) {
+    const end = best.spans[i + 1]!.start;
+    best.steps[i]!.days_played = best.steps[i]!.days_played.filter((x) => x < end);
+  }
+  const holderOn = (date: string) => {
+    let h: string | null = best.steps[0]!.drop;
+    for (const s of best.spans) if (date >= s.start) h = s.name;
+    return h;
+  };
+  const counted = new Map(p.days.map((date) => [date, new Set(p.pickDay(best.rows, date).map((r) => r.entry.name))]));
+  const byName = new Map(best.rows.map((r) => [r.entry.name, r]));
+  const adds = new Map(best.spans.map((s) => [s.addDay, s.name]));
+  for (let date = p.weekStart; date <= p.weekEnd; date = addDays(date, 1)) {
+    const holder = holderOn(date);
+    const row = holder === null ? undefined : byName.get(holder);
+    const state: StreamPlan["timeline"][number]["state"] = date < p.firstAdd ? "past"
+      : holder !== null && counted.get(date)?.has(holder) ? "counted" : row && (row.dates.get(date) ?? 0) > 0 ? "not_counted" : "no_game";
+    plan.timeline.push({ date, holder, state, ...(adds.has(date) ? { add: adds.get(date)! } : {}) });
+  }
+  plan.adds_used = best.steps.length;
+  plan.steps = best.steps;
+  plan.plan_week_win_pct = Math.round(best.win * 100);
+  plan.delta_points = r1(best.win - p.ref);
+  plan.gain_over_single_points = r1(best.win - single);
+  return plan;
 }
 
 // ---- trades and waivers in daily-lock leagues (issue #40) ----------------------------------------------------------

@@ -1784,6 +1784,9 @@ function buildDailyStreamingCard(d, c) {
   const helping = s.moves.filter((m) => m.delta_points > 0);
   const noAdds = s.adds_left === 0;
   const top = noAdds ? undefined : helping[0];
+  const sp = d.stream_plan;
+  if (sp && top && sp.steps.length > 0)
+    return buildPlanCard(d, sp, helping, c);
   const notes = [];
   if (c.scheduleIncomplete)
     notes.push("The NBA schedule for this week still has games with a team to be announced, so some game counts may be low.");
@@ -1797,6 +1800,26 @@ function buildDailyStreamingCard(d, c) {
     games_label: "games left this week",
     alternatives: top ? helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => ({ add: m.add, drop: m.drop, delta_points: m.delta_points, games: m.days_played.length })) : [],
     ...noAdds ? { none: "You have no adds left this week." } : !top ? { none: "No streamer raises your week win chance." } : {},
+    notes
+  };
+}
+function buildPlanCard(d, sp, helping, c) {
+  const s = d.streaming;
+  const notes = [];
+  if (c.scheduleIncomplete)
+    notes.push("The NBA schedule for this week still has games with a team to be announced, so some game counts may be low.");
+  const two = sp.timeline.length > 7;
+  return {
+    kind: "streaming",
+    source: "daily",
+    header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? (two ? "this matchup period" : "this week") },
+    adds: { used: sp.adds_used, ...s.adds_left !== undefined ? { left: s.adds_left } : {} },
+    headline: { label: d.label, before: sp.no_moves_week_win_pct, after: sp.plan_week_win_pct, delta_points: sp.delta_points },
+    plan: sp.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played })),
+    games_label: sp.steps.length > 1 ? "games for you" : two ? "games left this period" : "games left this week",
+    alternatives: helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => ({ add: m.add, drop: m.drop, delta_points: m.delta_points, games: m.days_played.length })),
+    chances: { no_moves: sp.no_moves_week_win_pct, single_add: sp.single_add_week_win_pct, plan: sp.plan_week_win_pct },
+    timeline: sp.timeline,
     notes
   };
 }
@@ -1833,6 +1856,21 @@ var day = (d) => {
 var weekday = (d) => WEEKDAYS3[new Date(d + "T00:00:00Z").getUTCDay()];
 var dir2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
 var dropText = (drop) => drop === null ? "open roster spot" : `drop ${esc(drop)}`;
+var PLAN_CSS = `
+.fa-card .fa-tl{display:grid;gap:3px;margin-top:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-tl+.fa-tl{margin-top:8px}
+.fa-card .fa-tday{text-align:center;color:var(--fa-muted);font-size:11px;line-height:1.2;padding-bottom:2px}
+.fa-card .fa-tcell{height:26px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:10px;min-width:0;overflow:hidden;white-space:nowrap;padding:0 2px;border:1px solid transparent}
+.fa-card .fa-t-counted{background:var(--fa-win);color:var(--fa-bg)}
+.fa-card .fa-t-not_counted{border-color:var(--fa-win);color:var(--fa-win)}
+.fa-card .fa-t-no_game{background:var(--fa-soft);color:var(--fa-muted)}
+.fa-card .fa-t-past{background:var(--fa-soft);color:var(--fa-even)}
+.fa-card .fa-tadd{text-align:center;font-size:10px;color:var(--fa-today);font-weight:500;height:14px;line-height:14px;white-space:nowrap;overflow:hidden}
+.fa-card .fa-tcell.fa-tmove{outline:2px solid var(--fa-today);outline-offset:-2px}
+.fa-card .fa-keys{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--fa-muted);margin:10px 0 14px}
+.fa-card .fa-keys span{display:inline-flex;align-items:center;gap:6px}
+.fa-card .fa-keys .fa-tcell{width:16px;height:14px;display:inline-block}
+`;
 var STREAM_CSS = `
 .fa-card .fa-was{color:var(--fa-muted)}
 .fa-card .fa-chg{font-size:14px;font-weight:500;margin-left:8px}
@@ -1853,6 +1891,29 @@ var STREAM_CSS = `
 .fa-card .fa-alts .fa-m{color:var(--fa-muted)}
 .fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
 `;
+var SHORT = (n) => {
+  const p = n.trim().split(/\s+/);
+  return p.length > 1 && /^(jr\.?|sr\.?|ii|iii|iv)$/i.test(p[p.length - 1]) ? p[p.length - 2] : p[p.length - 1];
+};
+var T_LABEL = { counted: "Counted", not_counted: "Plays, not counted", no_game: "No game", past: "Already played" };
+function timelineHtml(t) {
+  let html = `<div class="fa-rowlabel">The streaming spot, day by day</div>`;
+  for (let s = 0;s < t.length; s += 7) {
+    const row = t.slice(s, s + 7);
+    let g = row.map((x) => `<span class="fa-tday">${weekday(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
+    g += row.map((x) => `<span class="fa-tadd">${x.add ? "+ add" : ""}</span>`).join("");
+    g += row.map((x) => {
+      const who = x.holder === null ? "open" : SHORT(x.holder);
+      const tip = `${x.holder ?? "Open roster spot"}: ${T_LABEL[x.state]}${x.add ? `, add ${x.add} today` : ""}`;
+      return `<span class="fa-tcell fa-t-${x.state}${x.add ? " fa-tmove" : ""}" title="${esc(tip)}">${esc(who)}</span>`;
+    }).join("");
+    html += `<div class="fa-tl" style="grid-template-columns:repeat(7,minmax(0,1fr))">${g}</div>`;
+  }
+  const used = new Set(t.map((x) => x.state));
+  const keys = ["counted", "not_counted", "no_game", "past"].filter((k) => used.has(k));
+  html += `<div class="fa-keys">${keys.map((k) => `<span><span class="fa-tcell fa-t-${k}"></span>${T_LABEL[k]}</span>`).join("")}<span><span class="fa-tcell fa-tmove"></span>Add made that day</span></div>`;
+  return html;
+}
 function renderStreamingCard(card) {
   const { header: h, headline: hl, adds: a } = card;
   const pill = card.none ? a.left !== undefined ? `${a.left} add${a.left === 1 ? "" : "s"} left` : "adds" : `uses ${a.used}${a.left !== undefined ? ` of ${a.left}` : ""} add${(a.left ?? a.used) === 1 ? "" : "s"}${a.left !== undefined ? " left" : ""}`;
@@ -1863,19 +1924,22 @@ function renderStreamingCard(card) {
   } else {
     const d = hl.delta_points;
     html += `<div class="fa-big"><span class="fa-was">${hl.before}%</span> → ${hl.after}%<span class="fa-chg ${dir2(d)}">${signed(d)} points</span></div>` + `<div class="fa-label">${esc(cap(hl.label))}: now → with the plan</div>`;
-    html += card.punt ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir2(card.punt.delta_points)}">${signed(card.punt.delta_points)}</b></span></div>` : `<div class="fa-sub"></div>`;
+    html += card.punt ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir2(card.punt.delta_points)}">${signed(card.punt.delta_points)}</b></span></div>` : card.chances ? `<div class="fa-sub"><span>No moves <b>${card.chances.no_moves}%</b></span><span>Best single add <b>${card.chances.single_add}%</b></span><span>The plan <b>${card.chances.plan}%</b></span></div>` : `<div class="fa-sub"></div>`;
+    if (card.timeline?.length)
+      html += timelineHtml(card.timeline);
     html += `<div class="fa-rowlabel">${card.plan.length === 1 ? "The move" : "The moves, in order"}</div><div class="fa-plan">` + card.plan.map((p, i) => {
       const when = p.date ? day(p.date) : `${i + 1}`;
       const days = p.game_days?.length ? `<div class="fa-gdays">${p.game_days.map((g) => `<span>${weekday(g)}</span>`).join("")}</div>` : "";
-      const games = p.games !== undefined ? `<b>${num(p.games)}</b> <small>${esc(card.games_label)}</small>` : "";
+      const label = p.games === 1 && card.timeline?.length ? card.games_label.replace(/^games/, "game") : card.games_label;
+      const games = p.games !== undefined ? `<b>${num(p.games)}</b> <small>${esc(label)}</small>` : "";
       return `<span class="fa-when">${esc(when)}</span><div class="fa-what">Add ${esc(p.add)} <span class="fa-was">→ ${dropText(p.drop)}</span>${days}</div><span class="fa-g">${games}</span>`;
     }).join("") + `</div>`;
     if (card.alternatives.length) {
-      html += `<div class="fa-rowlabel" style="margin-top:14px">Or instead, ranked next (week win chance change)</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop)}</span></span><span class="fa-n fa-m">${x.games} games</span><span class="fa-n ${dir2(x.delta_points)}">${signed(x.delta_points)}</span>`).join("") + `</div>`;
+      html += `<div class="fa-rowlabel" style="margin-top:14px">${card.plan.length > 1 ? "Or instead of the first add, kept all week" : "Or instead, ranked next"} (week win chance change)</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop)}</span></span><span class="fa-n fa-m">${x.games} games</span><span class="fa-n ${dir2(x.delta_points)}">${signed(x.delta_points)}</span>`).join("") + `</div>`;
     }
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}</style>${html}${notes}</div>`;
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}</style>${html}${notes}</div>`;
 }
 
 // src/daily.ts
@@ -2132,9 +2196,17 @@ function runDaily(input, snapshot, m, a) {
       throw new Error("daily.stream.candidates must list at least one available player");
     const ref = starts.size === 0 && benches.size === 0 ? baseEval.win : evaluate(base, a.weeks, fullGames).win;
     const firstAdd = a.asOf > days[0] ? a.asOf : days[0];
+    const effective = s.adds_effective ?? input.league.adds_effective ?? "same_day";
+    if (effective !== "same_day" && effective !== "next_day")
+      throw new Error('adds_effective must be "same_day" or "next_day"');
+    const nextDay = effective === "next_day";
+    const playStart = nextDay ? addDays(firstAdd, 1) : firstAdd;
+    const keepUntil = (r, start) => ({ ...r, dates: new Map([...r.dates].filter(([x]) => x < start)) });
+    const withAdd = (drop, add) => (nextDay ? base.map((r) => r === drop ? keepUntil(r, playStart) : r) : base.filter((r) => r !== drop)).concat(add);
     const quick = Math.min(a.weeks, 2500);
     const drops = [...base.filter((r) => r.active), ...s.open_spot ? [null] : []];
     const found = [];
+    const pool = [];
     for (const c of s.candidates) {
       const h = resolvePlayer(c.name, snapshot.players);
       if (h.status !== "matched") {
@@ -2145,12 +2217,13 @@ function runDaily(input, snapshot, m, a) {
       if (!e || base.some((r) => r.entry.id === e.id))
         continue;
       const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd);
-      const row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= firstAdd).map((g) => [g.date, 1])), active: true };
+      const row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
+      pool.push({ entry: e, positions: row.positions, games: w.games.map((g) => g.date) });
       if (row.dates.size === 0)
         continue;
       let best = null;
       for (const drop of drops) {
-        const rows = base.filter((r) => r !== drop).concat(row);
+        const rows = withAdd(drop, row);
         const win = evaluate(rows, quick, fullGames).win;
         if (!best || win > best.win)
           best = { drop, win };
@@ -2160,9 +2233,9 @@ function runDaily(input, snapshot, m, a) {
     }
     found.sort((x, y) => y.win - x.win);
     const top = found.slice(0, s.top ?? 5).map((f) => {
-      const rows = base.filter((r) => r !== f.drop).concat(f.c);
+      const rows = withAdd(f.drop, f.c);
       const win = evaluate(rows, a.weeks, fullGames).win;
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win };
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win, f, rows };
     }).sort((x, y) => y.win - x.win);
     out.streaming = {
       ...s.adds_left !== undefined ? { adds_left: s.adds_left } : {},
@@ -2177,11 +2250,136 @@ function runDaily(input, snapshot, m, a) {
         addable: s.adds_left === undefined || s.adds_left > 0
       }))
     };
+    out.stream_plan = streamPlan({
+      ref,
+      top: top[0],
+      addsLeft: s.adds_left,
+      effective,
+      firstAdd,
+      playStart,
+      weekStart: a.weekStart,
+      weekEnd,
+      days,
+      pool,
+      quick,
+      weeks: a.weeks,
+      evaluate: (rows, n) => evaluate(rows, n, fullGames).win,
+      pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r)
+    });
     notes.push("A streamer is added now and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.");
     if (s.adds_left === 0)
       notes.push("You have no adds left this week: these are shown for information only.");
   }
   return out;
+}
+var PLAN_BEAM = 1;
+function streamPlan(p) {
+  const r1 = (x) => Math.round(x * 1000) / 10;
+  const single = p.top ? p.top.win : p.ref;
+  const plan = {
+    adds_effective: p.effective,
+    ...p.addsLeft !== undefined ? { adds_left: p.addsLeft } : {},
+    adds_used: 0,
+    no_moves_week_win_pct: Math.round(p.ref * 100),
+    single_add_week_win_pct: Math.round(single * 100),
+    plan_week_win_pct: Math.round(p.ref * 100),
+    delta_points: 0,
+    gain_over_single_points: r1(p.ref - single),
+    steps: [],
+    timeline: []
+  };
+  const limit = p.addsLeft ?? Infinity;
+  if (!p.top || limit < 1 || !(p.top.win > p.ref))
+    return plan;
+  const nextDay = p.effective === "next_day";
+  const first = {
+    rows: p.top.rows,
+    streamer: p.top.f.c,
+    start: p.playStart,
+    addDay: p.firstAdd,
+    win: p.top.win,
+    used: new Set([p.top.f.c.entry.id]),
+    steps: [{ date: p.firstAdd, add: p.top.add, drop: p.top.drop, days_played: p.top.days_played, week_win_pct: Math.round(p.top.win * 100), delta_points: r1(p.top.win - p.ref) }],
+    spans: [{ name: p.top.add, start: p.playStart, addDay: p.firstAdd }]
+  };
+  const swaps = (st) => {
+    const out = [];
+    for (const day2 of p.days) {
+      if (day2 <= st.addDay)
+        continue;
+      const start = nextDay ? addDays(day2, 1) : day2;
+      if (start > p.weekEnd)
+        break;
+      const kept = { ...st.streamer, dates: new Map([...st.streamer.dates].filter(([x]) => x < start)) };
+      const rest = st.rows.filter((r) => r !== st.streamer).concat(kept);
+      for (const c of p.pool) {
+        if (st.used.has(c.entry.id))
+          continue;
+        const dates = new Map(c.games.filter((g) => g >= start && g <= p.weekEnd).map((g) => [g, 1]));
+        if (dates.size === 0)
+          continue;
+        const row = { entry: c.entry, positions: c.positions, dates, active: true };
+        const rows = rest.concat(row);
+        out.push({ rows, c: row, start, day: day2, win: p.evaluate(rows, p.quick) });
+      }
+    }
+    return out;
+  };
+  let beam = [first], best = first;
+  while (beam.length > 0 && best.steps.length < limit) {
+    const next = [];
+    for (const st of beam) {
+      if (st.steps.length >= limit)
+        continue;
+      const cand = swaps(st).sort((x, y) => y.win - x.win).slice(0, PLAN_BEAM);
+      for (const c of cand) {
+        const win = p.evaluate(c.rows, p.weeks);
+        if (!(win > st.win))
+          continue;
+        const prev = st.spans[st.spans.length - 1];
+        next.push({
+          rows: c.rows,
+          streamer: c.c,
+          start: c.start,
+          addDay: c.day,
+          win,
+          used: new Set([...st.used, c.c.entry.id]),
+          steps: [...st.steps, { date: c.day, add: c.c.entry.name, drop: prev.name, days_played: [...c.c.dates.keys()].sort(), week_win_pct: Math.round(win * 100), delta_points: r1(win - st.win) }],
+          spans: [...st.spans, { name: c.c.entry.name, start: c.start, addDay: c.day }]
+        });
+      }
+    }
+    next.sort((x, y) => y.win - x.win);
+    beam = next.slice(0, PLAN_BEAM);
+    if (beam[0] && beam[0].win > best.win)
+      best = beam[0];
+  }
+  for (let i = 0;i < best.steps.length - 1; i++) {
+    const end = best.spans[i + 1].start;
+    best.steps[i].days_played = best.steps[i].days_played.filter((x) => x < end);
+  }
+  const holderOn = (date) => {
+    let h = best.steps[0].drop;
+    for (const s of best.spans)
+      if (date >= s.start)
+        h = s.name;
+    return h;
+  };
+  const counted = new Map(p.days.map((date) => [date, new Set(p.pickDay(best.rows, date).map((r) => r.entry.name))]));
+  const byName = new Map(best.rows.map((r) => [r.entry.name, r]));
+  const adds = new Map(best.spans.map((s) => [s.addDay, s.name]));
+  for (let date = p.weekStart;date <= p.weekEnd; date = addDays(date, 1)) {
+    const holder = holderOn(date);
+    const row = holder === null ? undefined : byName.get(holder);
+    const state = date < p.firstAdd ? "past" : holder !== null && counted.get(date)?.has(holder) ? "counted" : row && (row.dates.get(date) ?? 0) > 0 ? "not_counted" : "no_game";
+    plan.timeline.push({ date, holder, state, ...adds.has(date) ? { add: adds.get(date) } : {} });
+  }
+  plan.adds_used = best.steps.length;
+  plan.steps = best.steps;
+  plan.plan_week_win_pct = Math.round(best.win * 100);
+  plan.delta_points = r1(best.win - p.ref);
+  plan.gain_over_single_points = r1(best.win - single);
+  return plan;
 }
 var DAILY_MOVES_NOTE = (slots, slotList) => `This league sets lineups daily (league.lineup_lock), so each move is scored day by day: there is no fixed starter/bench line. ` + `Each day the players placed in the counted slots (your ${slots} starters${slotList ? `, by the league's slots ${slotList.join(" ")} and each player's positions` : ""}) count, and nobody else does that day: ` + `a bench player counts on days when he is placed in a counted slot because a player ahead of him has no game. Typical opponents are fielded the same way (positions ignored for them). ` + `Because every rostered player can count, roster spots matter: a side left with more players than the league's roster spots drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers.`;
 var DAILY_FALLBACK_NOTE = "This league sets lineups daily (league.lineup_lock), but the data has no day-by-day NBA schedule for these weeks, so moves are scored with the weekly model (each lineup player's games all week; a bench player counts for nothing). Pass schedule_days to score them day by day.";

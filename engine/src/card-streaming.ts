@@ -41,10 +41,17 @@ export interface StreamingCard {
     /** Daily: the days he plays. */
     game_days?: string[];
   }[];
-  /** "games this week", "games this period", "games left this week". */
+  /** "games this week", "games this period", "games left this week"; a multi-step plan: "games for you" (while he holds the spot). */
   games_label: string;
   /** Daily only: the next streamers the engine ranked, each instead of the plan's add (one add each), at most four. */
   alternatives: { add: string; drop: string | null; delta_points: number; games: number }[];
+  /**
+   * Daily, from `daily.stream_plan` (issue #44): the three week win chances with daily lineups (no moves, the single best add kept
+   * all week, the full plan), and every day of the matchup period: who holds the streaming spot and how he stands that day, and the
+   * add made that day. Absent when no plan is shown.
+   */
+  chances?: { no_moves: number; single_add: number; plan: number };
+  timeline?: { date: string; holder: string | null; state: "past" | "counted" | "not_counted" | "no_game"; add?: string }[];
   /** Only with a stated punt (waiver): the week win chance with the punted categories counted as lost, with the plan, and its change. */
   punt?: { punted: string[]; after: number; delta_points: number };
   /** When the plan does not help, or no add is left: the plain sentence the card shows instead of a plan. */
@@ -64,6 +71,8 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
   const helping = s.moves.filter((m) => m.delta_points > 0);
   const noAdds = s.adds_left === 0;
   const top = noAdds ? undefined : helping[0];
+  const sp = d.stream_plan;
+  if (sp && top && sp.steps.length > 0) return buildPlanCard(d, sp, helping, c);
   const notes: string[] = [];
   if (c.scheduleIncomplete) notes.push("The NBA schedule for this week still has games with a team to be announced, so some game counts may be low.");
   return {
@@ -75,6 +84,26 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
     games_label: "games left this week",
     alternatives: top ? helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => ({ add: m.add, drop: m.drop, delta_points: m.delta_points, games: m.days_played.length })) : [],
     ...(noAdds ? { none: "You have no adds left this week." } : !top ? { none: "No streamer raises your week win chance." } : {}),
+    notes,
+  };
+}
+
+/** The multi-day plan: the engine's steps in order, the day-by-day timeline of the streaming spot, the three win chances. */
+function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"]>, helping: NonNullable<DailyOutput["streaming"]>["moves"], c: DailyStreamingContext): StreamingCard {
+  const s = d.streaming!;
+  const notes: string[] = [];
+  if (c.scheduleIncomplete) notes.push("The NBA schedule for this week still has games with a team to be announced, so some game counts may be low.");
+  const two = sp.timeline.length > 7;
+  return {
+    kind: "streaming", source: "daily",
+    header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? (two ? "this matchup period" : "this week") },
+    adds: { used: sp.adds_used, ...(s.adds_left !== undefined ? { left: s.adds_left } : {}) },
+    headline: { label: d.label, before: sp.no_moves_week_win_pct, after: sp.plan_week_win_pct, delta_points: sp.delta_points },
+    plan: sp.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played })),
+    games_label: sp.steps.length > 1 ? "games for you" : two ? "games left this period" : "games left this week",
+    alternatives: helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => ({ add: m.add, drop: m.drop, delta_points: m.delta_points, games: m.days_played.length })),
+    chances: { no_moves: sp.no_moves_week_win_pct, single_add: sp.single_add_week_win_pct, plan: sp.plan_week_win_pct },
+    timeline: sp.timeline,
     notes,
   };
 }
@@ -111,6 +140,22 @@ const weekday = (d: string) => WEEKDAYS[new Date(d + "T00:00:00Z").getUTCDay()]!
 const dir = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
 const dropText = (drop: string | null) => (drop === null ? "open roster spot" : `drop ${esc(drop)}`);
 
+const PLAN_CSS = `
+.fa-card .fa-tl{display:grid;gap:3px;margin-top:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-tl+.fa-tl{margin-top:8px}
+.fa-card .fa-tday{text-align:center;color:var(--fa-muted);font-size:11px;line-height:1.2;padding-bottom:2px}
+.fa-card .fa-tcell{height:26px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:10px;min-width:0;overflow:hidden;white-space:nowrap;padding:0 2px;border:1px solid transparent}
+.fa-card .fa-t-counted{background:var(--fa-win);color:var(--fa-bg)}
+.fa-card .fa-t-not_counted{border-color:var(--fa-win);color:var(--fa-win)}
+.fa-card .fa-t-no_game{background:var(--fa-soft);color:var(--fa-muted)}
+.fa-card .fa-t-past{background:var(--fa-soft);color:var(--fa-even)}
+.fa-card .fa-tadd{text-align:center;font-size:10px;color:var(--fa-today);font-weight:500;height:14px;line-height:14px;white-space:nowrap;overflow:hidden}
+.fa-card .fa-tcell.fa-tmove{outline:2px solid var(--fa-today);outline-offset:-2px}
+.fa-card .fa-keys{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--fa-muted);margin:10px 0 14px}
+.fa-card .fa-keys span{display:inline-flex;align-items:center;gap:6px}
+.fa-card .fa-keys .fa-tcell{width:16px;height:14px;display:inline-block}
+`;
+
 const STREAM_CSS = `
 .fa-card .fa-was{color:var(--fa-muted)}
 .fa-card .fa-chg{font-size:14px;font-weight:500;margin-left:8px}
@@ -132,6 +177,29 @@ const STREAM_CSS = `
 .fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
 `;
 
+const SHORT = (n: string) => { const p = n.trim().split(/\s+/); return p.length > 1 && /^(jr\.?|sr\.?|ii|iii|iv)$/i.test(p[p.length - 1]!) ? p[p.length - 2]! : p[p.length - 1]!; };
+const T_LABEL = { counted: "Counted", not_counted: "Plays, not counted", no_game: "No game", past: "Already played" } as const;
+
+/** The streaming spot day by day: rows of seven days (a two-week period gives two rows), the holder's last name, each add marked. */
+function timelineHtml(t: NonNullable<StreamingCard["timeline"]>): string {
+  let html = `<div class="fa-rowlabel">The streaming spot, day by day</div>`;
+  for (let s = 0; s < t.length; s += 7) {
+    const row = t.slice(s, s + 7);
+    let g = row.map((x) => `<span class="fa-tday">${weekday(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
+    g += row.map((x) => `<span class="fa-tadd">${x.add ? "+ add" : ""}</span>`).join("");
+    g += row.map((x) => {
+      const who = x.holder === null ? "open" : SHORT(x.holder);
+      const tip = `${x.holder ?? "Open roster spot"}: ${T_LABEL[x.state]}${x.add ? `, add ${x.add} today` : ""}`;
+      return `<span class="fa-tcell fa-t-${x.state}${x.add ? " fa-tmove" : ""}" title="${esc(tip)}">${esc(who)}</span>`;
+    }).join("");
+    html += `<div class="fa-tl" style="grid-template-columns:repeat(7,minmax(0,1fr))">${g}</div>`;
+  }
+  const used = new Set(t.map((x) => x.state));
+  const keys = (["counted", "not_counted", "no_game", "past"] as const).filter((k) => used.has(k));
+  html += `<div class="fa-keys">${keys.map((k) => `<span><span class="fa-tcell fa-t-${k}"></span>${T_LABEL[k]}</span>`).join("")}<span><span class="fa-tcell fa-tmove"></span>Add made that day</span></div>`;
+  return html;
+}
+
 /** The streaming card as a self-contained HTML fragment, in the same look as the other cards. */
 export function renderStreamingCard(card: StreamingCard): string {
   const h = card.header, hl = card.headline, a = card.adds;
@@ -148,18 +216,22 @@ export function renderStreamingCard(card: StreamingCard): string {
       `<div class="fa-label">${esc(cap(hl.label))}: now → with the plan</div>`;
     html += card.punt
       ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir(card.punt.delta_points)}">${signed(card.punt.delta_points)}</b></span></div>`
-      : `<div class="fa-sub"></div>`;
+      : card.chances
+        ? `<div class="fa-sub"><span>No moves <b>${card.chances.no_moves}%</b></span><span>Best single add <b>${card.chances.single_add}%</b></span><span>The plan <b>${card.chances.plan}%</b></span></div>`
+        : `<div class="fa-sub"></div>`;
+    if (card.timeline?.length) html += timelineHtml(card.timeline);
     html += `<div class="fa-rowlabel">${card.plan.length === 1 ? "The move" : "The moves, in order"}</div><div class="fa-plan">` + card.plan.map((p, i) => {
       const when = p.date ? day(p.date) : `${i + 1}`;
       const days = p.game_days?.length ? `<div class="fa-gdays">${p.game_days.map((g) => `<span>${weekday(g)}</span>`).join("")}</div>` : "";
-      const games = p.games !== undefined ? `<b>${num(p.games)}</b> <small>${esc(card.games_label)}</small>` : "";
+      const label = p.games === 1 && card.timeline?.length ? card.games_label.replace(/^games/, "game") : card.games_label;
+      const games = p.games !== undefined ? `<b>${num(p.games)}</b> <small>${esc(label)}</small>` : "";
       return `<span class="fa-when">${esc(when)}</span><div class="fa-what">Add ${esc(p.add)} <span class="fa-was">→ ${dropText(p.drop)}</span>${days}</div><span class="fa-g">${games}</span>`;
     }).join("") + `</div>`;
     if (card.alternatives.length) {
-      html += `<div class="fa-rowlabel" style="margin-top:14px">Or instead, ranked next (week win chance change)</div><div class="fa-alts">` + card.alternatives.map((x) =>
+      html += `<div class="fa-rowlabel" style="margin-top:14px">${card.plan.length > 1 ? "Or instead of the first add, kept all week" : "Or instead, ranked next"} (week win chance change)</div><div class="fa-alts">` + card.alternatives.map((x) =>
         `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop)}</span></span><span class="fa-n fa-m">${x.games} games</span><span class="fa-n ${dir(x.delta_points)}">${signed(x.delta_points)}</span>`).join("") + `</div>`;
     }
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}</style>${html}${notes}</div>`;
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}</style>${html}${notes}</div>`;
 }

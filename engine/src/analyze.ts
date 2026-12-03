@@ -60,6 +60,11 @@ export interface AnalyzeInput {
     slots?: string[];
     /** "daily": lineups are set every day (Yahoo, most ESPN leagues). "weekly": locked once the week starts. Needed for matchup.daily. */
     lineup_lock?: "daily" | "weekly";
+    /**
+     * When a free agent added today can play (issue #44): "same_day" (default; Yahoo and ESPN free agents) or "next_day". Used by
+     * the daily streaming plan; players on waivers cannot be streamed.
+     */
+    adds_effective?: "same_day" | "next_day";
     /** Injured-list slots in the league, and the statuses the league lets into one (read from the league settings), e.g. ["OUT"]. */
     il_slots?: number; il_eligible_statuses?: string[];
     categories?: string[];
