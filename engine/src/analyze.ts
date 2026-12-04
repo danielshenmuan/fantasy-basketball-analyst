@@ -1435,7 +1435,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   out.card = buildWaiverCard(out, {
     categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily), each: Boolean(each),
     teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
-    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}),
+    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}), ...(input.matchup?.so_far ? { liveScore: true } : {}),
   });
   const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1), each: Boolean(each) });
   if (streaming_card) out.streaming_card = streaming_card;

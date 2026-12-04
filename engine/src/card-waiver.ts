@@ -74,7 +74,15 @@ export interface WaiverCardContext {
   leftOut?: string[];
   /** This matchup's category status (issue #47): used only when the horizon is this one period. */
   status?: CategoryStatus[];
+  /**
+   * Issue #68: the request carried this matchup's live score (`matchup.so_far`). The waiver numbers are a fresh period (they do not
+   * start from it), so the card says so and shows no live gaps ("In play now").
+   */
+  liveScore?: boolean;
 }
+/** Issue #68. */
+export const NO_ADDS_LEFT = "No adds left: no pickup can be made this matchup.";
+export const FRESH_PERIOD = "Fresh period, live score not used.";
 
 const MAX_ROWS = 6;
 
@@ -97,9 +105,12 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
   const punted = o.punt_fit?.punted;
   const decidedCats = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
   const notes = [...(c.leftOut ?? [])];
+  if (c.liveScore) notes.unshift(FRESH_PERIOD);
+  // Issue #68: with no add left, no move is listed for this matchup.
+  const noAdds = o.best_use_of_adds?.adds_left === 0;
   if (o.schedule_incomplete) notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
   const each = Boolean(c.each && o.baseline_expected_categories !== undefined);
-  const rows: WaiverCard["rows"] = o.moves.slice(0, MAX_ROWS).map((m) => ({
+  const rows: WaiverCard["rows"] = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add, drop: m.drop, delta_points: each ? m.delta_categories ?? 0 : m.delta_points,
     ...(m.punt_fit ? { punt_delta_points: m.punt_fit.delta_points } : {}),
     ...(o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {}),
@@ -109,7 +120,8 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
       : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...(punted ?? []), ...decidedCats]) } : {}),
     ...(m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}),
   }));
-  const decided = decidedLines(status), gaps = liveGaps(status);
+  // Issue #68: the waiver numbers never start from the live score, so the live gaps are not shown beside them.
+  const decided = decidedLines(status), gaps: ReturnType<typeof liveGaps> = [];
   const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
   const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
   const parts: string[] = [];
@@ -121,10 +133,10 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     baseline: { week_win_pct: o.baseline_week_win_pct, ...(o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}), ...(each ? { expected_categories: o.baseline_expected_categories! } : {}) },
     rows,
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
-    more: Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
-    ...(parts.length ? { left_out: `Left out: ${parts.join("; ")}.` } : {}),
+    more: noAdds ? 0 : Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
+    ...(parts.length && !noAdds ? { left_out: `Left out: ${parts.join("; ")}.` } : {}),
     ...(decided.length ? { decided } : {}), ...(gaps.length ? { live_gaps: gaps } : {}),
-    ...(rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {}),
+    ...(noAdds ? { none: NO_ADDS_LEFT } : rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {}),
     notes,
   };
 }
