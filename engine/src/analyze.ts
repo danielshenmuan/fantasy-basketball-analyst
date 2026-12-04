@@ -1,4 +1,5 @@
 import { analyzeAny, type AnyAnalyzeOutput } from "./analyzeAny";
+import { markStale } from "./stale";
 import { analyzeRoto, type RotoInput, type RotoOutput, type RotoStandingInput } from "./analyzeRoto";
 import { categoryCode, isStandardNine, parseCategories, parseWeights, untrackedScoring } from "./anycat";
 import { assessTeam, type RosterPlayer, type TeamAssessment } from "./assess";
@@ -500,7 +501,10 @@ export interface NameResult {
 }
 
 export interface AnalyzeOutput extends TeamAssessment {
-  snapshot: { generated_at: string; reference_season: string };
+  /** `source` "bundled": the download failed and the copy bundled with the plugin was used (issue #75). */
+  snapshot: { generated_at: string; reference_season: string; source?: "bundled" };
+  /** Issue #75: the data is more than two days older than `as_of` (or today) during the season. Every card says so. */
+  stale_data?: { days_old: number };
   /** How the league baseline was built: last season, blended with the season in progress by games played (D1). */
   baseline: { reference_season: string; current_season: string | null; team_games: number; weight_current: number };
   league: { teams: number; roster_spots: number };
@@ -534,6 +538,7 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
     const r = analyzeRoto(input, snapshotIn);
     r.team_card = buildTeamCheckCard(r, input.team_name);
     r.standings_card = buildRotoStandingsCard(r);
+    if (input.as_of) markStale(r, snapshotIn, input.as_of);
     return r;
   }
   const snapshot = withScheduleDays(input, snapshotIn);
@@ -552,6 +557,8 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
   if (fmt.note) out.warnings.unshift(`WARNING: ${fmt.note}`);
   out.team_card = buildTeamCheckCard(out, input.team_name);
+  // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
+  if (input.as_of) markStale(out, snapshotIn, input.as_of);
   return out;
 }
 
@@ -1455,7 +1462,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const each = st.env.eachCategory;
   // Each-category leagues (issue #51): a punted category is simply one you expect to lose; the per-category changes show the rest.
   const punted = each ? undefined : parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
-  if (each) parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
+  const eachPunt = each ? parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES) : undefined;
   const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}) };
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
@@ -1526,9 +1533,9 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   out.card = buildWaiverCard(out, {
     categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily), each: Boolean(each),
     teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
-    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}), ...(input.matchup?.so_far ? { liveScore: true } : {}),
+    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}), ...(input.matchup?.so_far ? { liveScore: true } : {}), ...(eachPunt ? { eachPunt } : {}),
   });
-  const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1), each: Boolean(each) });
+  const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1), each: Boolean(each), ...(eachPunt ? { eachPunt } : {}) });
   if (streaming_card) out.streaming_card = streaming_card;
   return out;
 }
@@ -1624,7 +1631,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const checkSlots = slotMode && noPos.length === 0;
   const each = st.env.eachCategory;
   const punted = each ? undefined : parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
-  if (each) parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
+  const eachPunt = each ? parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES) : undefined;
   const extra = { checkSlots, ...(punted ? { punt: punted } : {}) };
   const eachNotes = (o: TradeOutput): TradeOutput => {
     if (!each) return o;
@@ -1648,7 +1655,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const monthBack = addDays(ctx.asOf, OUT_A_MONTH_DAYS);
   const cardContext = (extraCtx: Partial<TradeCardContext> = {}): TradeCardContext => ({
     categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily, nearWeeks: st.weeksUsed.length, each: Boolean(each),
-    leftOut: leftOutWarnings([names]).map((w) => w.replace(/^WARNING: /, "")), ...extraCtx,
+    leftOut: leftOutWarnings([names]).map((w) => w.replace(/^WARNING: /, "")), ...(eachPunt ? { eachPunt } : {}), ...extraCtx,
   });
   if (t.search) {
     if (theirs.length === 0) throw new Error("trade.search needs trade.other_roster");

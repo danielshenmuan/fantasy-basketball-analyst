@@ -75,7 +75,7 @@ describe("trade card: daily-lock league and the roster-size rule", () => {
     expect(dropped).toHaveLength(1);
     // The other team gives two from a roster already past its spots, so nothing changes for them.
     expect(o.other_team!.roster_rule).toBeUndefined();
-    expect(o.card!.header.roster_rule).toBe(`Roster spots: you drop ${dropped[0]}.`);
+    expect(o.card!.header.roster_rule).toBe(`Roster: you drop ${dropped[0]}.`);
   });
   test("a weekly league reports no roster-size rule", () => {
     const o = run(league, { ...one, give: [ref(starters[0]!), ref(starters[1]!)] });
@@ -130,7 +130,7 @@ describe("trade card: offer search", () => {
 describe("renderTradeCard", () => {
   const card: TradeCard = {
     kind: "trade", mode: "evaluate",
-    header: { format: "9 categories", give: ["A <b>"], get: ["B & C"], roster_rule: "Roster spots: you drop X." },
+    header: { format: "9 categories", give: ["A <b>"], get: ["B & C"], roster_rule: "Roster: you drop X." },
     headline: { label: "rest of season", delta_points: -3.5, before_pct: 52, after_pct: 48 },
     categories: [{ name: "PTS", delta_points: 4, tone: "win" }, { name: "REB", delta_points: -10, tone: "loss" }],
     notes: ["A note."],
@@ -139,7 +139,7 @@ describe("renderTradeCard", () => {
   test("signed numbers, a true minus sign, before → after", () => {
     expect(html).toContain("−3.5 points");
     expect(html).toContain("52% → 48%");
-    expect(html).toContain(">+4.0<");
+    expect(html).toContain(">+4%<");
   });
   test("bars diverge from the centre: gains to the right, losses to the left, scaled to the largest change", () => {
     expect(html).toContain('class="fa-fill fa-win" style="left:50%;width:20.0%"');

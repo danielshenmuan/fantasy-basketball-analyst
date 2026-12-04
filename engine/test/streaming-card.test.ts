@@ -53,10 +53,10 @@ describe("streaming card from daily.streaming", () => {
   });
   test("no adds left: says so plainly, no plan", () => {
     const z = dailyRun({ adds_left: 0 }).streaming_card!;
-    expect(z.none).toBe("You have no adds left this week.");
+    expect(z.none).toBe("No adds left.");
     expect(z.plan).toEqual([]);
     expect(z.headline.after).toBeUndefined();
-    expect(renderStreamingCard(z)).toContain("You have no adds left this week.");
+    expect(renderStreamingCard(z)).toContain("No adds left.");
   });
   test("a plan that does not help is not shown", () => {
     const d = { ...m.daily!, streaming: { ...s, moves: s.moves.map((x) => ({ ...x, delta_points: -1 })) } } as DailyOutput;
@@ -103,7 +103,7 @@ describe("streaming card from waiver.best_use_of_adds", () => {
   });
   test("no adds left, and a plan that does not help, say so plainly", () => {
     const z = run({ adds_left: 0 }).streaming_card!;
-    expect(z.none).toBe("You have no adds left this week.");
+    expect(z.none).toBe("No adds left.");
     expect(z.plan).toEqual([]);
     const flat = buildWaiverStreamingCard({ ...o, best_use_of_adds: { ...b, delta_points: 0 } }, { periodWeeks: [1] })!;
     expect(flat.none).toBe("No add raises your win chance this week.");

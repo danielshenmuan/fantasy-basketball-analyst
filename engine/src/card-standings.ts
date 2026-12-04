@@ -1,4 +1,4 @@
-import { CSS, TEAM_CSS, esc, num } from "./card";
+import { CSS, SHOOTING_NOTE, TEAM_CSS, esc, num } from "./card";
 import type { RotoOutput } from "./analyzeRoto";
 
 /**
@@ -36,7 +36,7 @@ export function buildRotoStandingsCard(o: RotoOutput): RotoStandingsCard {
       expected_place: r.expected_place, first_pct: r.first_pct, top_pct: r.top_pct,
     }));
   const notes: string[] = [];
-  if (o.basis.shooting_counts === "estimated") notes.push("Shooting totals so far are estimated from the league's percentages.");
+  if (o.basis.shooting_counts === "estimated") notes.push(SHOOTING_NOTE);
   return {
     kind: "roto-standings",
     header: { teams: o.league.teams, categories: o.categories_used.length, top: o.basis.top },

@@ -1,4 +1,4 @@
-import { CARD_CSS, TEAM_CARD_CSS, signed, toneOf } from "./card";
+import { CARD_CSS, TBD_NOTE, TEAM_CARD_CSS, signed, signedWins, toneOf } from "./card";
 import { addDays } from "./availability";
 import { periodAt, type MatchupPeriod } from "./period";
 import type { OutlookInput, OutlookOutput } from "./outlook";
@@ -96,7 +96,7 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
   const r = inp.record;
   const each = o.each_category;
   const notes: string[] = [];
-  if (o.schedule_incomplete) notes.push("Some remaining weeks still have NBA games with a team to be announced, so some game counts may be low.");
+  if (o.schedule_incomplete) notes.push(TBD_NOTE);
   const card: OutlookCard = {
     kind: "outlook",
     header: {
@@ -217,7 +217,7 @@ export function renderOutlookCard(card: OutlookCard): string {
       `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass(x.delta)}">${signed(x.delta)}</span>`;
     html += `<div class="fa-move"><div class="fa-label">With the move: ${esc(m.label)}</div><div class="fa-mv">` +
       (m.playoff ? row("Playoff chance", m.playoff, "%") : "") +
-      (m.records ? `<span>Projected record</span><span>${m.records.before} → ${m.records.after}</span><span class="${dirClass(m.wins.delta)}">${signed(m.wins.delta)} wins</span>` : row("Projected wins", m.wins, "")) + (m.title ? row("Title chance", m.title, "%") : "") + `</div></div>`;
+      (m.records ? `<span>Projected record</span><span>${m.records.before} → ${m.records.after}</span><span class="${dirClass(m.wins.delta)}">${signedWins(m.wins.delta)} category wins</span>` : row("Projected wins", m.wins, "")) + (m.title ? row("Title chance", m.title, "%") : "") + `</div></div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CARD_CSS.trim()}${TEAM_CARD_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;

@@ -42,10 +42,10 @@ describe("waiver card: nine categories, stated punt", () => {
       const sizes = Object.entries(d).filter(([k]) => k !== "FT%").map(([, v]) => Math.abs(v)).sort((a, b) => b - a);
       expect(r.categories!.length).toBeGreaterThanOrEqual(1);
       expect(r.categories!.length).toBeLessThanOrEqual(2);
-      expect(Math.abs(r.categories![0]!.delta_points)).toBe(sizes[0]!);
+      expect(Math.abs(r.categories![0]!.delta_points)).toBe(Math.round(sizes[0]!));
       for (const k of r.categories!) {
         expect(k.name).not.toBe("FT%");
-        expect(k.delta_points).toBe(d[k.name]!);
+        expect(k.delta_points).toBe(Math.round(d[k.name]!));
       }
       expect(r.expected_points_delta).toBeUndefined();
     }
@@ -58,7 +58,7 @@ describe("waiver card: nine categories, stated punt", () => {
   test("the left-out line counts the candidates whose best move adds nothing", () => {
     const n = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
     expect(n).toBeGreaterThan(0);
-    expect(c.left_out).toBe(`Left out: ${n} candidate${n === 1 ? "" : "s"} whose best move adds nothing to your week win chance.`);
+    expect(c.left_out).toBe(`${n} other${n === 1 ? " adds" : "s add"} nothing.`);
   });
   test("no method notes and no Fantasy Value, in the object or the HTML", () => {
     const all = (JSON.stringify(c) + renderWaiverCard(c)).toLowerCase();
@@ -112,7 +112,7 @@ describe("waiver card: no pickup helps", () => {
     const nr = (reason: "no-gain-from-add" | "breaks-slot" | "bench-only") => ({ add: "X", reason, label: "not counted by this model" as const, lineup_slots: 10, explanation: "" });
     const c = buildWaiverCard(bare({ not_ranked: [nr("no-gain-from-add"), nr("no-gain-from-add"), nr("breaks-slot"), nr("bench-only")] }), ctx);
     expect(c.none).toBe("No pickup raises your win chance this week.");
-    expect(c.left_out).toBe("Left out: 2 candidates whose best move adds nothing to your week win chance; 1 candidate for whom every drop would leave a required lineup slot empty.");
+    expect(c.left_out).toBe("2 others add nothing. 1 other leaves a slot empty.");
     const html = renderWaiverCard(c);
     expect(html).toContain("No pickup raises your win chance this week.");
     expect(html).not.toContain(`class="fa-wrow"`);
@@ -131,7 +131,7 @@ describe("waiver card: labels", () => {
     const c = buildWaiverCard(bare({ moves: [move], games_source: "assumed", schedule_incomplete: true }), { ...ctx, teamName: "T", leftOut: ["Not read: Bob."] });
     expect(c.rows[0]!.games).toBeUndefined();
     expect(c.rows[0]!.categories).toEqual([{ name: "PTS", delta_points: 5 }, { name: "AST", delta_points: -2 }]);
-    expect(c.notes).toEqual(["Not read: Bob.", "The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low."]);
+    expect(c.notes).toEqual(["Not read: Bob.", "Some games still TBD: game counts may be low."]);
     expect(renderWaiverCard(c)).toContain("open roster spot");
   });
   test("a second category under one point is left off", () => {

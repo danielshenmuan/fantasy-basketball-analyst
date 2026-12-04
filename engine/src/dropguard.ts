@@ -29,7 +29,7 @@ export interface DropCost {
   week_win_points: number;
   /** Each-category leagues: change in expected categories won a week. */
   delta_categories?: number;
-  /** "costs 0.4 categories a week for the rest of the season", "costs 2.1 points of week win chance a week for the rest of the season". */
+  /** "−0.4 cat/wk rest of season", "−2% win chance/wk rest of season"; empty when the effect is under 0.1 categories or 1 point a week. */
   text: string;
 }
 
@@ -55,14 +55,19 @@ export function costsMoreThanItGains(c: DropCost | undefined, gain: number, week
   return perWeek * weeksLeft > gain;
 }
 
-/** The text of a drop cost, on the league's unit. */
+/**
+ * The text of a drop's rest-of-season effect, on the league's unit (issue #65): a short signed tag, only when it is real (at least
+ * 0.1 categories a week, or at least 1 point of week win chance), in either direction: "−0.2 cat/wk rest of season",
+ * "+2% win chance/wk rest of season". Empty otherwise: the card then shows nothing.
+ */
 export function dropCostText(c: { week_win_points: number; delta_categories?: number }): string {
+  const sign = (x: number) => (x > 0 ? "+" : "−");
   if (c.delta_categories !== undefined) {
-    const x = -c.delta_categories;
-    return x < 0.05 ? "costs nothing measurable for the rest of the season" : `costs ${x.toFixed(1)} categories a week for the rest of the season`;
+    const x = c.delta_categories;
+    return Math.abs(x) < 0.1 ? "" : `${sign(x)}${Math.abs(x).toFixed(1)} cat/wk rest of season`;
   }
-  const x = -c.week_win_points;
-  return x < 0.5 ? "costs nothing measurable for the rest of the season" : `costs ${x.toFixed(1)} points of week win chance a week for the rest of the season`;
+  const x = c.week_win_points;
+  return Math.abs(x) < 1 ? "" : `${sign(x)}${Math.round(Math.abs(x))}% win chance/wk rest of season`;
 }
 
 /** The guard over a rest-of-season move environment (`env`, typical opponents) and your roster valued on it. */

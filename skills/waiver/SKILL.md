@@ -71,7 +71,7 @@ echo '{"league":{"teams":14,"roster_spots":13},
   | node ../team-check/scripts/analyze.mjs --snapshot https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json
 ```
 
-(Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) `horizon_weeks` is how many upcoming weeks to average, this week first (default 2, at most 4). If the download fails, run with `--snapshot ../team-check/data/snapshot.json` and tell the user the data may be out of date. If the script cannot run, say the analysis is unavailable and do not estimate.
+(Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) `horizon_weeks` is how many upcoming weeks to average, this week first (default 2, at most 4). If the download fails, the script uses the copy bundled with this plugin by itself: the result then has `snapshot.source` "bundled" and a warning, and the cards name it; tell the user. If the script cannot run, say the analysis is unavailable and do not estimate.
 
 ## Show the waiver card (where the chat app can draw it)
 
@@ -113,8 +113,11 @@ Look at the `waiver` object:
 
 **One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.
 
+- **Short words.** Lead with the number; no sentence where a label works. No note that does not change a decision: no "costs nothing", no disclaimers, no method text. Dates as "Sat Dec 12"; instructions as verbs ("Do after Sat Dec 12's games", "Add", "Drop").
+- **Old data first.** When the result has `stale_data`, the first line is "Data is N days old." (N = `stale_data.days_old`). When `snapshot.source` is `bundled`, say "Offline copy of the data, from Nov 23." (the date of `snapshot.generated_at`). The cards show the same lines.
+- **Each-category leagues: category wins.** A category's change is whole points of its weekly win chance: "REB +5%" (points, not a relative change; 0 is left out). A total is category wins over the horizon: the change a week times the matchups it covers (a two-week period is one matchup), "+1.6 category wins (rest of season, 18 matchups)", "+0.1 category wins this matchup". Never "categories a week" for a single category.
 - **Order and length**: the card(s); then the moves in the engine's order, each with its change in week win chance ("Add X, drop Y: about +4") and the two or three categories it moves most, with the sign; "You've used X of Y adds."; at most 2-3 notes. No closing summary.
-- **Schedule not final: first.** When `schedule_incomplete` is true, the first line, before any number, is: "The NBA schedule still has games with a team to be announced, so some game counts may be low." A two-week matchup period goes right after it, in one line.
+- **Schedule not final: first.** When `schedule_incomplete` is true, the first line, before any number, is: "Some games still TBD: game counts may be low." A two-week matchup period goes right after it, in one line.
 - **Live score** (issue #68): the waiver numbers are a fresh period; they do not start from `matchup.so_far`. When the request has it, the card says "Fresh period, live score not used" and shows no live gaps; never set a waiver number beside the matchup's or the streaming plan's for the same move.
 - **Daily-lineup league, this week only**: the day-by-day streaming plan is the `matchup` skill's (`matchup.daily.stream`); the `analyst` routes a this-week pickup there. Never mix its numbers with this skill's weekly-horizon ones in one answer.
 - **Explain like a fantasy player.** Talk about the categories a move can still change. When `matchup.category_status` is present, say once which categories are decided and never quote a category number for them; without it, call no category decided and do not dwell on a category the move does not change.
@@ -127,10 +130,10 @@ Look at the `waiver` object:
 ## Each-category leagues (`format: h2h_each_category`)
 
 Send `league.format` (and `tie_value` when it is not 0.5). Every category counts in the standings, so moves are ranked by the change in **expected categories won** a week, not the week win chance.
-- `baseline_expected_categories`: expected categories won a week as the roster stands. Each move has `expected_categories`, `delta_categories` (its change: quote it as "+0.14 categories"), `drop_only_categories`, `add_effect_categories` and `categories_delta` (each category's change, a tie counted as the league counts it). Name the two or three categories that move most, with the sign; never a decided one.
+- `baseline_expected_categories`: expected categories won a week as the roster stands. Each move has `expected_categories`, `delta_categories` (its change a week: quote it as category wins over the horizon, the change times its matchups, "+0.1 category wins this matchup", "+0.28 category wins (next 2 matchups)"), `drop_only_categories`, `add_effect_categories` and `categories_delta` (each category's change, a tie counted as the league counts it). Name the two or three categories that move most as whole points of win chance ("REB +5%"); never a decided one.
 - `best_use_of_adds` has `expected_categories`, `delta_categories` and `categories_delta`.
 - Never quote `week_win_pct` or `delta_points` in these leagues: they belong to one-win leagues. The waiver and streaming cards show the same category numbers.
-- No stated punt is scored here (every category counts on its own, so a punted one is simply lost): say so in one line if the user names one.
+- No stated punt is scored here (every category counts on its own, so a punted one is simply lost). Send it anyway: the card then has one line, "Punting AST, A/T: each category counts on its own, so results are the same." Say that line; the per-category changes still list the punted ones.
 
 ## Points leagues
 

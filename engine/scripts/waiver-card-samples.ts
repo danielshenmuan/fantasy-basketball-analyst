@@ -62,3 +62,7 @@ write("waiver-none-sample", "Waiver card sample: no pickup helps", {
   league, as_of: asOf, team_name: "Glass Cleaners", roster: twelve[0]!.map(ref),
   waiver: { lineup_slots: 10, candidates: pool.slice(-20).map((p) => ref(p.name)), top: 8 },
 });
+// Each-category league (issues #67, #73): category wins added, whole-point categories, the stated-punt line.
+write("waiver-each-sample", "Waiver card sample: each category counts, stated punt", {
+  league: { ...league, format: "h2h_each_category" }, as_of: asOf, team_name: "Downtown Splash", roster: mine.map(ref), waiver: { ...waiver, punt: ["AST"] },
+});

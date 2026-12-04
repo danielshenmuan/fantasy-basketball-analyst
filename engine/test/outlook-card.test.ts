@@ -111,7 +111,7 @@ describe("outlook card", () => {
   test("a schedule with TBD games says so", () => {
     const tbd: WeekWin = (w, r) => ({ ...ww(w, r, undefined, 1), incomplete: true });
     const c = buildOutlookCard(runOutlook(inp, roster, tbd), inp, { format: "9 categories" });
-    expect(c.notes[0]).toContain("team to be announced");
+    expect(c.notes[0]).toBe("Some games still TBD: game counts may be low.");
   });
 });
 

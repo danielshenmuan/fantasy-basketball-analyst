@@ -113,26 +113,32 @@ describe("issue #58: what a drop costs for the rest of the season", () => {
     expect(m.drop).toBe(victim);
     expect(m.drop_cost!.week_win_points).toBeLessThan(0);
     expect(m.drop_cost!.delta_categories).toBeUndefined();
-    expect(m.drop_cost!.text).toMatch(/^costs \d+\.\d points of week win chance a week for the rest of the season$/);
+    expect(m.drop_cost!.text).toMatch(/^−\d+% win chance\/wk rest of season$/);
   });
   test("the card shows the cost beside the move", () => {
     const d = go(roster, {});
     const m = d.streaming!.moves[0]!;
     expect(m.delta_points).toBeGreaterThan(0);
-    expect(card(d)).toContain(`<small class="fa-cost">${cap(m.drop_cost!.text)}</small>`);
-    // The streamer here is better for the season than the player dropped: nothing lost.
-    expect(m.drop_cost!.text).toBe("costs nothing measurable for the rest of the season");
+    // The streamer here is better for the season than the player dropped: a gain, shown as a signed tag (issue #65).
+    expect(m.drop_cost!.week_win_points).toBeGreaterThanOrEqual(1);
+    expect(m.drop_cost!.text).toMatch(/^\+\d+% win chance\/wk rest of season$/);
+    expect(card(d)).toContain(`<small class="fa-cost">${m.drop_cost!.text}</small>`);
+    expect(card(d)).not.toContain("costs nothing");
   });
   test("each-category league: categories a week", () => {
     const d = go(good, { candidates: bench, droppable: [victim] }, { format: "h2h_each_category" });
     const m = d.streaming!.moves[0]!;
     expect(m.drop_cost!.delta_categories!).toBeLessThan(0);
-    expect(m.drop_cost!.text).toMatch(/^costs \d+\.\d categories a week for the rest of the season$/);
+    expect(m.drop_cost!.text).toMatch(/^−\d+\.\d cat\/wk rest of season$/);
   });
   test("the text", () => {
-    expect(dropCostText({ week_win_points: -2.14 })).toBe("costs 2.1 points of week win chance a week for the rest of the season");
-    expect(dropCostText({ week_win_points: -3, delta_categories: -0.42 })).toBe("costs 0.4 categories a week for the rest of the season");
-    expect(dropCostText({ week_win_points: 1, delta_categories: 0.1 })).toBe("costs nothing measurable for the rest of the season");
+    // Issue #65: a short signed tag, only when real (0.1 categories or 1 point a week), never "costs nothing".
+    expect(dropCostText({ week_win_points: -2.14 })).toBe("−2% win chance/wk rest of season");
+    expect(dropCostText({ week_win_points: 2.6 })).toBe("+3% win chance/wk rest of season");
+    expect(dropCostText({ week_win_points: -0.9 })).toBe("");
+    expect(dropCostText({ week_win_points: -3, delta_categories: -0.24 })).toBe("−0.2 cat/wk rest of season");
+    expect(dropCostText({ week_win_points: -3, delta_categories: 0.2 })).toBe("+0.2 cat/wk rest of season");
+    expect(dropCostText({ week_win_points: 1, delta_categories: 0.09 })).toBe("");
   });
 });
 

@@ -1,4 +1,4 @@
-import { CSS, TEAM_CSS, cap, esc, num } from "./card";
+import { CSS, TBD_NOTE, TEAM_CSS, cap, esc, num } from "./card";
 import type { DailyOutput, LineupCell } from "./daily";
 
 /**
@@ -55,7 +55,7 @@ export function buildLineupCard(d: DailyOutput, c: LineupCardContext): LineupCar
   const counted_by_day = g.dates.map((_, i) => g.players.filter((p) => p.cells[i]!.state === "counted").length);
   const seen = new Set<string>(rows.flatMap((r) => r.cells.flatMap((x) => (x.set ? [x.state, "set"] : [x.state]))));
   const notes: string[] = [];
-  if (c.scheduleIncomplete) notes.push("The NBA schedule for this period still has games with a team to be announced, so some game counts may be low.");
+  if (c.scheduleIncomplete) notes.push(TBD_NOTE);
   notes.push(...(d.gtd_lines ?? []));
   return {
     kind: "lineup",
@@ -103,8 +103,8 @@ const BLOCK = (n: number) => (n <= 14 ? n : 7);
 /** The lineup card as a self-contained HTML fragment, in the same look as the other cards. */
 export function renderLineupCard(card: LineupCard): string {
   const h = card.header;
-  const span = h.first === h.last ? short(h.first) : `${short(h.first)} to ${short(h.last)}`;
-  const title = [h.week_label ? esc(h.week_label) : "", `Daily lineups, ${span}`].filter(Boolean).join(" · ");
+  const span = h.first === h.last ? short(h.first) : `${short(h.first)}–${short(h.last)}`;
+  const title = [h.week_label ? esc(h.week_label) : "", `Lineups ${span}`].filter(Boolean).join(" · ");
   let html = `<div class="fa-head"><span>${esc(h.team)} · ${title}</span><span class="fa-pill">${esc(h.slots)}</span></div>`;
   const sub = [`<span>Counted games <b>${num(card.counted_total)}</b></span>`];
   if (card.set_vs_best && card.set_vs_best.games_as_set !== card.set_vs_best.games_best) sub.push(`<span>Games as set <b>${num(card.set_vs_best.games_as_set)}</b>, with the best lineup each day <b>${num(card.set_vs_best.games_best)}</b></span>`);

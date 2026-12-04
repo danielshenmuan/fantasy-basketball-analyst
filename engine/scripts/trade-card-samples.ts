@@ -59,3 +59,7 @@ write("trade-daily-sample", "Trade card sample: daily lineups, two for one, stat
 write("trade-search-sample", "Trade card sample: offer search", {
   league, as_of: asOf, roster: mine.map(ref), trade: { lineup_slots: 10, search: true, top: 5, other_roster: twelve[0]!.map(ref) },
 });
+// Each-category league (issues #67, #73): category wins over the rest of the season, whole-point category rows, the stated-punt line.
+write("trade-each-sample", "Trade card sample: each category counts, stated punt", {
+  league: { ...league, format: "h2h_each_category" }, as_of: asOf, roster: mine.map(ref), trade: { ...evaluate, punt: ["AST"] },
+});

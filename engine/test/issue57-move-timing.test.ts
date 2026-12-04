@@ -44,7 +44,7 @@ describe("issue #57: the dropped player plays today, the added player's first ga
   test("the move: after Castle's last game, by Wembanyama's first; waiting keeps three games", () => {
     expect([mv.add, mv.drop]).toEqual([wemby, castle]);
     expect(mv.timing).toMatchObject({ by: day(3), after: day(2), today: false, games_kept: 3 });
-    expect(mv.timing.text).toBe("No rush: make the move after Wed Nov 25's games, by Thu Nov 26. Waiting keeps 3 games.");
+    expect(mv.timing.text).toBe("Do after Wed Nov 25's games");
     expect(mv.days_played[0]).toBe(day(3));
   });
   test("the numbers use the best timing: the same move made today is worse by those games", () => {
@@ -61,7 +61,7 @@ describe("issue #57: the dropped player plays today, the added player's first ga
     const c = m.streaming_card!;
     expect(c.plan[0]!.date).toBe(day(3));
     expect(c.plan[0]!.timing).toBe(mv.timing.text);
-    expect(renderStreamingCard(c)).toContain("No rush: make the move after Wed Nov 25&#39;s games, by Thu Nov 26. Waiting keeps 3 games.");
+    expect(renderStreamingCard(c)).toContain("Do after Wed Nov 25&#39;s games");
   });
 });
 
@@ -70,13 +70,13 @@ describe("issue #57: the best day is today", () => {
     const mia = fa.filter((i) => teamOf(i) === "MIA").slice(0, 3).map((i) => ({ name: nm(i) }));
     const mv = run({ candidates: mia, adds_left: 1, open_spot: true }).daily!.streaming!.moves[0]!;
     expect(mv.days_played[0]).toBe(day(0));
-    expect(mv.timing).toEqual({ by: day(0), today: true, games_kept: 0, text: "Make the move today." });
+    expect(mv.timing).toEqual({ by: day(0), today: true, games_kept: 0, text: "Do today" });
   });
   test("an open spot and a first game later: no rush, no games to keep", () => {
-    expect(moveTiming(null, day(3), day(0), day(0), false, day(0))).toEqual({ by: day(3), today: false, games_kept: 0, text: "No rush: make the move any day by Thu Nov 26." });
+    expect(moveTiming(null, day(3), day(0), day(0), false, day(0))).toEqual({ by: day(3), today: false, games_kept: 0, text: "Do by Thu Nov 26" });
     // A dropped player whose last game before the add is later than today: "after Tue Nov 24's games".
     const d = { dates: new Map([[day(1), 1]]) };
-    expect(moveTiming(d, day(3), day(0), day(0), false, day(0)).text).toBe("No rush: make the move after Tue Nov 24's games, by Thu Nov 26. Waiting keeps 1 game.");
+    expect(moveTiming(d, day(3), day(0), day(0), false, day(0)).text).toBe("Do after Tue Nov 24's games");
   });
 });
 
@@ -85,7 +85,7 @@ describe("issue #57: next-day adds", () => {
     const mv = run({ adds_left: 1 }, {}, { adds_effective: "next_day" }).daily!.streaming!.moves[0]!;
     expect([mv.add, mv.drop]).toEqual([wemby, castle]);
     expect(mv.timing).toMatchObject({ by: day(2), after: day(2), today: false, games_kept: 2 });
-    expect(mv.timing.text).toBe("No rush: make the move on Wed Nov 25, after that day's games. Waiting keeps 2 games.");
+    expect(mv.timing.text).toBe("Do after Wed Nov 25's games");
   });
 });
 

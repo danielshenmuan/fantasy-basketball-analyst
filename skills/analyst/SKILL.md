@@ -68,12 +68,14 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
 
 **One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON (`assumptions`, `basis`, notes), not in the reply.
 
+- **Short words.** Lead with the number; no sentence where a label works. No note that does not change a decision: no "costs nothing", no disclaimers, no method text. Dates as "Sat Dec 12"; instructions as verbs ("Do after Sat Dec 12's games", "Add", "Drop").
+- **Old data first.** When the result has `stale_data`, the first line is "Data is N days old." (N = `stale_data.days_old`). When `snapshot.source` is `bundled`, say "Offline copy of the data, from Nov 23." (the date of `snapshot.generated_at`). The cards show the same lines.
 - **Length**: the cards, then the headline (one line), the facts that decide it, the measured moves, and at most 2-3 notes. No closing summary, no recap of the method.
 - **Explain like a fantasy player.** Lead with what decides the week: the categories still in play and how close they are. Say once, in one line, which categories are already decided ("REB and STL are settled: no move changes them"), and never give a number for a category that cannot change. Use `matchup.category_status` (decided, in play or swing) for this; without it (no real opponent), call no category decided.
 - **Category lists show the percentage only.** No column or tag of words beside it ("Yours", "Likely lost", "Toss-up"); the card's bars already show it. "Toss-up" may appear in a sentence for a category near 50%.
 - **One model per answer.** In a daily-lineup league every number comes from the daily section: the week win chance with daily lineups (`daily.baseline_week_win_pct`), its categories (`daily.categories_pct`) and likely final (`daily.likely_final`). Never put the plain weekly `week_win_pct` or `categories` in the same answer.
 - **Notes you may add** (only when they apply, one short line each, the schedule warning always first):
-  - The schedule is not final (`schedule_incomplete`): "The NBA schedule still has games with a team to be announced, so some game counts may be low." Say it before any number.
+  - The schedule is not final (`schedule_incomplete`): "Some games still TBD: game counts may be low." Say it before any number.
   - A two-week matchup period: "This is a two-week matchup (Nov 30 - Dec 13)."
   - An estimated live score: "live score estimated from Yahoo's percentages" (one clause).
   - Names not found or ambiguous (`names` with `ambiguous` or `not_found`): ask before showing any result, one short question, and wait. List every `candidates` name ("JB: Jalen Brunson or Jaylen Brown?") or offer the `closest` names ("Did you mean...?"). Never pick a player yourself.

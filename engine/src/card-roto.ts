@@ -1,4 +1,4 @@
-import { CSS, TEAM_CSS, cap, esc, num, short, signed } from "./card";
+import { CSS, SHOOTING_NOTE, TEAM_CSS, cap, esc, num, short, signed } from "./card";
 import type { RotoFinish, RotoOutput } from "./analyzeRoto";
 
 /**
@@ -53,7 +53,7 @@ const MAX_ROWS = 6;
 
 function notesOf(o: RotoOutput): string[] {
   const notes = [...o.warnings];
-  if (o.basis.shooting_counts === "estimated") notes.push("Shooting totals so far are estimated from the league's percentages.");
+  if (o.basis.shooting_counts === "estimated") notes.push(SHOOTING_NOTE);
   return notes;
 }
 
@@ -103,7 +103,7 @@ export function buildRotoWaiverCard(o: RotoOutput, teamName?: string): RotoWaive
     baseline: { ...b, top: o.basis.top, ...(w.punt_fit ? { punt: { punted: w.punt_fit.punted, expected_points: w.punt_fit.baseline_expected_points } } : {}) },
     rows,
     more: Math.max(0, helping.length - rows.length),
-    ...(noGain && rows.length ? { left_out: `Left out: ${noGain} ranked candidate${noGain === 1 ? "" : "s"} whose best move adds nothing to your expected roto points.` } : {}),
+    ...(noGain && rows.length ? { left_out: `${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.` } : {}),
     ...(w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {}),
     notes: notesOf(o),
   };
@@ -187,7 +187,7 @@ export function renderRotoWaiverCard(card: RotoWaiverCard): string {
         `<span>First <b class="${dir(r.delta_first_pct)}">${signed(r.delta_first_pct)}</b></span>`,
         `<span>Top ${b.top} <b class="${dir(r.delta_top_pct)}">${signed(r.delta_top_pct)}</b></span>`,
       ];
-      if (r.categories.length) meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta)}">${signed2(c.delta)}</b>`).join(", ")}</span>`);
+      if (r.categories.length) meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta)}">${signed2(c.delta)}</b>`).join(", ")}</span>`);
       if (r.punt_delta_expected_points !== undefined) meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_expected_points)}">${signed2(r.punt_delta_expected_points)}</b></span>`);
       return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` +
         `<span class="fa-wnum fa-up">${signed(r.delta_expected_points)}</span></div>` +

@@ -213,7 +213,7 @@ describe("daily lineups and streaming (#5)", () => {
     expect(o.streaming!.moves[0]!.addable).toBe(true);
     const none = analyze(input({ stream: { candidates: strong.map((i) => ({ name: nm(i) })), adds_left: 0 } }), snapshot).matchup!.daily!;
     expect(none.streaming!.moves.every((m) => !m.addable)).toBe(true);
-    expect(none.notes.join(" ")).toContain("no adds left");
+    expect(none.notes.join(" ")).toContain("No adds left.");
   });
   test("streamers are only credited with days on or after as_of, with a full-week schedule and no banked stats (#32)", () => {
     const o = analyze({ ...input({ stream: { candidates: strong.map((i) => ({ name: nm(i) })), adds_left: 1, top: 6 } }), as_of: day(2) }, snapshot).matchup!.daily!;

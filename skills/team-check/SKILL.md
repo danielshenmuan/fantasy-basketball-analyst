@@ -37,7 +37,7 @@ echo '{"league":{"teams":12,"roster_spots":13},"matchup":{"lineup_slots":10},"ro
   | node scripts/analyze.mjs --snapshot https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json
 ```
 
-If the download fails (no internet access), run it again with `--snapshot data/snapshot.json`, the copy bundled in this skill, and **tell the user the data may be out of date** (see `snapshot.generated_at` in the result).
+If the download fails, the script uses the copy bundled with this plugin by itself: the result then has `snapshot.source` "bundled" and a warning, and the cards name it; tell the user.
 
 If the script cannot run at all (no Node, no file access), tell the user the analysis is unavailable. Do not estimate the numbers yourself.
 
@@ -73,8 +73,10 @@ What it shows: every team in the league, one row each, sorted by expected final 
 
 **One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.
 
+- **Short words.** Lead with the number; no sentence where a label works. No note that does not change a decision: no "costs nothing", no disclaimers, no method text. Dates as "Sat Dec 12"; instructions as verbs ("Do after Sat Dec 12's games", "Add", "Drop").
+- **Old data first.** When the result has `stale_data`, the first line is "Data is N days old." (N = `stale_data.days_old`). When `snapshot.source` is `bundled`, say "Offline copy of the data, from Nov 23." (the date of `snapshot.generated_at`). The cards show the same lines.
 - **Order and length**: the card(s); then the week win chance in one line; the categories the team is built to win and the ones it is losing, with their bands; who drives the strongest and weakest ones, in words ("Jokic and Sengun carry your rebounds"; never quote the per-player values); at most 2-3 notes. No closing summary.
-- **Schedule not final: first** (`matchup.schedule_incomplete`): "This week's NBA schedule still has games with a team to be announced, so some game counts may be low."
+- **Schedule not final: first** (`matchup.schedule_incomplete`): "Some games still TBD: game counts may be low."
 - **Say once what a percentile compares with**, in one clause, before the first one (`percentile_basis.say`: simulated drafts of a league the same size, not a rank in this league; IL players left out by name). A band answers "how strong for the season"; the week win chance answers "this week". When they differ, name the reason in one clause (games this week, or the matchup).
 - **Categories: percentages or signed points only**, never a column or tag of words beside them ("Yours", "Likely lost", "Toss-up"); the card shows the bars.
 - **Notes that may apply** (one short line each): names not found or ambiguous (ask which player); a rookie or player with no usable data (`low`/`none`); a minutes change (`role_change`); a two-week matchup period (see Known limits); a scoring setting the model does not count; a stale data file.
@@ -91,7 +93,7 @@ What it shows: every team in the league, one row each, sorted by expected final 
 
 ## Data
 
-The snapshot holds per-season averages for NBA players and the time it was generated (`snapshot.generated_at` in the result). It contains no game logs and no ownership data. If it is more than about two days old during the season, tell the user.
+The snapshot holds per-season averages for NBA players and the time it was generated (`snapshot.generated_at` in the result). It contains no game logs and no ownership data. When it is more than two days older than `as_of` (or today) during the season, the result has `stale_data` (`days_old`) and a warning, and every card says "Data is N days old."; tell the user first.
 
 
 ## Each-category leagues (`format: h2h_each_category`)

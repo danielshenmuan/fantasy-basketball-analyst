@@ -67,8 +67,11 @@ Send `league.format` (and `tie_value` when it is not 0.5). The record is a categ
 
 **One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.
 
+- **Short words.** Lead with the number; no sentence where a label works. No note that does not change a decision: no "costs nothing", no disclaimers, no method text. Dates as "Sat Dec 12"; instructions as verbs ("Do after Sat Dec 12's games", "Add", "Drop").
+- **Old data first.** When the result has `stale_data`, the first line is "Data is N days old." (N = `stale_data.days_old`). When `snapshot.source` is `bundled`, say "Offline copy of the data, from Nov 23." (the date of `snapshot.generated_at`). The cards show the same lines.
+- **Each-category leagues: a move's change is category wins** ("+1.6 category wins"), as the card shows it.
 - **Order and length**: the card; then the playoff chance and projected wins in one line; the seed and title chances; the move before → after when one was asked; at most 2-3 notes. No closing summary.
-- **Schedule not final: first.** When `schedule_incomplete` is true, the first line names the remaining weeks (from `per_week`) whose NBA schedule still has games with a team to be announced, so some game counts may be low.
+- **Schedule not final: first.** When `schedule_incomplete` is true, the first line names the remaining weeks (from `per_week`) with games still TBD, in one line: "Some games still TBD: game counts may be low."
 - Say chances, never "safe" or "doomed".
 - **Notes that may apply** (one short line each): no standings read (only projected wins); `tiebreak_decides_pct` large (the tiebreaker matters; quote it as the league states it); weeks on an assumed schedule (rougher); an OUT player with no return date (`out_no_date`: both numbers, each with the return it assumes); names not found or ambiguous.
 - **Do not add advice of your own** (which category to give up, who to target): only what the script measured. A punt is never recommended.

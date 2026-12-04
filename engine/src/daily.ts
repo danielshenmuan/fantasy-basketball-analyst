@@ -240,7 +240,7 @@ export interface MoveTiming {
   today: boolean;
   /** Games of the dropped player that waiting keeps (lost if the move is made today). */
   games_kept: number;
-  /** "Make the move today", "No rush: make the move after tonight's games, by Mon Dec 7. Waiting keeps 1 game.", ... */
+  /** "Do today", "Do after tonight's games", "Do after Sat Dec 12's games", "Do by Mon Dec 7" (issue #65). */
   text: string;
   /** With games kept (moves only): the same move made today, and its change against the best timing (negative: what moving today costs). */
   if_today?: { week_win_pct: number; delta_points: number; delta_categories?: number };
@@ -267,11 +267,8 @@ export function moveTiming(drop: { dates: Map<string, number> } | null, start: s
   const when = (x: string) => (x === asOf ? "tonight's games" : `${dayName(x)}'s games`);
   // A later plan step swaps out the plan's own streamer: his games before the swap are his part of the plan, not games kept by waiting.
   const n = swap ? 0 : kept.length;
-  const text = today
-    ? "Make the move today."
-    : after
-      ? `No rush: make the move ${after === by ? `on ${dayName(by)}, after that day's games` : `after ${when(after)}, by ${dayName(by)}`}.${n > 0 ? ` Waiting keeps ${n} game${n === 1 ? "" : "s"}.` : ""}`
-      : `No rush: make the move any day by ${dayName(by)}.`;
+  // Issue #65: a short instruction. `by`, `after` and `games_kept` carry the rest.
+  const text = today ? "Do today" : after ? `Do after ${when(after)}` : `Do by ${dayName(by)}`;
   return { by, ...(after && !today ? { after } : {}), today, games_kept: n, text };
 }
 
@@ -494,7 +491,7 @@ export function runDaily<T>(
     rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never, games_by_day: [], lineup_grid: undefined as never,
     inputs: undefined as never,
   };
-  if (out.rough) notes.push("Less than a third of the lineup's games are left. Luck was measured on whole weeks and scaled down for the part left, so these numbers are rougher.");
+  if (out.rough) notes.push("Late in the week: rougher.");
 
   if (starts.size > 0 || benches.size > 0) {
     // Compare with the same roster and no forced starts or benches.
@@ -842,8 +839,8 @@ export function runDaily<T>(
     // Each step's added player (issue #47): role change and expected totals over the days he plays for you.
     const entryOf = new Map(pool.map((x) => [x.entry.name, x.entry]));
     for (const st of out.stream_plan.steps) { const e = entryOf.get(st.add); if (e) Object.assign(st, pickInfo(e, st.days_played)); }
-    notes.push(`A streamer is added ${top[0] && !top[0].timing.today ? "on the day shown (`timing`)" : "now"} and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.`);
-    if (s.adds_left === 0) notes.push("You have no adds left this week: these are shown for information only.");
+    notes.push(`A streamer is added ${top[0] && !top[0].timing.today ? "on the day shown" : "now"} and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.`);
+    if (s.adds_left === 0) notes.push("No adds left.");
   }
   return out;
 }
@@ -1010,12 +1007,12 @@ function streamPlan(p: {
 
 /** How a daily-lock league's moves are scored, in the owner's words (#40). Shown in the trade and waiver assumptions. */
 export const DAILY_MOVES_NOTE = (slots: number, slotList?: string[]) =>
-  `This league sets lineups daily (league.lineup_lock), so each move is scored day by day: there is no fixed starter/bench line. ` +
+  `This league sets lineups daily, so each move is scored day by day: there is no fixed starter/bench line. ` +
   `Each day the players placed in the counted slots (your ${slots} starters${slotList ? `, by the league's slots ${slotList.join(" ")} and each player's positions` : ""}) count, and nobody else does that day: ` +
   `a bench player counts on days when he is placed in a counted slot because a player ahead of him has no game. Typical opponents are fielded the same way (positions ignored for them). ` +
   `Because every rostered player can count, roster spots matter: a side left with more players than the league's roster spots drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers.`;
 export const DAILY_FALLBACK_NOTE =
-  "This league sets lineups daily (league.lineup_lock), but the data has no day-by-day NBA schedule for these weeks, so moves are scored with the weekly model (each lineup player's games all week; a bench player counts for nothing). Pass schedule_days to score them day by day.";
+  "This league sets lineups daily, but the data has no day-by-day NBA schedule for these weeks, so moves are scored with the weekly model (each lineup player's games all week; a bench player counts for nothing).";
 
 /**
  * The days of the week starting `start` for a daily-lock league: each player's game days with their weight (injury windows and

@@ -145,6 +145,6 @@ describe("roto standings card", () => {
     expect(html).not.toMatch(/gradient|box-shadow/);
   });
   test("estimated shooting totals are a note, as on the other roto cards", () => {
-    expect(run(input(false)).standings_card!.notes).toEqual(["Shooting totals so far are estimated from the league's percentages."]);
+    expect(run(input(false)).standings_card!.notes).toEqual(["Shooting so far: estimated."]);
   });
 });
