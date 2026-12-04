@@ -1,5 +1,5 @@
 import type { NameResult, PlayerGames, PlayerRef, Scenario } from "./analyze";
-import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, type Availability } from "./availability";
+import { addDays, availabilityFromHost, DEFAULT_RAMP, gameWeights, gamesWithAvailability, type Availability } from "./availability";
 import { assignLineup, parsePositions, pickLineup, slotCount, type Slots } from "./lineup";
 import type { Entry } from "./moves";
 import { resolvePlayer, type Snapshot } from "./snapshot";
@@ -82,7 +82,7 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     const e = ctx.estimated.get(hit.player.id);
     if (!e) continue;
     const scen = scenarioById.get(hit.player.id);
-    const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp));
+    const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
     // A scenario with no out_from that returns after the week ends loses the whole week, including days already past.
     const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate! > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
@@ -95,7 +95,13 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     } else if (av) ctx.assumptions.push(`${hit.player.name}: no schedule for this week, so his injury window is not applied.`);
     if (scen) note = `YOUR ASSUMPTION (not a measured fact): ${scen.returns ? `back ${scen.returns}` : scen.out_until ? `out through ${scen.out_until}` : "out for the week"}${av?.ramp ? `, output ${Math.round(av.ramp.share * 100)}% for his first ${av.ramp.games} games back (also an assumption)` : ""}`;
     else if (host.flag) note = host.flag;
-    const left = ctx.leftFor ? (teamGames > 0 ? ctx.leftFor(e.team) * (games / teamGames) : 0) : 0;
+    let left = ctx.leftFor ? (teamGames > 0 ? ctx.leftFor(e.team) * (games / teamGames) : 0) : 0;
+    if (ctx.leftFor && av && ctx.weekStart && teamGames > 0) {
+      // Issue #56: with a day-by-day schedule, his games left are his team's last `games_left` games as he plays them (an injury
+      // window that covers the rest of the period leaves none), so the count matches the host's "Remaining".
+      const g = gameWeights(ctx.snapshot, e.team, ctx.weekStart, teamGames, av, ctx.weekEnd);
+      if (!g.approximate) left = g.games.slice(Math.max(0, g.games.length - ctx.leftFor(e.team))).reduce((u, x) => u + x.w, 0);
+    }
     rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL", lost, note, av });
   }
   const missing = names.filter((n) => n.status !== "matched").length;

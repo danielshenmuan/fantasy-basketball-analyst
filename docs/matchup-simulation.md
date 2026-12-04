@@ -138,7 +138,7 @@ A roster player whose host status is one the league lets into an IL slot moves t
 
 ## Injury windows and scenarios
 
-A player is out from a day until a return day (or for the whole horizon). Games on those days are lost, using the day-by-day schedule (spread evenly over the week and flagged when only weekly counts exist). After a return the first 3 games count at 80% of normal output: an assumption, not measured, user-adjustable; the real figure can be measured if game logs are added. A host OUT tag with no date means out for the rest of this week and back next week (flagged); GTD/DTD counts as playing. Statuses are read live each run and never stored.
+A player is out from a day until a return day (or for the whole horizon). Games on those days are lost, using the day-by-day schedule (spread evenly over the week and flagged when only weekly counts exist). After a return the first 3 games count at 80% of normal output: an assumption, not measured, user-adjustable; the real figure can be measured if game logs are added. A host OUT tag with no date means out for the rest of this week and back next week (flagged); in a matchup period longer than a week (NBA Cup, All-Star) it means out for the rest of the matchup, back the day after the period ends, and the flag names that day (issue #56: "counted out for this matchup (through Dec 13)"). Matchup, daily lineups, streaming and waivers use this; trades and the outlook keep the #52 rule and score both readings. With `so_far.games_left`, an injured player's games left are his team's last games as he plays them, so the count matches the host's "Remaining". GTD/DTD counts as playing. Statuses are read live each run and never stored.
 
 ## Daily lineups and streaming
 

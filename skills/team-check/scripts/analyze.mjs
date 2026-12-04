@@ -771,13 +771,15 @@ function gamesWithAvailability(snapshot, team, weekStart, teamGames, av, weekEnd
   const sum = games.reduce((s, g) => s + g.w, 0);
   return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
 }
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var shortDate = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var nextMonday = (asOf) => addDays(asOf, 7 - (new Date(asOf + "T00:00:00Z").getUTCDay() + 6) % 7);
 var OUT_A_MONTH_DAYS = 28;
 var outNoDate = (tag, returnDate) => {
   const t = (tag ?? "").trim().toUpperCase();
   return !returnDate && (t === "OUT" || t === "O" || t === "INJ" || t === "IL");
 };
-function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP) {
+function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period) {
   const t = (tag ?? "").trim().toUpperCase();
   if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY")
     return { flag: `${t}: counted as playing (status as read from the league page)` };
@@ -785,6 +787,9 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP) {
     return {};
   if (returnDate)
     return { av: { outFrom: asOf, returnDate, ...ramp ? { ramp } : {} } };
+  if (period && period.start <= asOf && period.end >= asOf && addDays(period.end, 1) > nextMonday(asOf)) {
+    return { av: { outFrom: asOf, returnDate: addDays(period.end, 1), ...ramp ? { ramp } : {}, assumedReturn: true }, flag: `OUT, no return date: counted out for this matchup (through ${shortDate(period.end)})` };
+  }
   const next = nextMonday(asOf);
   return { av: { outFrom: asOf, returnDate: next, ...ramp ? { ramp } : {}, assumedReturn: true }, flag: "OUT with no return date: counted as out for the rest of this week and back next week (assumption)" };
 }
@@ -948,8 +953,8 @@ function buildMatchupCard(o, c) {
   return card;
 }
 var esc = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var short = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var short = (d) => `${MONTHS2[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var num = (x) => Number.isInteger(x) ? String(x) : x.toFixed(1);
 var CSS = `
 .fa-card{--fa-bg:var(--color-background-primary,#ffffff);--fa-soft:var(--color-background-secondary,#f4f4f1);--fa-text:var(--color-text-primary,#1f1f1d);--fa-muted:var(--color-text-secondary,#6b6a66);--fa-line:var(--color-border-tertiary,#e3e2dd);--fa-win:var(--color-text-success,#2e7d4f);--fa-loss:var(--color-text-danger,#c0392b);--fa-even:var(--color-text-tertiary,#a3a29c);--fa-today:var(--color-text-info,#2f6fb5);
@@ -2329,8 +2334,8 @@ var LABEL = {
   out: "Out",
   set: "In your set lineup"
 };
-var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var short2 = (d) => `${MONTHS2[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var MONTHS3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var short2 = (d) => `${MONTHS3[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var BLOCK = (n) => n <= 14 ? n : 7;
 function renderLineupCard(card) {
   const h = card.header;
@@ -2462,10 +2467,10 @@ function buildWaiverStreamingCard(o, c) {
   };
 }
 var WEEKDAYS3 = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-var MONTHS3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var MONTHS4 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 var day = (d) => {
   const t = new Date(d + "T00:00:00Z");
-  return `${WEEKDAYS3[t.getUTCDay()]} ${MONTHS3[t.getUTCMonth()]} ${t.getUTCDate()}`;
+  return `${WEEKDAYS3[t.getUTCDay()]} ${MONTHS4[t.getUTCMonth()]} ${t.getUTCDate()}`;
 };
 var weekday = (d) => WEEKDAYS3[new Date(d + "T00:00:00Z").getUTCDay()];
 var dir2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
@@ -3238,7 +3243,7 @@ function resolveSide(list, label, side, ctx) {
     if (!e)
       continue;
     const scen = scenarioById.get(hit.player.id);
-    const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp));
+    const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
     const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
     const teamGames = ctx.gamesFor(e.team);
@@ -3255,7 +3260,12 @@ function resolveSide(list, label, side, ctx) {
       note = `YOUR ASSUMPTION (not a measured fact): ${scen.returns ? `back ${scen.returns}` : scen.out_until ? `out through ${scen.out_until}` : "out for the week"}${av?.ramp ? `, output ${Math.round(av.ramp.share * 100)}% for his first ${av.ramp.games} games back (also an assumption)` : ""}`;
     else if (host.flag)
       note = host.flag;
-    const left = ctx.leftFor ? teamGames > 0 ? ctx.leftFor(e.team) * (games / teamGames) : 0 : 0;
+    let left = ctx.leftFor ? teamGames > 0 ? ctx.leftFor(e.team) * (games / teamGames) : 0 : 0;
+    if (ctx.leftFor && av && ctx.weekStart && teamGames > 0) {
+      const g = gameWeights(ctx.snapshot, e.team, ctx.weekStart, teamGames, av, ctx.weekEnd);
+      if (!g.approximate)
+        left = g.games.slice(Math.max(0, g.games.length - ctx.leftFor(e.team))).reduce((u, x) => u + x.w, 0);
+    }
     rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL", lost, note, av });
   }
   const missing = names.filter((n) => n.status !== "matched").length;
@@ -3758,7 +3768,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, engine, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
   const season = seasonSetup(input, snapshot, env, mk);
   horizonWording(assumptions, season);
-  return { env, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions };
+  return { env, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 var ZERO_BASE = () => ({
   minutes: 0,
@@ -5288,8 +5298,8 @@ function buildOutlookCard(o, inp, c) {
   return card;
 }
 var esc2 = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-var MONTHS4 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var short3 = (d) => `${MONTHS4[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var MONTHS5 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var short3 = (d) => `${MONTHS5[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var one = (x) => Number.isInteger(x) ? String(x) : x.toFixed(1);
 var dirClass2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
 var OUTLOOK_CSS = `
@@ -6151,7 +6161,7 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
   const season = seasonSetup(input, snapshot, env, mk);
   horizonWording(assumptions, season);
-  return { env, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
+  return { env, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 function dailyMoves(input, snapshot, scheduled, assumptions) {
   if (input.league.lineup_lock !== "daily")
@@ -6177,7 +6187,7 @@ function resolveList(list, snapshot, estimated, names, suffix = "", ctx) {
         const positions = parsePositions(r.positions);
         let avail;
         if (ctx) {
-          const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : ctx.ramp ?? DEFAULT_RAMP);
+          const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : ctx.ramp ?? DEFAULT_RAMP, ctx.period);
           avail = h.av;
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`))
             ctx.notes.push(`${hit.player.name}: ${h.flag}`);
@@ -6306,7 +6316,7 @@ function waiverWith(input, snapshot, st, status) {
   const notes = [];
   const asOf = asOfOf(input, snapshot);
   const plan = planIL(input, w.il_open);
-  const ctx = { asOf, ramp: input.ramp, notes };
+  const ctx = { asOf, ramp: input.ramp, notes, ...st.firstPeriod ? { period: st.firstPeriod } : {} };
   const roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
   const mine = new Set(roster.map((p) => p.id));
   const avail = resolveAvailability(input.availability, snapshot.players);

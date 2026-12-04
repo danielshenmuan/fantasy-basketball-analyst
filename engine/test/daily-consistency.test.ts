@@ -22,9 +22,13 @@ import { CONSISTENCY_POINTS } from "../src/daily";
  */
 const snapshot = fx.snapshot as unknown as Snapshot;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const run = (k: keyof typeof fx.requests, change?: (r: any) => void) => {
+const run = (k: keyof typeof fx.requests, change?: (r: any) => void, oldRule = true) => {
   const r = JSON.parse(JSON.stringify(fx.requests[k]));
   r.schedule_days = fx.schedule_days;
+  // The table was taken with the rule of the time: OUT with no return date back on the calendar Monday (Dec 7). Issue #56 made
+  // it "out for this matchup" in a two-week period; the date is pinned here so these tests keep checking the consistency.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  if (oldRule) for (const x of [...r.roster, ...(r.matchup.opponent ?? [])] as any[]) if (x.injury === "OUT" && !x.return_date) x.return_date = "2026-12-07";
   change?.(r);
   return (analyzeLeague(r, snapshot) as { matchup: MatchupOutput }).matchup;
 };
@@ -33,7 +37,8 @@ describe("issue #46: the table, reproduced", () => {
   const rows = (["no_move", "streamer_swap", "guard_swap"] as const).map((k) => run(k));
   test("weekly and daily week win chances", () => {
     // On the three-season values of the issue: weekly 39 / 45 / 42, daily 32 / 48 / 45. On current form (#45):
-    expect(rows.map((m) => m.week_win_pct)).toEqual([29, 29, 29]);
+    // 29 before issue #56: an injured player's games left were his share of the team's (2.88 for Player 143), now his real ones (2.4).
+    expect(rows.map((m) => m.week_win_pct)).toEqual([28, 28, 28]);
     expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([21, 27, 33]);
   });
   test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
@@ -97,7 +102,7 @@ describe("issue #46: games already in the live score are not counted again", () 
   });
   test("consistent with the weekly number (before the fix: 26% held to the weekly lineups vs 32% weekly, headline 24%)", () => {
     const c = d.compare_with_weekly;
-    expect(c.weekly_week_win_pct).toBe(22);   // 32 on the three-season values, before #45
+    expect(c.weekly_week_win_pct).toBe(21);   // 32 on the three-season values, before #45; 22 before #56 (games left of injured players)
     expect(c.consistent).toBe(true);
     expect(d.baseline_week_win_pct).toBe(18); // 28 before #45
   });
@@ -134,5 +139,19 @@ describe("issue #46: streaming moves and plan steps carry their category changes
       r.matchup.daily.stream.candidates = r.matchup.daily.stream.candidates.slice(0, 3);
     });
     for (const x of m.daily!.streaming!.moves) { expect(typeof x.expected_points_delta).toBe("number"); expect(x.categories_delta_points).toBeUndefined(); }
+  });
+});
+
+describe("issue #56: the same live matchup with OUT and no return date counted out for the whole period", () => {
+  const pinned = run("no_move").daily!, now = run("no_move", undefined, false);
+  test("Player 143 (OUT, no date) is out through Dec 13: his three games Dec 7-13 are no longer counted", () => {
+    const row = now.rosters.you.find((x) => x.name === "Player 143")!;
+    expect(row.games_left).toBe(0);
+    expect(row.note).toBe("OUT, no return date: counted out for this matchup (through Dec 13)");
+    // The issue: the engine showed 34 games left and Yahoo 31; the difference was his games after Dec 7.
+    expect(pinned.inputs.games_left.you - now.daily!.inputs.games_left.you).toBeGreaterThan(2);
+  });
+  test("assists, the swing category, drop with him out (the issue: 22% to 4%)", () => {
+    expect(now.daily!.categories_pct!.AST!).toBeLessThan(pinned.categories_pct!.AST! - 20);
   });
 });

@@ -989,6 +989,8 @@ export interface MoveSetup {
   gamesSource: "schedule" | "assumed";
   scheduleIncomplete: boolean;
   assumptions: string[];
+  /** Issue #56: the last day of the first matchup period (its first and last day) when it is longer than a week (an OUT tag with no date is out through it). */
+  firstPeriod?: { start: string; end: string };
 }
 
 export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomplete: boolean; note: string }
@@ -1075,7 +1077,7 @@ function moveSetup(
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
   const season = seasonSetup(input, snapshot, env, mk);
   horizonWording(assumptions, season);
-  return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
+  return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }
 
 /**
@@ -1097,7 +1099,7 @@ export function dailyWording(assumptions: string[], slots: number, slotList?: st
   assumptions.push(DAILY_MOVES_NOTE(slots, slotList));
 }
 
-export interface ResolveCtx { asOf: string; ramp?: { games: number; share: number } | false; notes: string[] }
+export interface ResolveCtx { asOf: string; ramp?: { games: number; share: number } | false; notes: string[]; /** Issue #56: a matchup period longer than a week. */ period?: { start: string; end: string } }
 
 export function resolveList(
   list: PlayerRef[], snapshot: Snapshot, estimated: Map<number, Entry>, names: NameResult[], suffix = "", ctx?: ResolveCtx,
@@ -1112,7 +1114,7 @@ export function resolveList(
         const positions = parsePositions(r.positions);
         let avail: Entry["avail"];
         if (ctx) {
-          const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : (ctx.ramp ?? DEFAULT_RAMP));
+          const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : (ctx.ramp ?? DEFAULT_RAMP), ctx.period);
           avail = h.av;
           // A player listed twice (the other roster and the trade's get list) is noted once.
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`)) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
@@ -1242,7 +1244,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const notes: string[] = [];
   const asOf = asOfOf(input, snapshot);
   const plan = planIL(input, w.il_open);
-  const ctx: ResolveCtx = { asOf, ramp: input.ramp, notes };
+  const ctx: ResolveCtx = { asOf, ramp: input.ramp, notes, ...(st.firstPeriod ? { period: st.firstPeriod } : {}) };
   const roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
   const mine = new Set(roster.map((p) => p.id));
   const avail = resolveAvailability(input.availability, snapshot.players);

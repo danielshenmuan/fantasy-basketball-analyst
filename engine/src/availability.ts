@@ -70,6 +70,9 @@ export function gamesWithAvailability(snapshot: Snapshot, team: string | undefin
   return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Dec 13" for 2026-12-13. */
+export const shortDate = (d: string) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 /** Monday after `asOf` (YYYY-MM-DD): where an OUT player with no return date is assumed back by default. */
 export const nextMonday = (asOf: string): string => addDays(asOf, 7 - ((new Date(asOf + "T00:00:00Z").getUTCDay() + 6) % 7));
 /** Issue #52: the "out a month" reading of an OUT tag with no return date, in days from today. */
@@ -83,11 +86,20 @@ export const outNoDate = (tag: string | undefined, returnDate: string | undefine
 /** Build the availability of a player the host tags OUT, per the rules agreed in grilling (Q12c). */
 export function availabilityFromHost(
   tag: string | undefined, returnDate: string | undefined, asOf: string, ramp: Availability["ramp"] | null = DEFAULT_RAMP,
+  /**
+   * Issue #56: a matchup period longer than a week that `asOf` falls in. An OUT tag with no date then means out for this matchup:
+   * back the day after the period ends, not the calendar Monday inside it. Omitted for ordinary weeks (the Monday is the same day).
+   */
+  period?: { start: string; end: string },
 ): { av?: Availability; flag?: string } {
   const t = (tag ?? "").trim().toUpperCase();
   if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY") return { flag: `${t}: counted as playing (status as read from the league page)` };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate) return {};
   if (returnDate) return { av: { outFrom: asOf, returnDate, ...(ramp ? { ramp } : {}) } };
+  if (period && period.start <= asOf && period.end >= asOf && addDays(period.end, 1) > nextMonday(asOf)) {
+    // A two-week matchup period (issue #56): out for the rest of this matchup, back after it ends.
+    return { av: { outFrom: asOf, returnDate: addDays(period.end, 1), ...(ramp ? { ramp } : {}), assumedReturn: true }, flag: `OUT, no return date: counted out for this matchup (through ${shortDate(period.end)})` };
+  }
   // OUT with no date: out for the rest of the current week only, back at the start of next week, flagged.
   const next = nextMonday(asOf);
   return { av: { outFrom: asOf, returnDate: next, ...(ramp ? { ramp } : {}), assumedReturn: true }, flag: "OUT with no return date: counted as out for the rest of this week and back next week (assumption)" };

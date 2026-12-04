@@ -79,7 +79,7 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
   - Names not found or ambiguous: ask which player was meant.
   - Adds: "You've used 1 of 4 adds." Nothing about how the free-agent list was built unless asked.
   - The user's own scenario, as theirs: "with Embiid back Thursday, as you said".
-  - An OUT player with no return date: "Counting Embiid as out this week and back next week (no return date)."
+  - An OUT player with no return date: "Counting Embiid as out this week and back next week (no return date)." In a two-week matchup period the engine counts him out for the whole matchup; quote its note: "Embiid: OUT, no return date, counted out for this matchup (through Dec 13)."
   - Anything else the skill marks as changing what a number means (rougher numbers on an assumed schedule, a stale data file, a setting the model does not count).
 - **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "I didn't change anything", "entertainment, not betting advice"; which model or method was used, simulation counts, luck, seeds, run-to-run differences, data sources or dates; your own observations about the run. Read-only behaviour is a rule you follow, not something you announce.
 
