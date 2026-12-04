@@ -25,6 +25,33 @@ Before, every first move was made on the first add day, so the player dropped lo
 
 Measured with the back-test below (same 180 requests, same-day adds, before → after the timing rule): single best add over no moves +7.7 → +8.2 points of week win chance on average (median +7.1 → +7.7); plan over no moves +11.0 → +11.7 (median +10.4 → +11.1); plan over the single best add +3.3 → +3.6; adds used 2.43 → 2.58. These requests start on Monday, when few dropped players have a game before the add's first; mid-week, with a live roster, the timing matters more (in the #57 report the move threw away a game the same night).
 
+## Drop candidates (issue #58)
+
+A streaming move is scored on this matchup only, so on its own it would drop anyone, a star included. Now:
+
+- **The rule.** A roster player may be dropped for a streamer only when his rest-of-season value (the engine's ranking value on the rest-of-season basis, internal and never shown) is at most the streamer's plus `DROP_MARGIN` = 1.5. Players left out for every candidate are listed in `streaming.never_dropped`.
+- **The user's say.** `daily.stream.keep`: players never dropped. `daily.stream.droppable`: when given, the only players who may be dropped (the rule then does not apply).
+- **The injured list.** With the league's `il_slots` and `il_eligible_statuses`, a player out for the rest of the matchup with an eligible status moves to an open IL slot instead (`il` on the move, `drop` null, card: "move X to IL"). When the best drop is such a player and the IL is full: `streaming.il_full`, "IL full (4 of 4): move one back or drop a bench player."
+- **No drop is worth it.** When a streamer would help only by dropping a player who may not be dropped, there is no move and `streaming.no_drop` is set; the card says "No drop is worth it."
+- **What the drop costs.** Each move with a drop carries `drop_cost`: what losing that player costs every week for the rest of the season, the streamer kept in his place, against typical opponents on rest-of-season form over the weeks after this matchup: `week_win_points` (one-win and points leagues) or `delta_categories` (each-category leagues), and `text` ("costs 0.4 categories a week for the rest of the season"; under 0.05 categories or 0.5 points: "costs nothing measurable for the rest of the season"). The card shows it under the move and each alternative.
+
+The margin, measured (`engine/scripts/drop-margin-measure.ts`, 2026-12-04 snapshot): four drafted 12-team leagues of 13-player rosters, three rosters each, every roster player against every fourth of the next 40 free agents, 1,560 pairs; the cost of the drop a week for the rest of the season by the value gap (roster player minus streamer):
+
+| Value gap | Pairs | Week win points, median (p25 / p75) | Categories a week, median (p25 / p75) |
+|---|---|---|---|
+| 0 to 0.5 | 65 | 2.0 (-0.6 / 3.7) | 0.06 (-0.02 / 0.14) |
+| 0.5 to 1 | 150 | 1.9 (0.4 / 4.2) | 0.07 (0.01 / 0.14) |
+| 1 to 1.5 | 179 | 2.4 (0.5 / 4.2) | 0.08 (0.02 / 0.14) |
+| 1.5 to 2 | 178 | 2.8 (0.9 / 4.7) | 0.10 (0.04 / 0.16) |
+| 2 to 2.5 | 180 | 3.1 (1.2 / 5.0) | 0.11 (0.04 / 0.16) |
+| 2.5 to 3 | 151 | 4.0 (1.9 / 6.1) | 0.14 (0.07 / 0.22) |
+| 3 to 4 | 215 | 4.9 (3.5 / 6.5) | 0.17 (0.12 / 0.23) |
+| 4 to 5 | 156 | 6.4 (4.1 / 8.1) | 0.22 (0.14 / 0.26) |
+| 5 to 7 | 161 | 7.7 (5.3 / 10.4) | 0.27 (0.19 / 0.35) |
+| over 7 | 125 | 12.0 (9.1 / 14.9) | 0.41 (0.32 / 0.55) |
+
+Up to a gap of 1.5 the cost stays at the level of near-equal pairs (noise and roster fit); above it, it climbs with the gap, and from 2.5 even the 25th percentile is clearly a cost. 1.5 keeps every drop that is a wash for the season and leaves out the ones that are not; `drop_cost` then shows what each allowed drop still costs.
+
 ## Measurement (2025-26, 18 weeks, 180 requests)
 
 Script: `engine/scripts/stream-plan-backtest.ts` (the real engine on a snapshot built per week from the calibration back-test's game export). Weeks: every full week from the sixth (18 weeks, 2025-11-24 to 2026-04-06). Each week, players with 15+ games before it, averaged over those games. A 10-team, 13-player league drafted snake-style by pre-week value (each pick among the best 3 left). **No real free-agent lists exist for 2025-26, so the pool is built by rule: everyone outside the 130 rostered players, ranked by the same pre-week value; the candidates are the best 15 of them whose team plays that week.** Each team plays the next (1-2, 3-4, ...), both sides get a request: as of Monday, 10 lineup slots, standard nine, both rosters fielded day by day, 4 adds left, same-day adds, 10,000 simulated weeks. The schedule is the days teams really played.

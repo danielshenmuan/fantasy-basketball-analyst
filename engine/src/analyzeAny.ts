@@ -6,7 +6,7 @@ import {
   asOfOf, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
-  playersBasis, testPool,
+  playersBasis, testPool, injuredList,
 } from "./analyze";
 import { anyStatusOps, classifyWith, DEFAULT_TEST_ADDS, type AnyStatusSide, type CategoryStatus } from "./catstatus";
 import { resolveAvailability } from "./pool";
@@ -16,6 +16,7 @@ import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
+import { afterMatchup, dropGuard, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
@@ -229,7 +230,10 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     const percentile = Math.round((100 * typical0.filter((o) => pointsOf(weights, o.t) < mine).length) / typical0.length);
     out.points = { weights, expected_week_points: Math.round(mine * 10) / 10, percentile, band: band(percentile) };
   }
-  if (input.matchup) out.matchup = runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights);
+  if (input.matchup) out.matchup = runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, (snap) => {
+    const w = { lineup_slots: input.matchup!.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
+    return anyMoveSetup({ ...input, waiver: w, trade: undefined }, snap, codes, estimatedRos, poolRos, engine, seed, "rest_of_season");
+  });
   if (input.waiver || input.trade) {
     // A points league has no categories to punt (issue #38): refuse a stated punt in plain words.
     for (const m of [input.waiver, input.trade]) parsePunt(m?.punt, codes, Boolean(weights));
@@ -287,6 +291,8 @@ const ZERO_BASE = (): BaseTotals => ({
 function runAnyMatchup(
   input: AnalyzeInput, snapshot: Snapshot, codes: string[], estimated: Map<number, Entry>, pool: Entry[], engine: ScoreEngine,
   wk0: { games: Record<string, number>; tbd_slots?: number } | undefined, thisMonday: string, weights?: Weights,
+  /** Issue #58: the rest-of-season move environment for drop costs, on a snapshot seen from the day after this matchup. */
+  rosSetup?: (snap: Snapshot) => MoveSetup,
 ): AnyMatchupOutput {
   const m = input.matchup!;
   const { teams, roster_spots } = input.league;
@@ -455,10 +461,15 @@ function runAnyMatchup(
         return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution, categories: s.categories, ...("categoryTies" in s ? { ties: s.categoryTies } : {}), ...("each" in s && s.each ? { each: s.each } : {}) }) };
       },
     };
+    const guard = m.daily.stream && rosSetup ? () => {
+      const st = rosSetup(afterMatchup(snapshot, mp.period.end));
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated);
+    } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),
       me: me.res, weekStart, ...(mp.long ? { weekEnd: mp.period.end } : {}), lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin,
       ...(sf?.games_left ? { gamesLeft: leftFor } : {}), ...(sf ? { live: { you: sf.you, opponent: sf.opponent } } : {}),
+      ...(guard ? { guard } : {}), il: injuredList(input, snapshot),
     });
   }
   if (mp.long) assumptions.push(PERIOD_LUCK_NOTE(mp.period));

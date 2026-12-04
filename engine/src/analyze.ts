@@ -6,6 +6,7 @@ import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, type SnapshotWeek } from "./snapshot";
+import { afterMatchup, dropGuard, DROP_COST_WEEKS } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
@@ -23,7 +24,7 @@ import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-stream
 import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { buildWaiverCard } from "./card-waiver";
-import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
+import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine, type IlInfo } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
@@ -906,10 +907,17 @@ function runMatchup(
         return { win: s.weekWin, distribution: s.distribution, categories: s.categories, ties: s.categoryTies, ...(s.each ? { each: s.each } : {}) };
       },
     };
+    // Issue #58: drops are checked against the rest of the season, on the weeks after this matchup.
+    const guard = m.daily.stream ? () => {
+      const w = { lineup_slots: m.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
+      const st = moveSetup({ ...input, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated);
+    } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),
       me: me.res, weekStart, ...(mp.long ? { weekEnd: mp.period.end } : {}), lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin,
       ...(sf?.games_left ? { gamesLeft: leftFor } : {}), ...(sf ? { live: { you: sf.you, opponent: sf.opponent } } : {}),
+      ...(guard ? { guard } : {}), il: injuredList(input, snapshot),
     });
   }
   if (mp.long) assumptions.push(PERIOD_LUCK_NOTE(mp.period));
@@ -1054,7 +1062,7 @@ export function horizonWording(assumptions: string[], season: SeasonSetup | unde
 }
 
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
-function moveSetup(
+export function moveSetup(
   input: AnalyzeInput, common: { lineup_slots?: number; horizon_weeks?: number; weeks?: number },
   snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, basisHorizon: Horizon,
 ): MoveSetup {
@@ -1229,6 +1237,21 @@ export function explainUnranked(u: { add: { name: string; value: number }; reaso
   const drop = u.drop!;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
+}
+
+/**
+ * Issue #58: the injured list for a streaming move. `slots` and `used` (players marked IL); `eligible`: ids of active roster
+ * players whose host status lets them into an IL slot (`league.il_eligible_statuses`, as the league card read them; none when not given).
+ */
+export function injuredList(input: AnalyzeInput, snapshot: Snapshot): IlInfo {
+  const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
+  const eligible = new Set<number>();
+  for (const r of input.roster) {
+    if (r.status === "IL" || !ok.has((r.injury ?? "").trim().toUpperCase())) continue;
+    const h = resolvePlayer(r.name, snapshot.players);
+    if (h.status === "matched") eligible.add(h.player.id);
+  }
+  return { slots: input.league.il_slots ?? 0, used: input.roster.filter((r) => r.status === "IL").length, eligible, known: input.league.il_slots !== undefined };
 }
 
 /**

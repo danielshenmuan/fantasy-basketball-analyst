@@ -10,6 +10,7 @@ import type { DailyWeek, Entry } from "./moves";
 import type { EachCategoryResult, OpponentDays } from "./matchup";
 import { categoryScores, eachOut, r2, type EachCategoryOut } from "./eachcat";
 import { resolvePlayer, type Snapshot } from "./snapshot";
+import { DROP_MARGIN, type DropCost, type DropGuard } from "./dropguard";
 import type { SideResult, SideRow } from "./sideutil";
 
 /**
@@ -54,6 +55,10 @@ export interface DailyInput {
      * on days before today it shows the dropped player as holding the spot only from the day he joined; without it those days are blank.
      */
     acquired?: { name: string; date: string }[];
+    /** Issue #58: players never to drop for a streamer. */
+    keep?: string[];
+    /** Issue #58: the only players who may be dropped for a streamer (instead of the rest-of-season rule). */
+    droppable?: string[];
   };
 }
 
@@ -98,7 +103,13 @@ export interface DailyOutput {
      * `categories_delta_points` (category leagues): the change in each category's win chance, in points, from the same simulated
      * weeks as `week_win_pct` (issue #46). `expected_points_delta` (points leagues): the change in your expected points.
      */
-    moves: ({ add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean; /** Issue #57: when to make the move; the numbers use this timing. */ timing: MoveTiming } & MoveEffect & PickInfo)[];
+    moves: ({ add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean; /** Issue #57: when to make the move; the numbers use this timing. */ timing: MoveTiming } & MoveEffect & PickInfo & DropInfo)[];
+    /** Issue #58: a streamer would help only by dropping a player who may not be dropped (the rule, `keep` or `droppable`): "No drop is worth it." */
+    no_drop?: true;
+    /** Issue #58: the best drop would be a player who is out, but the injured list is full: "IL full (4 of 4): move one back or drop a bench player." */
+    il_full?: string;
+    /** Issue #58: roster players left out as drops for every candidate (rest-of-season value clearly above every streamer's, or `keep`). */
+    never_dropped?: string[];
     /** With `candidate_lists` (issue #48): how the pool was built. For the JSON only. */
     pool?: PoolInfo;
   };
@@ -197,7 +208,7 @@ export interface StreamPlan {
    * added player has a game while he holds the spot. `week_win_pct` and `delta_points`: the week win chance with the plan up to and
    * including this step, and its change from the step before (from no moves for step one).
    */
-  steps: ({ date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; /** Issue #57: when to make this move. `date` is its `by`. */ timing: MoveTiming } & MoveEffect & PickInfo)[];
+  steps: ({ date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; /** Issue #57: when to make this move. `date` is its `by`. */ timing: MoveTiming } & MoveEffect & PickInfo & DropInfo)[];
   /**
    * Every day of the matchup period: who holds the streaming spot (the player step one drops, or null for an open spot, until the
    * first add plays), and how he stands that day. `add`: the name added that day (the day the move is made). Empty with no steps.
@@ -273,6 +284,16 @@ export interface MoveEffect {
  * play or swing (FG% / FT%: his percentage and attempts), to set beside the gap in `category_status`.
  */
 export interface PickInfo { role_change?: RoleChange; expected?: Record<string, number> }
+
+/**
+ * Issue #58: about the player a move takes off the active roster. `il`: he is out for the rest of the matchup and moves to an open
+ * injured-list slot instead of being dropped (`drop` is null). `drop_cost`: what dropping him costs a week for the rest of the
+ * season, the added player kept in his place (rest-of-season form, typical opponents, the weeks after this matchup).
+ */
+export interface DropInfo { il?: string; drop_cost?: DropCost }
+
+/** Issue #58: the injured list as the league page shows it. `eligible`: ids of active players whose status lets them in. */
+export interface IlInfo { slots: number; used: number; eligible: Set<number>; known: boolean }
 
 /** Where one player stands on one day of the lineup grid. */
 export interface LineupCell {
@@ -359,6 +380,10 @@ export function runDaily<T>(
     live?: { you: object; opponent: object };
     /** The matchup's category status (issue #47, standard nine): each pick's expected totals in the categories still live. */
     categoryStatus?: CategoryStatus[];
+    /** Issue #58: the rest-of-season drop guard, built on first use. */
+    guard?: () => DropGuard;
+    /** Issue #58: the injured list. */
+    il?: IlInfo;
   },
 ): DailyOutput {
   const d = m.daily!;
@@ -657,8 +682,30 @@ export function runDaily<T>(
       return { rows: base.map((r) => (r === drop ? keepUntil(r, start) : r)).concat(late), add: late, timing: t, now };
     };
     const quick = Math.min(a.weeks, 2500);
-    const drops: (Row | null)[] = [...base.filter((r) => r.active), ...(s.open_spot ? [null] : [])];
-    const found: { c: Row; drop: Row | null; score: number; m: ReturnType<typeof timed> }[] = [];
+    // Issue #58: who may be dropped. `keep` never; `droppable`, when given, only those; otherwise a player whose rest-of-season
+    // value is at most the streamer's plus DROP_MARGIN. A player out for the rest of the matchup moves to an open IL slot instead.
+    const keepIds = new Set((s.keep ?? []).map(byName));
+    const onlyIds = s.droppable ? new Set(s.droppable.map(byName)) : undefined;
+    let g: DropGuard | undefined;
+    const guard = () => (g ??= a.guard?.());
+    const outRest = (r: Row) => ![...r.dates].some(([x, w]) => w > 0 && x >= playStart);
+    const ilRoom = a.il ? a.il.slots - a.il.used : 0;
+    const ilOut = (r: Row) => Boolean(a.il?.eligible.has(r.entry.id)) && outRest(r);
+    const allowed = (d: Row, c: Entry) => {
+      if (keepIds.has(d.entry.id)) return false;
+      if (onlyIds) return onlyIds.has(d.entry.id);
+      const vd = guard()?.value(d.entry.id), vc = guard()?.value(c.id);
+      return vd === undefined || vc === undefined || vd <= vc + DROP_MARGIN;
+    };
+    type Drop = { row: Row | null; il?: Row };
+    const drops: Drop[] = [
+      // IL moves first: of two equal scores (a player out drops nothing either way), the IL move is kept.
+      ...(ilRoom > 0 ? base.filter((r) => r.active && ilOut(r)).map((r) => ({ row: null, il: r })) : []),
+      ...base.filter((r) => r.active).map((r) => ({ row: r })), ...(s.open_spot ? [{ row: null }] : []),
+    ];
+    const everAllowed = new Set<number>();
+    let bestAny: { drop: Row | null; score: number } | null = null;
+    const found: { c: Row; drop: Row | null; il?: Row; score: number; m: ReturnType<typeof timed> }[] = [];
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
     const pool: { entry: Entry; positions?: string[]; games: string[] }[] = [];
     let simulated = 0;
@@ -674,13 +721,18 @@ export function runDaily<T>(
       pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date) });
       if (row.dates.size === 0) continue;
       simulated++;
-      let best: { drop: Row | null; score: number; m: ReturnType<typeof timed> } | null = null;
-      for (const drop of drops) {
-        const m = timed(drop, row);
+      let best: { drop: Row | null; il?: Row; score: number; m: ReturnType<typeof timed> } | null = null;
+      for (const d of drops) {
+        const ok = d.row === null || allowed(d.row, e);
+        if (d.row && ok) everAllowed.add(d.row.entry.id);
+        // A drop the rule leaves out is still scored once: the IL-full note needs the best drop whatever the rule says.
+        const m = timed(d.row, row);
         const score = scoreOf(evaluate(m.rows, quick, fullGames).outcome);
-        if (!best || score > best.score) best = { drop, score, m };
+        if (!bestAny || score > bestAny.score) bestAny = { drop: d.row, score };
+        if (!ok) continue;
+        if (!best || score > best.score) best = { drop: d.row, ...(d.il ? { il: d.il } : {}), score, m };
       }
-      if (best) found.push({ c: best.m.add, drop: best.drop, score: best.score, m: best.m });
+      if (best) found.push({ c: best.m.add, drop: best.drop, ...(best.il ? { il: best.il } : {}), score: best.score, m: best.m });
     }
     found.sort((x, y) => y.score - x.score);
     const top = found.slice(0, s.top ?? 5).map((f) => {
@@ -692,7 +744,9 @@ export function runDaily<T>(
       const timing: MoveTiming = today
         ? { ...t, if_today: { week_win_pct: Math.round(today.win * 100), delta_points: Math.round((today.win - o.win) * 1000) / 10, ...(today.each && o.each ? { delta_categories: r2(today.each.score - o.each.score) } : {}) } }
         : t;
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing };
+      const cost = f.drop ? guard()?.cost(f.drop.entry.id, f.c.entry.id) : undefined;
+      const info: DropInfo = { ...(f.il ? { il: f.il.entry.name } : {}), ...(cost ? { drop_cost: cost } : {}) };
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing, info };
     }).sort((x, y) => y.score - x.score);
     const live = a.categoryStatus?.filter((x) => x.status !== "decided").map((x) => x.category);
     const pickInfo = (e: Entry, daysPlayed: string[]): PickInfo => ({
@@ -705,10 +759,19 @@ export function runDaily<T>(
       moves: top.map((f) => ({
         add: f.add, drop: f.drop, days_played: f.days_played, week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
-        ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing,
+        ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing, ...f.info,
       })),
       ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
     };
+    {
+      // Issue #58: nothing may be dropped, the IL is full, and the players never dropped.
+      // "No drop is worth it": a streamer would help, but only by dropping a player the rule keeps.
+      const worst = bestAny as { drop: Row | null; score: number } | null;
+      if (found.length === 0 && simulated > 0 && !s.open_spot && worst && worst.score > refScore) out.streaming.no_drop = true;
+      if (a.il?.known && ilRoom <= 0 && worst?.drop && ilOut(worst.drop) && worst.score > refScore) out.streaming.il_full = `IL full (${a.il.used} of ${a.il.slots}): move one back or drop a bench player.`;
+      const never = base.filter((r) => r.active && !everAllowed.has(r.entry.id)).map((r) => r.entry.name);
+      if (simulated > 0 && never.length) out.streaming.never_dropped = never;
+    }
     const acquired = new Map<string, string>();
     for (const x of s.acquired ?? []) {
       if (typeof x?.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(x.date)) throw new Error("daily.stream.acquired needs {name, date} with date as YYYY-MM-DD");
@@ -718,6 +781,12 @@ export function runDaily<T>(
     out.stream_plan = streamPlan({
       ref, refScore, refOutcome, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks, asOf: a.asOf,
       ...(acquired.size ? { acquired } : {}), base,
+      dropInfo: (add) => {
+        const t = top[0]!;
+        if (add === t.f.c) return t.info;
+        const cost = t.f.drop ? guard()?.cost(t.f.drop.entry.id, add.entry.id) : undefined;
+        return { ...(t.info.il ? { il: t.info.il } : {}), ...(cost ? { drop_cost: cost } : {}) };
+      },
       evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
     });
     // Each step's added player (issue #47): role change and expected totals over the days he plays for you.
@@ -776,6 +845,8 @@ function streamPlan(p: {
   /** Issue #57: the days each of your players joined the roster (the host's transaction date), when given. */
   acquired?: Map<string, string>;
   base: Row[];
+  /** Issue #58: the first step's IL move or drop cost, for the player it adds. */
+  dropInfo: (add: Row) => DropInfo;
   addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
   pool: { entry: Entry; positions?: string[]; games: string[] }[]; quick: number; weeks: number;
   evaluate: (rows: Row[], weeks: number) => DailyOutcome; pickDay: (rows: Row[], date: string) => Row[];
@@ -852,6 +923,7 @@ function streamPlan(p: {
       date: dayOf(x.start), add: x.c.entry.name, drop: holder ? holder.entry.name : null,
       days_played: [...x.c.dates.keys()].filter((d) => d >= x.start && (end === undefined || d < end)).sort(),
       week_win_pct: Math.round(outcome.win * 100), delta_points: r1(outcome.win - prev.win), timing, ...effectOf(outcome, prev.outcome),
+      ...(i === 0 ? p.dropInfo(x.c) : {}),
     });
     prev = { win: outcome.win, outcome };
   }
