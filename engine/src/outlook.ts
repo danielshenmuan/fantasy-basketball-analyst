@@ -53,6 +53,11 @@ export interface OutlookOutput extends OutlookSummary {
   final_wins_pct: Record<string, number>;
   move?: { label: string; expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number };
   tiebreaker?: string;
+  /**
+   * Issue #52: your players tagged OUT with no return date. The numbers above assume each back next week (`back_next_week`);
+   * `if_out_a_month` plays the season out with them back on `out_a_month`. A return date in the request replaces both.
+   */
+  out_no_date?: { players: string[]; back_next_week: string; out_a_month: string; if_out_a_month: { expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; move?: OutlookOutput["move"] } };
   assumptions: string[];
   /** The numbers the outlook card shows (card-outlook.ts). Set by the analyzer. */
   card?: import("./card-outlook").OutlookCard;

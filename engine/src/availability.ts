@@ -70,6 +70,16 @@ export function gamesWithAvailability(snapshot: Snapshot, team: string | undefin
   return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
 }
 
+/** Monday after `asOf` (YYYY-MM-DD): where an OUT player with no return date is assumed back by default. */
+export const nextMonday = (asOf: string): string => addDays(asOf, 7 - ((new Date(asOf + "T00:00:00Z").getUTCDay() + 6) % 7));
+/** Issue #52: the "out a month" reading of an OUT tag with no return date, in days from today. */
+export const OUT_A_MONTH_DAYS = 28;
+/** True for a host tag that means out, given with no return date. */
+export const outNoDate = (tag: string | undefined, returnDate: string | undefined): boolean => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return !returnDate && (t === "OUT" || t === "O" || t === "INJ" || t === "IL");
+};
+
 /** Build the availability of a player the host tags OUT, per the rules agreed in grilling (Q12c). */
 export function availabilityFromHost(
   tag: string | undefined, returnDate: string | undefined, asOf: string, ramp: Availability["ramp"] | null = DEFAULT_RAMP,
@@ -79,6 +89,6 @@ export function availabilityFromHost(
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate) return {};
   if (returnDate) return { av: { outFrom: asOf, returnDate, ...(ramp ? { ramp } : {}) } };
   // OUT with no date: out for the rest of the current week only, back at the start of next week, flagged.
-  const next = addDays(asOf, 7 - ((new Date(asOf + "T00:00:00Z").getUTCDay() + 6) % 7));
+  const next = nextMonday(asOf);
   return { av: { outFrom: asOf, returnDate: next, ...(ramp ? { ramp } : {}), assumedReturn: true }, flag: "OUT with no return date: counted as out for the rest of this week and back next week (assumption)" };
 }

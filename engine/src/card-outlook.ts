@@ -44,6 +44,8 @@ export interface OutlookCard {
     playoff?: { before: number; after: number; delta: number };
     title?: { before: number; after: number; delta: number };
   };
+  /** Issue #52: your players tagged OUT with no return date: the headline assumes them back next week; the same numbers with them out a month. */
+  out_a_month?: { players: string[]; back_next_week: string; return_date: string; projected_wins: number; make_pct?: number; title_pct?: number };
   /** Only notes that change what a number means. */
   notes: string[];
 }
@@ -117,6 +119,13 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
       ],
     };
   }
+  if (o.out_no_date) {
+    const x = o.out_no_date, a = x.if_out_a_month;
+    card.out_a_month = {
+      players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, projected_wins: a.expected_final_wins,
+      ...(a.playoffs_make_pct !== undefined ? { make_pct: a.playoffs_make_pct } : {}), ...(a.title_pct !== undefined ? { title_pct: a.title_pct } : {}),
+    };
+  }
   if (o.move) {
     const m = o.move;
     card.move = {
@@ -149,6 +158,7 @@ const OUTLOOK_CSS = `
 .fa-card .fa-wk b{display:block;font-weight:500;font-size:15px;font-variant-numeric:tabular-nums}
 .fa-card .fa-wk.fa-wk-win{background:var(--fa-win-bg)}.fa-card .fa-wk.fa-wk-win b{color:var(--fa-win)}
 .fa-card .fa-wk.fa-wk-loss{background:var(--fa-loss-bg)}.fa-card .fa-wk.fa-wk-loss b{color:var(--fa-loss)}
+.fa-card .fa-assume{font-size:13px;color:var(--fa-muted);margin:-6px 0 16px}
 .fa-card .fa-move{border-top:1px solid var(--fa-line);margin-top:16px;padding-top:12px}
 .fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
 .fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
@@ -160,16 +170,20 @@ export function renderOutlookCard(card: OutlookCard): string {
   const h = card.header;
   const where = [h.record, h.standing].filter(Boolean).join(", ");
   let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(where)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  // Issue #52: OUT with no return date, stated right under the numbers it changes.
+  const oa = card.out_a_month;
+  const assume = oa ? `<div class="fa-assume">${esc(oa.players.join(", "))}: OUT, no return date. Assumes back ${short(oa.back_next_week)}. Out a month (back ${short(oa.return_date)}): ` +
+    [...(oa.make_pct !== undefined ? [`playoffs ${one(oa.make_pct)}%`] : []), `${one(oa.projected_wins)} projected wins`, ...(oa.title_pct !== undefined ? [`title ${one(oa.title_pct)}%`] : [])].join(", ") + `.</div>` : "";
   const p = card.playoffs;
   if (p) {
     html += `<div class="fa-hl"><div><div class="fa-big">${one(p.make_pct)}%</div><div class="fa-label">Chance to make the playoffs</div></div>` +
       `<div><div class="fa-mid">${one(card.projected_wins)}</div><div class="fa-label">Projected wins</div></div></div>`;
     const sub = [...(p.bye_pct !== undefined ? [`<span>Bye <b>${one(p.bye_pct)}%</b></span>`] : []), `<span>Title <b>${one(p.title_pct)}%</b></span>`];
-    html += `<div class="fa-sub">${sub.join("")}</div>`;
+    html += `<div class="fa-sub">${sub.join("")}</div>${assume}`;
     html += `<div class="fa-rowlabel">Chance of each seed</div><div class="fa-rows fa-seeds">${p.seeds.map((s) =>
       `<span>${esc(s.label)}</span><div class="fa-track"><div class="fa-fill fa-${s.in ? "win" : "loss"}" style="width:${Math.max(0, Math.min(100, s.pct))}%"></div></div><span class="fa-pct">${one(s.pct)}%</span>`).join("")}</div>`;
   } else {
-    html += `<div class="fa-big">${one(card.projected_wins)}</div><div class="fa-label">Projected wins</div><div class="fa-sub"></div>`;
+    html += `<div class="fa-big">${one(card.projected_wins)}</div><div class="fa-label">Projected wins</div><div class="fa-sub"></div>${assume}`;
   }
   if (card.weeks.length) {
     const typ = card.weeks.some((w) => w.typical);

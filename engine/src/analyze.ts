@@ -9,14 +9,14 @@ import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, ty
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, splitsFor, type Horizon, type PlayerBasis } from "./recent";
-import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
+import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type SearchStats, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
   type DraftablePlayer, type WeeklyPlayer, type WeeklyTotals,
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
-import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } from "./availability";
+import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outNoDate } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
@@ -25,7 +25,7 @@ import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardCon
 import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
-import { runOutlook, type OutlookOutput, type WeekWin } from "./outlook";
+import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
 
@@ -37,7 +37,10 @@ export interface PlayerRef {
   positions?: string | string[];
   /** The host's injury tag for him ("OUT", "GTD", "DTD", ...), read from the league page when the model runs. */
   injury?: string;
-  /** Day he is expected back (YYYY-MM-DD), when the host shows one. */
+  /**
+   * Day he is expected back (YYYY-MM-DD): the host's estimated return, or one the user gives from the news. For a player tagged
+   * OUT without it, trades and the outlook are scored both ways: back next week and out a month (issue #52).
+   */
   return_date?: string;
   /** Trades (issue #50): the host's overall rank for him and his percent rostered (0-100), read with the rosters. Only the veto-risk note uses them. */
   rank?: number;
@@ -249,7 +252,18 @@ export interface TradeOutput {
   injury_notes: string[];
   you?: TradeSide;
   other_team?: TradeSide;
-  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote }[];
+  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote;
+    /** Issue #52: the offer moves a player tagged OUT with no return date. The same offer scored with him out a month. */ if_out_a_month?: { players: string[]; you: TradeSide; other_team: TradeSide } }[];
+  /** Search (issue #52): how many one-for-one swaps were scored, and why the list is as long as it is. Plain words, to relay. */
+  explain?: string;
+  /** Search (issue #52), when fewer offers than asked for: swaps that help you but lower the other team's week win chance by up to `NEAR_MISS_POINTS`. Not offers: listed apart, never mixed into `offers`. */
+  near_misses?: { give: string; get: string; you: TradeSide; other_team: TradeSide; next_weeks?: { you: TradeSide; other_team: TradeSide } }[];
+  /**
+   * Issue #52: players in the trade tagged OUT with no return date. The headline assumes each is back next week (`back_next_week`);
+   * `if_out_a_month` (evaluate) or each offer's `if_out_a_month` (search) scores the same trade with them back on `out_a_month`.
+   * A return date in the request (the host's or a news estimate, `return_date`) replaces both.
+   */
+  out_no_date?: { players: string[]; back_next_week: string; out_a_month: string; if_out_a_month?: { you: TradeSide; other_team?: TradeSide; next_weeks?: { you: TradeSide; other_team?: TradeSide } } };
   names: NameResult[];
   assumptions: string[];
   /** The numbers the trade card shows (see card.ts); `--trade-card-html <file>` renders it. */
@@ -459,7 +473,28 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
     seen.add(start);
     return true;
   });
-  const out = runOutlook({ ...input.outlook!, remaining }, input.roster, weekWin, input.seed ?? 1);
+  // Issue #52: a player tagged OUT with no return date is pinned back next week (from today, not from each future week's start,
+  // which would keep him out every week). Your own such players are also played out with them out a month, beside it.
+  const asOf = asOfOf(input, snapshot), backNext = nextMonday(asOf), backMonth = addDays(asOf, OUT_A_MONTH_DAYS);
+  const pin = (d: string) => (r: PlayerRef): PlayerRef => (outNoDate(r.injury, r.return_date) ? { ...r, return_date: d } : r);
+  const pinned = remaining.map((w) => (w.opponent ? { ...w, opponent: w.opponent.map(pin(backNext)) } : w));
+  const mv = input.outlook!.move;
+  const withMove = (d: string): OutlookInput["move"] => (mv ? { ...mv, ...(mv.add ? { add: pin(d)(mv.add) } : {}), ...(mv.get ? { get: mv.get.map(pin(d)) } : {}) } : undefined);
+  const outs = [...input.roster, ...(mv?.add ? [mv.add] : []), ...(mv?.get ?? [])].filter((r) => r.status !== "IL" && outNoDate(r.injury, r.return_date)).map((r) => r.name);
+  const run = (d: string) => runOutlook({ ...input.outlook!, remaining: pinned, ...(mv ? { move: withMove(d) } : {}) }, input.roster.map(pin(d)), weekWin, input.seed ?? 1);
+  const out = run(backNext);
+  if (outs.length) {
+    const alt = run(backMonth);
+    out.out_no_date = {
+      players: outs, back_next_week: backNext, out_a_month: backMonth,
+      if_out_a_month: {
+        expected_final_wins: alt.expected_final_wins,
+        ...(alt.playoffs ? { playoffs_make_pct: alt.playoffs.make_pct, title_pct: alt.playoffs.title_pct } : {}),
+        ...(alt.move ? { move: alt.move } : {}),
+      },
+    };
+    out.assumptions.unshift(`${outs.join(", ")} ${outs.length === 1 ? "is" : "are"} tagged OUT with no return date. The numbers above assume ${outs.length === 1 ? "him" : "them"} back next week (${backNext}); \`out_no_date.if_out_a_month\` plays the season out with ${outs.length === 1 ? "him" : "them"} out a month (back ${backMonth}). Both are assumptions; a return date in the request replaces them.`);
+  }
   if (remaining.length < (input.outlook!.remaining ?? []).length)
     out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook!.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
   const format = input.league.scoring ? "points" : `${input.league.categories?.length ?? 9} categories`;
@@ -890,6 +925,19 @@ export function seasonSetup(
   return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note };
 }
 
+/**
+ * Issue #52: with the rest-of-season headline, the near-term line ("Averaged over 2 week(s) starting ...") would contradict the
+ * numbers. It is replaced by one line that names both horizons: the headline's and `next_weeks`'.
+ */
+export function horizonWording(assumptions: string[], season: SeasonSetup | undefined): void {
+  if (!season) return;
+  const i = assumptions.findIndex((a) => a.startsWith("Averaged over "));
+  const m = i >= 0 ? /^Averaged over (\d+) week\(s\) starting (\S+), counting/.exec(assumptions[i]!) : null;
+  if (!m) return;
+  const w = season.weeksUsed;
+  assumptions[i] = `Two horizons, each counting every player's real games from the NBA schedule: the headline numbers cover the rest of the regular season (${w.length} week(s), weeks of ${w[0]} to ${w[w.length - 1]}); \`next_weeks\` covers the next ${m[1]} week(s) starting ${m[2]}.`;
+}
+
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
 function moveSetup(
   input: AnalyzeInput, common: { lineup_slots?: number; horizon_weeks?: number; weeks?: number },
@@ -931,6 +979,7 @@ function moveSetup(
   if (useDaily) dailyWording(assumptions, slots, slotList);
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}) };
   const season = seasonSetup(input, snapshot, env, mk);
+  horizonWording(assumptions, season);
   return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
 }
 
@@ -970,7 +1019,8 @@ export function resolveList(
         if (ctx) {
           const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : (ctx.ramp ?? DEFAULT_RAMP));
           avail = h.av;
-          if (h.flag) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
+          // A player listed twice (the other roster and the trade's get list) is noted once.
+          if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`)) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
         out.push(positions || avail ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}) } : e);
       }
@@ -1175,6 +1225,31 @@ export function checkTradeSides(give: { id: number; name: string }[], get: { id:
 
 const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
 
+/** Issue #52: how far a near-miss may lower the other team's week win chance, in points. */
+export const NEAR_MISS_POINTS = 2;
+/** A player tagged OUT with no return date, assumed back next week by the model. */
+const assumedBack = (e: Entry) => Boolean(e.avail?.assumedReturn);
+/** The same players with those of `outs` out until `back` instead of next week. */
+const outAMonth = (outs: Entry[], back: string) => {
+  const ids = new Set(outs.map((p) => p.id));
+  return (list: Entry[]): Entry[] => list.map((e) => (ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: back } } : e));
+};
+const outNote = (names: string[], next: string, month: string, where: string) =>
+  `${names.join(", ")} ${names.length === 1 ? "is" : "are"} tagged OUT with no return date. The headline numbers assume ${names.length === 1 ? "him" : "them"} back next week (${next}); ${where} scores the same trade with ${names.length === 1 ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`;
+
+/** Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. */
+export function searchExplain(s: SearchStats, listed: number, top: number): string {
+  const one = (k: number) => k === 1;
+  const parts = [`${s.pairs} one-for-one swap${one(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
+  if (s.helpYou === 0) parts.push("None raises your week win chance.");
+  else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your week win chance; ${s.helpBoth < top ? "only " : ""}${s.helpBoth} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's.`);
+  if (s.held < s.rescored) parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+  const k = s.nearMisses.length;
+  if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's week win chance by up to ${NEAR_MISS_POINTS} points: listed apart in \`near_misses\`, not as offers.`);
+  return parts.join(" ");
+}
+
 function runTrade(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): TradeOutput {
   return tradeWith(input, snapshot, moveSetup(input, input.trade!, snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
@@ -1204,6 +1279,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   };
   const horizonNote = st.season ? [st.season.note] : [...(t.horizon !== "weeks" ? ["The data has no day-by-day schedule to the end of the season, so the trade is scored over the next weeks only."] : [])];
   const daily = env.rosterSpots !== undefined && env.weeks.some((w) => w.daily);
+  const monthBack = addDays(ctx.asOf, OUT_A_MONTH_DAYS);
   const cardContext = (extraCtx: Partial<TradeCardContext> = {}): TradeCardContext => ({
     categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily, nearWeeks: st.weeksUsed.length,
     leftOut: leftOutWarnings([names]).map((w) => w.replace(/^WARNING: /, "")), ...extraCtx,
@@ -1213,7 +1289,9 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     // A player listed on both rosters can never be acquired (issue #36): leave him out of the search and say so.
     const myAll = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
     const shared = theirs.filter((p) => myAll.has(p.id));
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top: t.top ?? 5 });
+    const top = t.top ?? 5;
+    const stats = {} as SearchStats;
+    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: NEAR_MISS_POINTS / 100 });
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
@@ -1226,16 +1304,36 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
           other_team: sideOf(o.theirs),
           ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}),
           ...withVeto(vetoNote([look(o.give)], [look(o.get)], input.league.trade_review)),
+          ...(() => {
+            const outs = [o.give, o.get].filter(assumedBack);
+            if (!outs.length) return {};
+            const L = outAMonth(outs, monthBack);
+            return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(evaluateTrade(L(mine), L([o.give]), L([o.get]), env), punted), other_team: sideOf(evaluateTrade(L(theirs), L([o.get]), L([o.give]), env)) } };
+          })(),
         };
       }),
+      explain: searchExplain(stats, offers.length, top),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
+    if (stats.nearMisses.length) {
+      searched.near_misses = stats.nearMisses.map((o) => {
+        const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
+        return { give: o.give.name, get: o.get.name, you: sideOf(o.mine, punted), other_team: sideOf(o.theirs), ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}) };
+      });
+      searched.assumptions.push(`Near-misses (\`near_misses\`) help you but lower the other team's week win chance by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
+    }
+    const outsListed = [...new Set((searched.offers ?? []).flatMap((x) => x.if_out_a_month?.players ?? []))];
+    if (outsListed.length) {
+      searched.out_no_date = { players: outsListed, back_next_week: nextMonday(ctx.asOf), out_a_month: monthBack };
+      searched.assumptions.push(outNote(outsListed, nextMonday(ctx.asOf), monthBack, "each offer's `if_out_a_month`"));
+    }
     searched.players_basis = playersBasis([input.roster, t.other_roster], snapshot, st.estimated);
     searched.card = buildTradeCard(searched, cardContext());
     return searched;
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");
-  const give = resolveList(t.give, snapshot, st.estimated, names, " (give)");
+  // A player you give keeps the injury window read from your roster (issue #52): the other team gets him as he is.
+  const give = resolveList(t.give, snapshot, st.estimated, names, " (give)").map((g) => { const m = mine.find((x) => x.id === g.id); return m?.avail ? { ...g, avail: m.avail } : g; });
   const get = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
   // An IL player is not in `mine` (he counts for nothing), but he can still be given away.
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
@@ -1252,6 +1350,20 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const ny = evaluateTrade(mine, give, get, nearEnv);
     out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted) };
     if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = sideOf(nt); }
+  }
+  const outs = [...give, ...get].filter(assumedBack);
+  if (outs.length) {
+    // Issue #52: OUT with no return date. The headline assumes back next week; the same trade with them out a month, beside it.
+    const L = outAMonth(outs, monthBack);
+    const alt: NonNullable<NonNullable<TradeOutput["out_no_date"]>["if_out_a_month"]> = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), env), punted) };
+    if (theirs.length > 0) alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(give), env));
+    if (st.season) {
+      alt.next_weeks = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), nearEnv), punted) };
+      if (theirs.length > 0) alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(give), nearEnv));
+    }
+    const outNames = outs.map((p) => p.name);
+    out.out_no_date = { players: outNames, back_next_week: outs[0]!.avail!.returnDate!, out_a_month: monthBack, if_out_a_month: alt };
+    out.assumptions.push(outNote(outNames, outs[0]!.avail!.returnDate!, monthBack, "`out_no_date.if_out_a_month`"));
   }
   if (veto) out.veto_note = veto;
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);

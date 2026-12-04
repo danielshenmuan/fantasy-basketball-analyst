@@ -403,8 +403,10 @@ export interface TradeCard {
   categories?: { name: string; delta_points: number; tone: "win" | "loss" | "even" }[];
   /** Points leagues: change in expected week points. Typical opponents are the same before and after, so the margin moves with yours. */
   expected_points?: { you_delta: number; margin_delta: number };
-  /** Search: the engine's offers, in its order, at most five. */
-  offers?: { give: string; get: string; delta_points: number; next_delta_points?: number }[];
+  /** Evaluate (issue #52): players in the trade tagged OUT with no return date. The headline assumes them back next week; this is the same change with them out a month. */
+  out_a_month?: { players: string[]; back_next_week: string; return_date: string; delta_points: number; before_pct: number; after_pct: number };
+  /** Search: the engine's offers, in its order, at most five. `out_month_delta_points`: the offer moves a player tagged OUT with no return date (issue #52); the change with him out a month. */
+  offers?: { give: string; get: string; delta_points: number; next_delta_points?: number; out_month_delta_points?: number }[];
   /** Labels for the offers' two columns. */
   offer_labels?: { headline: string; next?: string };
   /** Only warnings that change what a number means. */
@@ -453,7 +455,10 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     const offers = (o.offers ?? []).slice(0, 5).map((x) => ({
       give: x.give, get: x.get, delta_points: x.you.delta_points,
       ...(x.next_weeks ? { next_delta_points: x.next_weeks.you.delta_points } : {}),
+      ...(x.if_out_a_month ? { out_month_delta_points: x.if_out_a_month.you.delta_points } : {}),
     }));
+    const od = o.out_no_date;
+    if (od && offers.some((x) => x.out_month_delta_points !== undefined)) notes.push(`${od.players.join(", ")}: OUT with no return date. Offers assume back ${short(od.back_next_week)}; "out a month" is back ${short(od.out_a_month)}.`);
     const hasNext = offers.some((x) => x.next_delta_points !== undefined);
     // Issue #50: the veto-risk note beside an offer, as a note line. The offers and their order are the engine's.
     const flagged = (o.offers ?? []).slice(0, 5).flatMap((x) => (x.veto_note ? [x.veto_note] : []));
@@ -475,6 +480,11 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   };
   const ny = o.next_weeks?.you;
   if (ny) card.next = { label: nearLabel, delta_points: ny.delta_points, before_pct: ny.before_week_win_pct, after_pct: ny.after_week_win_pct };
+  const od = o.out_no_date;
+  if (od?.if_out_a_month) {
+    const a = od.if_out_a_month.you;
+    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: a.delta_points, before_pct: a.before_week_win_pct, after_pct: a.after_week_win_pct };
+  }
   if (you.punt_fit) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
   if (o.other_team) card.other_team = { delta_points: o.other_team.delta_points };
   if (o.veto_note) notes.push(o.veto_note.text);
@@ -519,8 +529,10 @@ export function renderTradeCard(card: TradeCard): string {
     const hl = card.headline;
     const side = (label: string, x: { delta_points: number; before_pct: number; after_pct: number }) =>
       `<div><div class="fa-mid ${dirClass(x.delta_points)}">${pts(x.delta_points)}</div><div class="fa-label">${esc(cap(label))}: ${x.before_pct}% → ${x.after_pct}%</div></div>`;
-    html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(hl.delta_points)}">${pts(hl.delta_points)}</div><div class="fa-label">Week win chance, ${esc(hl.label)}: ${hl.before_pct}% → ${hl.after_pct}%</div></div>` +
-      (card.next || card.punt ? `<div class="fa-besides">${card.next ? side(card.next.label, card.next) : ""}${card.punt ? side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt) : ""}</div>` : "") + `</div>`;
+    const oa = card.out_a_month;
+    const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
+    html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(hl.delta_points)}">${pts(hl.delta_points)}</div><div class="fa-label">Week win chance, ${esc(hl.label)}${esc(back)}: ${hl.before_pct}% → ${hl.after_pct}%</div></div>` +
+      (card.next || card.punt || oa ? `<div class="fa-besides">${oa ? side(`${hl.label}, out a month (back ${short(oa.return_date)})`, oa) : ""}${card.next ? side(card.next.label, card.next) : ""}${card.punt ? side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt) : ""}</div>` : "") + `</div>`;
     const sub: string[] = [];
     if (card.other_team) sub.push(`<span>Other team <b>${pts(card.other_team.delta_points)}</b></span>`);
     html += `<div class="fa-sub">${sub.join("")}</div>`;
@@ -540,7 +552,7 @@ export function renderTradeCard(card: TradeCard): string {
     html += `<div class="fa-sub"></div>`;
     html += card.offers.length
       ? `<div class="fa-rowlabel">Change in your week win chance (points)</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
-        `<span>${esc(x.give)} → ${esc(x.get)}</span><span class="fa-num ${dirClass(x.delta_points)}">${signed(x.delta_points)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : signed(x.next_delta_points)}</span>` : ""}`).join("")}</div>`
+        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${signed(x.out_month_delta_points)}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${signed(x.delta_points)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : signed(x.next_delta_points)}</span>` : ""}`).join("")}</div>`
       : `<div class="fa-label">No one-for-one swap found that helps you without hurting them.</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";

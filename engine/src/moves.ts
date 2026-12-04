@@ -308,27 +308,61 @@ export interface Offer { give: Entry; get: Entry; mine: TradeResult; theirs: Tra
  * it knows nothing about what the other owner values.
  */
 export function searchTrades(
-  mine: Entry[], theirs: Entry[], env: MoveEnv, opts: { top?: number; minTheirDelta?: number; quickWeeks?: number } = {},
+  mine: Entry[], theirs: Entry[], env: MoveEnv, opts: { top?: number; minTheirDelta?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number } = {},
 ): Offer[] {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const baseMine = scoreRoster(mine, env, quick).weekWin, baseTheirs = scoreRoster(theirs, env, quick).weekWin;
   const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
+  const near: typeof found = [];
+  let pairs = 0, slotBlocked = 0, helpYou = 0;
   for (const give of mine)
     for (const get of theirs) {
       // Never offer a swap that moves no one across: the same player on both sides, or one you already have (issue #36).
       if (get.id === give.id || mine.some((p) => p.id === get.id) || theirs.some((p) => p.id === give.id)) continue;
+      pairs++;
       const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
-      if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) continue;
+      if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; continue; }
       const dm = scoreRoster(nextMine, env, quick).weekWin - baseMine;
       if (dm <= 0) continue;
+      helpYou++;
       const dt = scoreRoster(nextTheirs, env, quick).weekWin - baseTheirs;
       if (dt >= minTheirs) found.push({ give, get, dm, dt });
+      else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss) near.push({ give, get, dm, dt });
     }
   found.sort((a, b) => b.dm - a.dm);
   // Re-score twice as many as asked for at full length; keep only those that still help you without hurting them, best for you first.
   const top = opts.top ?? 5;
-  return found.slice(0, top * 2).map(({ give, get }) => ({
-    give, get, mine: evaluateTrade(mine, [give], [get], env), theirs: evaluateTrade(theirs, [get], [give], env),
-  })).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, top);
+  const full = (list: typeof found) => list.map(({ give, get }) => ({ give, get, mine: evaluateTrade(mine, [give], [get], env), theirs: evaluateTrade(theirs, [get], [give], env) }));
+  const kept = full(found.slice(0, top * 2)).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta);
+  const offers = kept.slice(0, top);
+  if (opts.stats) {
+    const st = opts.stats;
+    Object.assign(st, { pairs, slotBlocked, helpYou, helpBoth: found.length, rescored: Math.min(found.length, top * 2), held: kept.length, nearMisses: [] });
+    // Issue #52: when the list is short, the best swaps that help you but cost them a little, re-scored at full length. Never offers.
+    if (opts.nearMiss !== undefined && offers.length < top) {
+      near.sort((a, b) => b.dm - a.dm);
+      const room = Math.min(3, top - offers.length);
+      st.nearMisses = full(near.slice(0, room * 2)).filter((o) => o.mine.delta > 0 && o.theirs.delta < minTheirs && o.theirs.delta >= minTheirs - opts.nearMiss!)
+        .sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
+    }
+  }
+  return offers;
+}
+
+/** What the trade search looked at (issue #52), filled by `searchTrades` when asked. */
+export interface SearchStats {
+  /** One-for-one swaps scored. */
+  pairs: number;
+  /** Swaps left out because a required lineup slot would be empty on either side. */
+  slotBlocked: number;
+  /** Swaps that raise your week win chance (quick screening pass). */
+  helpYou: number;
+  /** Of those, the ones that do not lower the other team's (quick screening pass). */
+  helpBoth: number;
+  /** Of those, how many were re-scored at full length, and how many still helped both. */
+  rescored: number;
+  held: number;
+  /** Swaps that help you but lower the other team's week win chance a little. Not offers. */
+  nearMisses: Offer[];
 }
