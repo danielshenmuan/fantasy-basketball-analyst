@@ -1172,11 +1172,14 @@ export function horizonWording(assumptions: string[], season: SeasonSetup | unde
  * Issue #72: what an open roster spot is worth: a streaming spot, the average of the top 5 free agents with 1.33 times their games.
  * The free agents are the waiver `candidates` when the request has at least 5 (fewer are the players asked about, not the
  * free-agent market), otherwise the best players in the data past what a league
- * of this size rosters (teams x roster spots), leaving out every player named on a roster in the request.
+ * of this size rosters (teams x roster spots), leaving out every player named on a roster in the request. Daily-lock leagues
+ * only: elsewhere the spot cannot be streamed within the week, so it stays a replacement-level player.
  */
 export function openSpotValue(input: AnalyzeInput, snapshot: Snapshot, pool: Entry[], estimated: Map<number, Entry>): Entry {
   const { teams, roster_spots } = input.league;
   const replacement = pool[teams * roster_spots - 1]!;
+  // The 1.33 is the extra games streaming gets in a daily-lock league; a weekly-lock league keeps the replacement-level player.
+  if (input.league.lineup_lock !== "daily") return replacement;
   const idOf = (n: string) => { const h = resolvePlayer(n, snapshot.players); return h.status === "matched" ? h.player.id : undefined; };
   const named = new Set([...input.roster, ...(input.trade?.other_roster ?? []), ...(input.matchup?.opponent ?? [])].map((r) => idOf(r.name)).filter((x): x is number => x !== undefined));
   const cands = (input.waiver?.candidates ?? []).map((c) => idOf(c.name)).filter((x): x is number => x !== undefined && !named.has(x)).map((id) => estimated.get(id)).filter((e): e is Entry => Boolean(e));
@@ -1454,7 +1457,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const punted = each ? undefined : parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
   if (each) parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
   // Issue #72: with an open roster spot, it is valued as a streaming spot: the top 5 candidates by value when there are at least 5.
-  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}), ...(plan.openSpots > 0 ? { replacement: cands.length >= STREAM_SPOT.players ? streamingSpot(cands, st.env.replacement) : st.openSpot } : {}) };
+  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}), ...(plan.openSpots > 0 && st.openSpot !== st.env.replacement ? { replacement: cands.length >= STREAM_SPOT.players ? streamingSpot(cands, st.env.replacement) : st.openSpot } : {}) };
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
@@ -1514,7 +1517,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
-    names, assumptions: [...(plan.openSpots > 0 ? streamWording(st.assumptions) : st.assumptions), ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(plan.openSpots > 0 && st.openSpot !== st.env.replacement ? streamWording(st.assumptions) : st.assumptions), ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
@@ -1602,9 +1605,9 @@ export function inheritRefs(list: PlayerRef[], roster: PlayerRef[], snapshot: Sn
 }
 
 /** Issue #72: the move assumptions with an open spot valued as a streaming spot. */
-export const streamWording = (a: string[]): string[] => a.map((x) => x
+export const streamWording = (a: string[], st?: MoveSetup): string[] => (st && st.openSpot === st.env.replacement ? a : a.map((x) => x
   .replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.")
-  .replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));
+  .replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games).")));
 
 /** The trade evaluation or search for a prepared environment. */
 export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup): TradeOutput {
@@ -1678,7 +1681,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
         };
       }),
       explain: searchExplain(stats, offers.length, top),
-      assumptions: [...streamWording(st.assumptions), ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
+      assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
     const listApart = (o: (typeof stats.nearMisses)[number]) => {
       const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
@@ -1741,7 +1744,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const look = looker(st.estimated, [t.give, t.get, input.roster, t.other_roster ?? []], snapshot.players);
   const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
   const you = evaluateTrade(mine, give, get, env);
-  const out: TradeOutput = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...streamWording(st.assumptions), ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
+  const out: TradeOutput = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
     const them = evaluateTrade(theirs, get, giveToThem, env);
     out.other_team = sideOf(them);

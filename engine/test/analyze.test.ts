@@ -191,8 +191,7 @@ describe("analyze: waiver and trade (D12)", () => {
     for (const m of o.moves) { expect(m.add_effect_points).toBeCloseTo(m.delta_points - m.drop_only_points, 0); expect(["high", "medium", "low", "none"]).toContain(m.add_confidence); expect(m.add_games_basis).toBeGreaterThanOrEqual(0); }
     expect(typeof o.schedule_incomplete).toBe("boolean");
     expect(o.names.some((n) => n.status === "not_found")).toBe(true);
-    // The roster has open spots: each is valued as a streaming spot (issue #72).
-    expect(o.assumptions.join(" ")).toContain("valued as a streaming spot");
+    expect(o.assumptions.join(" ")).toContain("replacement-level");
   });
   test("waiver needs candidates", () => {
     expect(() => analyze({ ...req, waiver: { candidates: [] } }, snap)).toThrow("candidates");
