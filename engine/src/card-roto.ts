@@ -1,4 +1,4 @@
-import { CSS, TEAM_CSS, cap, esc, num, signed } from "./card";
+import { CSS, TEAM_CSS, cap, esc, num, short, signed } from "./card";
 import type { RotoFinish, RotoOutput } from "./analyzeRoto";
 
 /**
@@ -19,6 +19,8 @@ export interface RotoTradeCard {
   top: { n: number; before: number; after: number };
   /** Only with a stated punt: your expected roto points with the punted categories left out, before and after. */
   punt?: { punted: string[]; before: number; after: number; delta_expected_points: number };
+  /** Issue #55: players in the trade tagged OUT with no return date. The headline assumes them back next week; this is the same change with them out a month. */
+  out_a_month?: { players: string[]; back_next_week: string; return_date: string; delta_expected_points: number; before: number; after: number };
   /** The other team's change in expected roto points. */
   partner_delta_expected_points: number;
   /** Change in your expected roto points in each category, in the league's order. */
@@ -67,6 +69,10 @@ export function buildRotoTradeCard(o: RotoOutput, give: string[], get: string[])
     first: { before: y.before.first_pct, after: y.after.first_pct },
     top: { n: top, before: y.before.top_pct, after: y.after.top_pct },
     ...(y.punt_fit ? { punt: { punted: y.punt_fit.punted, before: y.punt_fit.expected_points_before, after: y.punt_fit.expected_points_after, delta_expected_points: y.punt_fit.delta_expected_points } } : {}),
+    ...(t.out_no_date ? (() => {
+      const od = t.out_no_date, a = od.if_out_a_month.you;
+      return { out_a_month: { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_expected_points: a.delta_expected_points, before: a.before.expected_points, after: a.after.expected_points } };
+    })() : {}),
     partner_delta_expected_points: t.partner_side.delta_expected_points,
     categories: o.categories_used.filter((k) => k in y.categories_delta).map((k) => ({ name: k, delta: y.categories_delta[k]! })),
     notes: [...notesOf(o), ...(t.veto_note ? [t.veto_note.text] : [])],
@@ -143,8 +149,11 @@ export function renderRotoTradeCard(card: RotoTradeCard): string {
   // A lower place is better: the colour follows the direction of the change for the user.
   const placeDir = dir(card.place.before - card.place.after);
   const mid = (cls: string, big: string, label: string) => `<div><div class="fa-mid ${cls}">${big}</div><div class="fa-label">${label}</div></div>`;
-  html += `<div class="fa-hl"><div><div class="fa-big ${dir(hl.delta_expected_points)}">${rp(hl.delta_expected_points)}</div><div class="fa-label">Expected roto points, rest of season: ${num(hl.before)} → ${num(hl.after)}</div></div>` +
-    `<div class="fa-besides">${mid(placeDir, `${num(card.place.before)} → ${num(card.place.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
+  // Issue #55: OUT with no return date. The headline names the return it assumes; out a month sits beside it.
+  const oa = card.out_a_month;
+  const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
+  html += `<div class="fa-hl"><div><div class="fa-big ${dir(hl.delta_expected_points)}">${rp(hl.delta_expected_points)}</div><div class="fa-label">Expected roto points, rest of season${esc(back)}: ${num(hl.before)} → ${num(hl.after)}</div></div>` +
+    `<div class="fa-besides">${oa ? mid(dir(oa.delta_expected_points), rp(oa.delta_expected_points), `Out a month (back ${short(oa.return_date)}): ${num(oa.before)} → ${num(oa.after)}`) : ""}${mid(placeDir, `${num(card.place.before)} → ${num(card.place.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
   const sub = [
     `<span>First <b>${pct(card.first.before)} → ${pct(card.first.after)}</b></span>`,
     `<span>Top ${card.top.n} <b>${pct(card.top.before)} → ${pct(card.top.after)}</b></span>`,

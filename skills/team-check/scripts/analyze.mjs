@@ -1268,276 +1268,6 @@ function renderTradeCard(card) {
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;
 }
 
-// src/catstatus.ts
-var DECIDED_CUTOFF = 0.01;
-var DECIDED_MIN_SHARE_PLAYED = 0.35;
-var OUT_OF_REACH_SD = 4;
-var SWING_LOW = 0.3;
-var SWING_HIGH = 0.7;
-var SWING_MOVE_POINTS = 5;
-var DEFAULT_TEST_ADDS = 3;
-var KEY = {
-  PTS: "pts",
-  REB: "reb",
-  AST: "ast",
-  STL: "stl",
-  BLK: "blk",
-  "3PM": "fg3m",
-  TO: "tov",
-  "FG%": "fg",
-  "FT%": "ft"
-};
-var plusTotals = (a, b) => {
-  const o = { ...a };
-  for (const k of Object.keys(o))
-    o[k] = a[k] + b[k];
-  return o;
-};
-function liveGap(c, me, opp) {
-  const k = KEY[c];
-  const pct = (m, a) => a > 0 ? m / a : 0;
-  if (k === "fg")
-    return Math.round((pct(me.fgm, me.fga) - pct(opp.fgm, opp.fga)) * 1000) / 10;
-  if (k === "ft")
-    return Math.round((pct(me.ftm, me.fta) - pct(opp.ftm, opp.fta)) * 1000) / 10;
-  return Math.round((me[k] - opp[k]) * 10) / 10;
-}
-function bestAdds(c, side, pool, k) {
-  if (k <= 0 || pool.length === 0 || c === "TO")
-    return [];
-  const key = KEY[c];
-  if (key !== "fg" && key !== "ft")
-    return [...pool].sort((a, b) => b[key] - a[key]).slice(0, k).filter((x) => x[key] > 0);
-  const m = key === "fg" ? "fgm" : "ftm", at = key === "fg" ? "fga" : "fta";
-  let M = side.banked[m] + side.remaining[m], A = side.banked[at] + side.remaining[at];
-  const left = pool.slice(), out = [];
-  for (let i = 0;i < k; i++) {
-    let best = -1, bestPct = A > 0 ? M / A : 0;
-    left.forEach((x2, j) => {
-      const p = A + x2[at] > 0 ? (M + x2[m]) / (A + x2[at]) : 0;
-      if (p > bestPct + 0.000000000001) {
-        bestPct = p;
-        best = j;
-      }
-    });
-    if (best < 0)
-      break;
-    const x = left.splice(best, 1)[0];
-    out.push(x);
-    M += x[m];
-    A += x[at];
-  }
-  return out;
-}
-var withAdds = (s, adds) => adds.length === 0 ? s : { ...s, remaining: adds.reduce(plusTotals, s.remaining) };
-function outOfReach(c, behind, ahead, scale, lowerWins = c === "TO") {
-  const key = KEY[c], z = OUT_OF_REACH_SD;
-  const rel = (s) => s.share > 0 ? scale / Math.sqrt(s.share) : 0;
-  if (key === "fg" || key === "ft") {
-    const m = key === "fg" ? "fgm" : "ftm", at = key === "fg" ? "fga" : "fta", sd = key === "fg" ? WEEKLY_LUCK_PCT.fg : WEEKLY_LUCK_PCT.ft;
-    const bound2 = (s, up) => {
-      const a = s.banked[at] + s.remaining[at];
-      if (a <= 0)
-        return 0;
-      const rp = s.remaining[at] > 0 ? s.remaining[m] / s.remaining[at] : 0;
-      const p = Math.min(1, Math.max(0, rp + (up ? 1 : -1) * z * sd * rel(s)));
-      return (s.banked[m] + p * s.remaining[at]) / a;
-    };
-    return bound2(behind, true) < bound2(ahead, false);
-  }
-  const luck = WEEKLY_LUCK[key];
-  const bound = (s, up) => s.banked[key] + s.remaining[key] * Math.max(0, 1 + (up ? 1 : -1) * z * luck * rel(s));
-  return lowerWins ? bound(behind, false) > bound(ahead, true) : bound(behind, true) < bound(ahead, false);
-}
-function classifyCategories(o) {
-  const banked = (s) => s.banked;
-  return o.categories.map((c) => {
-    const p = o.chance[c] ?? 0;
-    const gap = liveGap(c, banked(o.me), banked(o.opponent));
-    const behindIsMe = p < 0.5;
-    const behind = behindIsMe ? o.me : o.opponent, ahead = behindIsMe ? o.opponent : o.me;
-    const adds = bestAdds(c, behind, o.pool, o.adds);
-    let reach;
-    if (adds.length > 0) {
-      const moved = withAdds(behind, adds);
-      reach = o.simulate(behindIsMe ? moved : o.me, behindIsMe ? o.opponent : moved)[c] ?? p;
-    }
-    const base = { category: c, win_pct: Math.round(p * 100), ...reach !== undefined ? { reach_pct: Math.round(reach * 100) } : {}, gap };
-    const behindChance = behindIsMe ? reach ?? p : 1 - (reach ?? p);
-    if (outOfReach(c, withAdds(behind, adds), ahead, o.scale))
-      return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "out_of_reach" };
-    if (o.sharePlayed >= DECIDED_MIN_SHARE_PLAYED && behindChance < DECIDED_CUTOFF)
-      return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "reach_test" };
-    if (p >= SWING_LOW && p <= SWING_HIGH) {
-      const mine = behindIsMe ? adds : bestAdds(c, o.me, o.pool, o.adds);
-      const mineReach = behindIsMe ? reach : mine.length > 0 ? o.simulate(withAdds(o.me, mine), o.opponent)[c] ?? p : undefined;
-      if (mineReach !== undefined && (mineReach - p) * 100 >= SWING_MOVE_POINTS)
-        return { ...base, status: "swing" };
-    }
-    return { ...base, status: "in_play" };
-  });
-}
-function expectedOver(a, games, cats) {
-  const r1 = (x) => Math.round(x * 10) / 10;
-  const out = {};
-  for (const c of cats) {
-    const k = KEY[c];
-    if (k === "fg") {
-      const fga = a.fga * games, fgm = (a.fgm ?? a.fga * a.fg_pct) * games;
-      out["FG%"] = r1(fga > 0 ? fgm / fga * 100 : 0);
-      out.FGA = r1(fga);
-    } else if (k === "ft") {
-      const fta = a.fta * games, ftm = (a.ftm ?? a.fta * a.ft_pct) * games;
-      out["FT%"] = r1(fta > 0 ? ftm / fta * 100 : 0);
-      out.FTA = r1(fta);
-    } else
-      out[c] = r1({ pts: a.pts, reb: a.reb, ast: a.ast, stl: a.stl, blk: a.blk, fg3m: a.fg3m, tov: a.turnovers }[k] * games);
-  }
-  return out;
-}
-var decidedLines = (s) => (s ?? []).filter((x) => x.status === "decided").map((x) => ({ category: x.category, gap: x.gap, decided_for: x.decided_for }));
-var liveGaps = (s) => (s ?? []).filter((x) => x.status !== "decided").map((x) => ({ category: x.category, gap: x.gap, status: x.status }));
-function pickCategories(d, order, skip = [], max = 3, second = 1) {
-  if (!d)
-    return [];
-  const list = order.filter((k) => (k in d) && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k] }));
-  list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
-  return list.slice(0, max).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= second);
-}
-function gapText(category, gap) {
-  const pct = category === "FG%" || category === "FT%";
-  const ahead = category === "TO" ? gap < 0 : gap > 0;
-  const n = Math.abs(gap);
-  if (n === 0)
-    return `${category} level`;
-  return `${category} ${ahead ? "up" : "down"} ${pct ? `${n.toFixed(1)} pts` : Number.isInteger(n) ? n : n.toFixed(1)}`;
-}
-
-// src/card-picks.ts
-var WINDOW = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "this season" };
-var roleText = (r) => `Minutes ${Math.round(r.from_mpg)} → ${Math.round(r.to_mpg)} (${WINDOW[r.window]})`;
-var expectedText = (e) => Object.entries(e).filter(([k]) => k !== "FGA" && k !== "FTA").map(([k, v]) => k === "FG%" || k === "FT%" ? `${k} ${v.toFixed(1)} on ${(e[k === "FG%" ? "FGA" : "FTA"] ?? 0).toFixed(1)} ${k === "FG%" ? "FGA" : "FTA"}` : `${k} ${v.toFixed(1)}`).join(" · ");
-function statusHtml(card) {
-  let h = "";
-  if (card.live_gaps?.length)
-    h += `<div>In play now: ${card.live_gaps.map((g) => `<b>${esc(gapText(g.category, g.gap))}</b>${g.status === "swing" ? " (swing)" : ""}`).join(", ")}</div>`;
-  if (card.decided?.length)
-    h += `<div>No pickup changes: ${card.decided.map((x) => esc(gapText(x.category, x.gap))).join(", ")}</div>`;
-  return h ? `<div class="fa-cstat">${h}</div>` : "";
-}
-
-// src/card-waiver.ts
-var MAX_ROWS = 6;
-function horizonLabel(periodWeeks) {
-  const long = periodWeeks.some((w) => w !== 1);
-  if (periodWeeks.length <= 1)
-    return long ? "this matchup period" : "this week";
-  return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
-}
-function topCategories(d, order, skip = [], second = 1) {
-  const list = order.filter((k) => (k in d) && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k] }));
-  list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
-  return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= second);
-}
-function buildWaiverCard(o, c) {
-  const horizon = horizonLabel(c.periodWeeks);
-  const status = c.periodWeeks.length === 1 ? c.status : undefined;
-  const punted = o.punt_fit?.punted;
-  const decidedCats = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
-  const notes = [...c.leftOut ?? []];
-  if (o.schedule_incomplete)
-    notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
-  const each = Boolean(c.each && o.baseline_expected_categories !== undefined);
-  const rows = o.moves.slice(0, MAX_ROWS).map((m) => ({
-    add: m.add,
-    drop: m.drop,
-    delta_points: each ? m.delta_categories ?? 0 : m.delta_points,
-    ...m.punt_fit ? { punt_delta_points: m.punt_fit.delta_points } : {},
-    ...o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {},
-    ...c.points ? m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {} : each && m.categories_delta ? { categories: topCategories(m.categories_delta, c.categoryOrder, decidedCats, 0.01) } : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...punted ?? [], ...decidedCats]) } : {},
-    ...m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}
-  }));
-  const decided = decidedLines(status), gaps = liveGaps(status);
-  const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
-  const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
-  const parts = [];
-  if (noGain)
-    parts.push(`${noGain} candidate${noGain === 1 ? "" : "s"} whose best move adds nothing to your ${each ? "expected categories won" : "week win chance"}`);
-  if (slot)
-    parts.push(`${slot} candidate${slot === 1 ? "" : "s"} for whom every drop would leave a required lineup slot empty`);
-  return {
-    kind: "waiver",
-    ...each ? { unit: "categories" } : {},
-    header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
-    baseline: { week_win_pct: o.baseline_week_win_pct, ...o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}, ...each ? { expected_categories: o.baseline_expected_categories } : {} },
-    rows,
-    games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
-    more: Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
-    ...parts.length ? { left_out: `Left out: ${parts.join("; ")}.` } : {},
-    ...decided.length ? { decided } : {},
-    ...gaps.length ? { live_gaps: gaps } : {},
-    ...rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {},
-    notes
-  };
-}
-var WAIVER_CSS = `
-.fa-card .fa-wlist{border-top:1px solid var(--fa-line);padding-top:4px}
-.fa-card .fa-wrow{padding:10px 0;border-bottom:1px solid var(--fa-line)}
-.fa-card .fa-wrow:last-child{border-bottom:0}
-.fa-card .fa-wtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px;margin-bottom:6px}
-.fa-card .fa-wname{min-width:0}
-.fa-card .fa-wname small{color:var(--fa-muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
-.fa-card .fa-wdrop{color:var(--fa-muted)}
-.fa-card .fa-wnum{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
-.fa-card .fa-wmeta{font-size:12px;color:var(--fa-muted);margin-top:6px;display:flex;gap:4px 14px;flex-wrap:wrap}
-.fa-card .fa-wmeta b{font-weight:500;color:var(--fa-text)}
-.fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
-.fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
-.fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
-`;
-var STATUS_CSS = `
-.fa-card .fa-role{color:var(--fa-loss)}
-.fa-card .fa-cstat{font-size:12px;color:var(--fa-muted);margin-top:12px;border-top:1px solid var(--fa-line);padding-top:10px;line-height:1.5}
-.fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
-`;
-var dir = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
-function renderWaiverCard(card) {
-  const h = card.header;
-  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
-  const b = card.baseline;
-  const cats = card.unit === "categories";
-  const sgn = (d) => cats ? signedCats(d) : signed(d);
-  html += (cats && b.expected_categories !== undefined ? `<div class="fa-sub"><span>Expected categories won a week as it stands <b>${b.expected_categories.toFixed(2)}</b></span>` : `<div class="fa-sub"><span>Week win chance as it stands <b>${b.week_win_pct}%</b></span>`) + (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + `</div>`;
-  if (card.none) {
-    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
-  } else {
-    const scale = Math.max(...card.rows.map((r) => Math.abs(r.delta_points)), cats ? 0.01 : 1);
-    html += `<div class="fa-rowlabel">${cats ? `Change in your expected categories won a week, ${esc(h.horizon)}` : `Change in your week win chance, ${esc(h.horizon)} (points)`}</div><div class="fa-wlist">` + card.rows.map((r, i) => {
-      const w = Math.min(100, Math.max(0, r.delta_points) / scale * 100);
-      const meta = [];
-      if (r.games !== undefined)
-        meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
-      if (r.expected_points_delta !== undefined)
-        meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
-      if (r.categories?.length)
-        meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${sgn(c.delta_points)}</b>`).join(", ")}</span>`);
-      if (r.role_change)
-        meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
-      if (r.punt_delta_points !== undefined)
-        meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
-      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` + `<span class="fa-wnum ${dir(r.delta_points)}">${sgn(r.delta_points)}</span></div>` + `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` + (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
-    }).join("") + `</div>`;
-    if (card.more)
-      html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
-  }
-  if (card.left_out)
-    html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
-  html += statusHtml(card);
-  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
-  const extra = card.decided || card.live_gaps || card.rows.some((r) => r.role_change) ? STATUS_CSS : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}${extra}</style>${html}${notes}</div>`;
-}
-
 // src/lucktable.ts
 var LUCK_STATS = ["minutes", "fgm", "fga", "ftm", "fta", "fg3m", "fg3a", "oreb", "dreb", "ast", "stl", "blk", "turnovers", "pf"];
 var BASE_LUCK_SHARE = { minutes: 0.0425, fgm: 0.0819, fga: 0.0653, ftm: 0.1633, fta: 0.1523, fg3m: 0.1442, fg3a: 0.0914, oreb: 0.1657, dreb: 0.0987, ast: 0.1088, stl: 0.1749, blk: 0.2295, turnovers: 0.1344, pf: 0.1195 };
@@ -2043,6 +1773,506 @@ function typicalAnyOpponents(players, settings, slots, gamesFor, opts = {}) {
   return out;
 }
 
+// src/catstatus.ts
+var DECIDED_CUTOFF = 0.01;
+var DECIDED_MIN_SHARE_PLAYED = 0.35;
+var OUT_OF_REACH_SD = 4;
+var SWING_LOW = 0.3;
+var SWING_HIGH = 0.7;
+var SWING_MOVE_POINTS = 5;
+var DEFAULT_TEST_ADDS = 3;
+var KEY = {
+  PTS: "pts",
+  REB: "reb",
+  AST: "ast",
+  STL: "stl",
+  BLK: "blk",
+  "3PM": "fg3m",
+  TO: "tov",
+  "FG%": "fg",
+  "FT%": "ft"
+};
+var plusTotals = (a, b) => {
+  const o = { ...a };
+  for (const k of Object.keys(o))
+    o[k] = a[k] + b[k];
+  return o;
+};
+function liveGap(c, me, opp) {
+  const k = KEY[c];
+  const pct = (m, a) => a > 0 ? m / a : 0;
+  if (k === "fg")
+    return Math.round((pct(me.fgm, me.fga) - pct(opp.fgm, opp.fga)) * 1000) / 10;
+  if (k === "ft")
+    return Math.round((pct(me.ftm, me.fta) - pct(opp.ftm, opp.fta)) * 1000) / 10;
+  return Math.round((me[k] - opp[k]) * 10) / 10;
+}
+function bestAdds(c, side, pool, k) {
+  if (k <= 0 || pool.length === 0 || c === "TO")
+    return [];
+  const key = KEY[c];
+  if (key !== "fg" && key !== "ft")
+    return [...pool].sort((a, b) => b[key] - a[key]).slice(0, k).filter((x) => x[key] > 0);
+  const m = key === "fg" ? "fgm" : "ftm", at = key === "fg" ? "fga" : "fta";
+  let M = side.banked[m] + side.remaining[m], A = side.banked[at] + side.remaining[at];
+  const left = pool.slice(), out = [];
+  for (let i = 0;i < k; i++) {
+    let best = -1, bestPct = A > 0 ? M / A : 0;
+    left.forEach((x2, j) => {
+      const p = A + x2[at] > 0 ? (M + x2[m]) / (A + x2[at]) : 0;
+      if (p > bestPct + 0.000000000001) {
+        bestPct = p;
+        best = j;
+      }
+    });
+    if (best < 0)
+      break;
+    const x = left.splice(best, 1)[0];
+    out.push(x);
+    M += x[m];
+    A += x[at];
+  }
+  return out;
+}
+var withAdds = (s, adds) => adds.length === 0 ? s : { ...s, remaining: adds.reduce(plusTotals, s.remaining) };
+function outOfReach(c, behind, ahead, scale, lowerWins = c === "TO") {
+  const key = KEY[c], z = OUT_OF_REACH_SD;
+  const rel = (s) => s.share > 0 ? scale / Math.sqrt(s.share) : 0;
+  if (key === "fg" || key === "ft") {
+    const m = key === "fg" ? "fgm" : "ftm", at = key === "fg" ? "fga" : "fta", sd = key === "fg" ? WEEKLY_LUCK_PCT.fg : WEEKLY_LUCK_PCT.ft;
+    const bound2 = (s, up) => {
+      const a = s.banked[at] + s.remaining[at];
+      if (a <= 0)
+        return 0;
+      const rp = s.remaining[at] > 0 ? s.remaining[m] / s.remaining[at] : 0;
+      const p = Math.min(1, Math.max(0, rp + (up ? 1 : -1) * z * sd * rel(s)));
+      return (s.banked[m] + p * s.remaining[at]) / a;
+    };
+    return bound2(behind, true) < bound2(ahead, false);
+  }
+  const luck = WEEKLY_LUCK[key];
+  const bound = (s, up) => s.banked[key] + s.remaining[key] * Math.max(0, 1 + (up ? 1 : -1) * z * luck * rel(s));
+  return lowerWins ? bound(behind, false) > bound(ahead, true) : bound(behind, true) < bound(ahead, false);
+}
+var NINE_OPS = {
+  gap: (c, me, opp) => liveGap(c, me.banked, opp.banked),
+  bestAdds: (c, side, pool, k) => bestAdds(c, side, pool, k),
+  withAdds,
+  outOfReach: (c, behind, ahead, scale) => outOfReach(c, behind, ahead, scale)
+};
+function classifyCategories(o) {
+  return classifyWith(o, NINE_OPS);
+}
+function classifyWith(o, ops) {
+  return o.categories.map((c) => {
+    const p = o.chance[c] ?? 0;
+    const gap = ops.gap(c, o.me, o.opponent);
+    if (ops.untestable?.(c))
+      return { category: c, win_pct: Math.round(p * 100), gap, status: "in_play" };
+    const behindIsMe = p < 0.5;
+    const behind = behindIsMe ? o.me : o.opponent, ahead = behindIsMe ? o.opponent : o.me;
+    const adds = ops.bestAdds(c, behind, o.pool, o.adds);
+    let reach;
+    if (adds.length > 0) {
+      const moved = ops.withAdds(behind, adds);
+      reach = o.simulate(behindIsMe ? moved : o.me, behindIsMe ? o.opponent : moved)[c] ?? p;
+    }
+    const base = { category: c, win_pct: Math.round(p * 100), ...reach !== undefined ? { reach_pct: Math.round(reach * 100) } : {}, gap };
+    const behindChance = behindIsMe ? reach ?? p : 1 - (reach ?? p);
+    if (ops.outOfReach(c, ops.withAdds(behind, adds), ahead, o.scale))
+      return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "out_of_reach" };
+    if (o.sharePlayed >= DECIDED_MIN_SHARE_PLAYED && behindChance < DECIDED_CUTOFF)
+      return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "reach_test" };
+    if (p >= SWING_LOW && p <= SWING_HIGH) {
+      const mine = behindIsMe ? adds : ops.bestAdds(c, o.me, o.pool, o.adds);
+      const mineReach = behindIsMe ? reach : mine.length > 0 ? o.simulate(ops.withAdds(o.me, mine), o.opponent)[c] ?? p : undefined;
+      if (mineReach !== undefined && (mineReach - p) * 100 >= SWING_MOVE_POINTS)
+        return { ...base, status: "swing" };
+    }
+    return { ...base, status: "in_play" };
+  });
+}
+function expectedOver(a, games, cats) {
+  const r1 = (x) => Math.round(x * 10) / 10;
+  const out = {};
+  for (const c of cats) {
+    const k = KEY[c];
+    if (k === undefined) {
+      Object.assign(out, expectedOverAny(a, games, c));
+      continue;
+    }
+    if (k === "fg") {
+      const fga = a.fga * games, fgm = (a.fgm ?? a.fga * a.fg_pct) * games;
+      out["FG%"] = r1(fga > 0 ? fgm / fga * 100 : 0);
+      out.FGA = r1(fga);
+    } else if (k === "ft") {
+      const fta = a.fta * games, ftm = (a.ftm ?? a.fta * a.ft_pct) * games;
+      out["FT%"] = r1(fta > 0 ? ftm / fta * 100 : 0);
+      out.FTA = r1(fta);
+    } else
+      out[c] = r1({ pts: a.pts, reb: a.reb, ast: a.ast, stl: a.stl, blk: a.blk, fg3m: a.fg3m, tov: a.turnovers }[k] * games);
+  }
+  return out;
+}
+var decidedLines = (s) => (s ?? []).filter((x) => x.status === "decided").map((x) => ({ category: x.category, gap: x.gap, decided_for: x.decided_for }));
+var liveGaps = (s) => (s ?? []).filter((x) => x.status !== "decided").map((x) => ({ category: x.category, gap: x.gap, status: x.status }));
+function pickCategories(d, order, skip = [], max = 3, second = 1) {
+  if (!d)
+    return [];
+  const list = order.filter((k) => (k in d) && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k] }));
+  list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
+  return list.slice(0, max).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= second);
+}
+function gapText(category, gap) {
+  const pct = category.endsWith("%");
+  const ahead = category === "TO" || category === "PF" ? gap < 0 : gap > 0;
+  const n = Math.abs(gap);
+  if (n === 0)
+    return `${category} level`;
+  return `${category} ${ahead ? "up" : "down"} ${pct ? `${n.toFixed(1)} pts` : Number.isInteger(n) ? n : n.toFixed(category === "A/T" ? 2 : 1)}`;
+}
+var isPctCode = (c) => c.endsWith("%");
+var valueOn = (c, banked, rem) => {
+  const a = categoryParts(c, banked), b = categoryParts(c, rem);
+  return a.den === undefined ? a.num + b.num : a.den + b.den > 0 ? (a.num + b.num) / (a.den + b.den) : 0;
+};
+function anyStatusOps(untested = new Set) {
+  return {
+    gap: (c, me, opp) => {
+      const x = categoryValue(c, me.banked), y = categoryValue(c, opp.banked);
+      if (isPctCode(c))
+        return Math.round((x - y) * 1000) / 10;
+      if (ratioKeys(c))
+        return Math.round((x - y) * 100) / 100;
+      return Math.round((x - y) * 10) / 10;
+    },
+    bestAdds: (c, side, pool, k) => {
+      if (k <= 0 || pool.length === 0 || isLowerCategory(c))
+        return [];
+      if (!ratioKeys(c))
+        return [...pool].sort((a, b) => categoryValue(c, b.t) - categoryValue(c, a.t)).slice(0, k).filter((x) => categoryValue(c, x.t) > 0);
+      const a0 = categoryParts(c, side.banked), r0 = categoryParts(c, side.remaining.t);
+      let M = a0.num + r0.num, A = a0.den + r0.den;
+      const left = pool.slice(), out = [];
+      for (let i = 0;i < k; i++) {
+        let best = -1, bestV = A > 0 ? M / A : 0;
+        left.forEach((x2, j) => {
+          const q2 = categoryParts(c, x2.t);
+          const v = A + q2.den > 0 ? (M + q2.num) / (A + q2.den) : 0;
+          if (v > bestV + 0.000000000001) {
+            bestV = v;
+            best = j;
+          }
+        });
+        if (best < 0)
+          break;
+        const x = left.splice(best, 1)[0], q = categoryParts(c, x.t);
+        out.push(x);
+        M += q.num;
+        A += q.den;
+      }
+      return out;
+    },
+    withAdds: (s, adds) => adds.length === 0 ? s : { ...s, remaining: adds.reduce(plusAny, s.remaining) },
+    outOfReach: (c, behind, ahead, scale) => {
+      const z = OUT_OF_REACH_SD, lower = isLowerCategory(c);
+      const rel = (s) => s.share > 0 ? scale / Math.sqrt(s.share) : 0;
+      if (c === "DD" || c === "TD") {
+        const k = c === "DD" ? "dd" : "td";
+        const games = (s) => (k === "dd" ? s.remaining.ddGames : s.remaining.tdGames).filter((p) => p > 0).length;
+        return behind.banked[k] + games(behind) < ahead.banked[k];
+      }
+      const moved = (s, up, keys2) => {
+        const t = { ...s.remaining.t };
+        for (const key of keys2) {
+          const sh = BASE_LUCK_SHARE[key];
+          if (sh !== undefined)
+            t[key] = t[key] * Math.max(0, 1 + (up ? 1 : -1) * z * sh * rel(s));
+        }
+        return t;
+      };
+      const rk = ratioKeys(c);
+      if (rk) {
+        const bound2 = (s, up) => {
+          const t = { ...moved(s, up, [rk.num]) }, d = moved(s, !up, [rk.den]);
+          t[rk.den] = d[rk.den];
+          return valueOn(c, s.banked, t);
+        };
+        return bound2(behind, true) < bound2(ahead, false);
+      }
+      const keys = neededStats([c]);
+      const bound = (s, up) => valueOn(c, s.banked, moved(s, up, keys));
+      return lower ? bound(behind, false) > bound(ahead, true) : bound(behind, true) < bound(ahead, false);
+    },
+    untestable: (c) => untested.has(c)
+  };
+}
+function expectedOverAny(a, games, c) {
+  const r1 = (x) => Math.round(x * 10) / 10;
+  const b = baseOf(a, []);
+  const p = categoryParts(c, b);
+  if (p.den === undefined)
+    return { [c]: r1(p.num * games) };
+  const v = p.den > 0 ? p.num / p.den : 0;
+  if (!isPctCode(c))
+    return { [c]: Math.round(v * 100) / 100 };
+  const rk = ratioKeys(c);
+  const attempts = { fga: "FGA", fta: "FTA", fg3a: "3PA" }[rk.den] ?? rk.den;
+  return { [c]: r1(v * 100), [attempts]: r1(p.den * games) };
+}
+
+// src/card-picks.ts
+var WINDOW = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "this season" };
+var roleText = (r) => `Minutes ${Math.round(r.from_mpg)} → ${Math.round(r.to_mpg)} (${WINDOW[r.window]})`;
+var expectedText = (e) => Object.entries(e).filter(([k]) => k !== "FGA" && k !== "FTA").map(([k, v]) => k === "FG%" || k === "FT%" ? `${k} ${v.toFixed(1)} on ${(e[k === "FG%" ? "FGA" : "FTA"] ?? 0).toFixed(1)} ${k === "FG%" ? "FGA" : "FTA"}` : `${k} ${v.toFixed(1)}`).join(" · ");
+function statusHtml(card) {
+  let h = "";
+  if (card.live_gaps?.length)
+    h += `<div>In play now: ${card.live_gaps.map((g) => `<b>${esc(gapText(g.category, g.gap))}</b>${g.status === "swing" ? " (swing)" : ""}`).join(", ")}</div>`;
+  if (card.decided?.length)
+    h += `<div>No pickup changes: ${card.decided.map((x) => esc(gapText(x.category, x.gap))).join(", ")}</div>`;
+  return h ? `<div class="fa-cstat">${h}</div>` : "";
+}
+
+// src/card-waiver.ts
+var MAX_ROWS = 6;
+function horizonLabel(periodWeeks) {
+  const long = periodWeeks.some((w) => w !== 1);
+  if (periodWeeks.length <= 1)
+    return long ? "this matchup period" : "this week";
+  return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
+}
+function topCategories(d, order, skip = [], second = 1) {
+  const list = order.filter((k) => (k in d) && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k] }));
+  list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
+  return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= second);
+}
+function buildWaiverCard(o, c) {
+  const horizon = horizonLabel(c.periodWeeks);
+  const status = c.periodWeeks.length === 1 ? c.status : undefined;
+  const punted = o.punt_fit?.punted;
+  const decidedCats = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
+  const notes = [...c.leftOut ?? []];
+  if (o.schedule_incomplete)
+    notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
+  const each = Boolean(c.each && o.baseline_expected_categories !== undefined);
+  const rows = o.moves.slice(0, MAX_ROWS).map((m) => ({
+    add: m.add,
+    drop: m.drop,
+    delta_points: each ? m.delta_categories ?? 0 : m.delta_points,
+    ...m.punt_fit ? { punt_delta_points: m.punt_fit.delta_points } : {},
+    ...o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {},
+    ...c.points ? m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {} : each && m.categories_delta ? { categories: topCategories(m.categories_delta, c.categoryOrder, decidedCats, 0.01) } : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...punted ?? [], ...decidedCats]) } : {},
+    ...m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}
+  }));
+  const decided = decidedLines(status), gaps = liveGaps(status);
+  const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
+  const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
+  const parts = [];
+  if (noGain)
+    parts.push(`${noGain} candidate${noGain === 1 ? "" : "s"} whose best move adds nothing to your ${each ? "expected categories won" : "week win chance"}`);
+  if (slot)
+    parts.push(`${slot} candidate${slot === 1 ? "" : "s"} for whom every drop would leave a required lineup slot empty`);
+  return {
+    kind: "waiver",
+    ...each ? { unit: "categories" } : {},
+    header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
+    baseline: { week_win_pct: o.baseline_week_win_pct, ...o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}, ...each ? { expected_categories: o.baseline_expected_categories } : {} },
+    rows,
+    games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
+    more: Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
+    ...parts.length ? { left_out: `Left out: ${parts.join("; ")}.` } : {},
+    ...decided.length ? { decided } : {},
+    ...gaps.length ? { live_gaps: gaps } : {},
+    ...rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {},
+    notes
+  };
+}
+var WAIVER_CSS = `
+.fa-card .fa-wlist{border-top:1px solid var(--fa-line);padding-top:4px}
+.fa-card .fa-wrow{padding:10px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wrow:last-child{border-bottom:0}
+.fa-card .fa-wtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px;margin-bottom:6px}
+.fa-card .fa-wname{min-width:0}
+.fa-card .fa-wname small{color:var(--fa-muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wdrop{color:var(--fa-muted)}
+.fa-card .fa-wnum{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.fa-card .fa-wmeta{font-size:12px;color:var(--fa-muted);margin-top:6px;display:flex;gap:4px 14px;flex-wrap:wrap}
+.fa-card .fa-wmeta b{font-weight:500;color:var(--fa-text)}
+.fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
+.fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
+.fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+`;
+var STATUS_CSS = `
+.fa-card .fa-role{color:var(--fa-loss)}
+.fa-card .fa-cstat{font-size:12px;color:var(--fa-muted);margin-top:12px;border-top:1px solid var(--fa-line);padding-top:10px;line-height:1.5}
+.fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
+`;
+var dir = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+function renderWaiverCard(card) {
+  const h = card.header;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const b = card.baseline;
+  const cats = card.unit === "categories";
+  const sgn = (d) => cats ? signedCats(d) : signed(d);
+  html += (cats && b.expected_categories !== undefined ? `<div class="fa-sub"><span>Expected categories won a week as it stands <b>${b.expected_categories.toFixed(2)}</b></span>` : `<div class="fa-sub"><span>Week win chance as it stands <b>${b.week_win_pct}%</b></span>`) + (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + `</div>`;
+  if (card.none) {
+    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
+  } else {
+    const scale = Math.max(...card.rows.map((r) => Math.abs(r.delta_points)), cats ? 0.01 : 1);
+    html += `<div class="fa-rowlabel">${cats ? `Change in your expected categories won a week, ${esc(h.horizon)}` : `Change in your week win chance, ${esc(h.horizon)} (points)`}</div><div class="fa-wlist">` + card.rows.map((r, i) => {
+      const w = Math.min(100, Math.max(0, r.delta_points) / scale * 100);
+      const meta = [];
+      if (r.games !== undefined)
+        meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
+      if (r.expected_points_delta !== undefined)
+        meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
+      if (r.categories?.length)
+        meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${sgn(c.delta_points)}</b>`).join(", ")}</span>`);
+      if (r.role_change)
+        meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
+      if (r.punt_delta_points !== undefined)
+        meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
+      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` + `<span class="fa-wnum ${dir(r.delta_points)}">${sgn(r.delta_points)}</span></div>` + `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` + (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
+    }).join("") + `</div>`;
+    if (card.more)
+      html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+  }
+  if (card.left_out)
+    html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  html += statusHtml(card);
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
+  const extra = card.decided || card.live_gaps || card.rows.some((r) => r.role_change) ? STATUS_CSS : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}${extra}</style>${html}${notes}</div>`;
+}
+
+// src/pool.ts
+var PER_CATEGORY = 15;
+var PER_TARGET = 20;
+var FALLBACK = 5;
+var POOL_CAP = 60;
+var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
+var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
+var nameKey = (n) => nameTokens(n).join(" ");
+var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
+var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+function parseTargets(targets, codes) {
+  if (targets === undefined || targets === null)
+    return;
+  if (!Array.isArray(targets) || targets.some((x) => typeof x !== "string"))
+    throw new Error('targets must be a list of category names, for example ["AST", "3PM"]');
+  const bad = targets.filter((t) => !categoryCode(t) || !codes.includes(categoryCode(t)));
+  if (bad.length)
+    throw new Error(`targets: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
+  return [...new Set(targets.map((t) => categoryCode(t)))];
+}
+function buildPool(lists, o) {
+  if (!Array.isArray(lists) || lists.length === 0)
+    throw new Error("candidate_lists must list at least one sorted free-agent list");
+  const targets = new Set(o.targets ?? []);
+  const kinds = lists.map((l) => {
+    if (typeof l?.by !== "string" || !Array.isArray(l.players))
+      throw new Error('each candidate list needs "by" (what it is sorted by) and "players"');
+    const code = isFallback(l.by) ? undefined : categoryCode(l.by);
+    return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
+  });
+  const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
+  const seen = new Map;
+  let read = 0, pos = 0;
+  order.forEach((k) => {
+    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
+    k.l.players.slice(0, take).forEach((c, i) => {
+      read++;
+      const key = nameKey(c.name ?? "");
+      if (!key)
+        return;
+      const round = k.target ? Math.floor(i / 2) : i;
+      const had = seen.get(key);
+      if (!had || round < had.round)
+        seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
+    });
+  });
+  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const kept = [];
+  for (const x of seen.values()) {
+    if (taggedOut(x.c.injury)) {
+      dropped.tagged_out++;
+      continue;
+    }
+    if (o.exclude?.has(nameKey(x.c.name))) {
+      dropped.excluded++;
+      continue;
+    }
+    const g = o.games?.(x.c);
+    if (g !== undefined && g <= 0) {
+      dropped.no_games_left++;
+      continue;
+    }
+    kept.push({ ...x, g: g ?? 0 });
+  }
+  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
+  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
+  const sorts = order.map((k) => `${k.fallback ? "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
+  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
+}
+var DOUBTFUL_SHARE = 0.5;
+function resolveAvailability(a, players) {
+  const out = { exclude: new Set, excludeKeys: new Set, doubtful: new Set, notes: [] };
+  if (!a)
+    return out;
+  for (const [k, list] of [["exclude", a.exclude], ["doubtful", a.doubtful]]) {
+    if (list === undefined)
+      continue;
+    if (!Array.isArray(list) || list.some((x) => typeof x !== "string"))
+      throw new Error(`availability.${k} must be a list of player names`);
+    for (const n of list) {
+      const hit = resolvePlayer(n, players);
+      if (k === "exclude")
+        out.excludeKeys.add(nameKey(n));
+      if (hit.status !== "matched") {
+        out.notes.push(`availability.${k}: "${n}" ${hit.status === "ambiguous" ? "could be more than one player" : "was not found"}${k === "exclude" ? "; left out by name only" : "; not applied"}.`);
+        continue;
+      }
+      out[k].add(hit.player.id);
+      if (k === "exclude")
+        out.excludeKeys.add(nameKey(hit.player.name));
+    }
+  }
+  if (a.exclude?.length)
+    out.notes.push(`Left out of every pickup list because you said they are not playing: ${a.exclude.join(", ")}.`);
+  if (a.doubtful?.length)
+    out.notes.push(`Counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of their games because you said they are doubtful (your assumption): ${a.doubtful.join(", ")}.`);
+  return out;
+}
+function scaleEntry(e, k) {
+  const a = e.averages;
+  const s = (x) => x === undefined ? undefined : x * k;
+  const averages = {
+    ...a,
+    pts: a.pts * k,
+    reb: a.reb * k,
+    ast: a.ast * k,
+    stl: a.stl * k,
+    blk: a.blk * k,
+    fg3m: a.fg3m * k,
+    turnovers: a.turnovers * k,
+    fga: a.fga * k,
+    fta: a.fta * k,
+    ...a.fgm !== undefined ? { fgm: s(a.fgm) } : {},
+    ...a.ftm !== undefined ? { ftm: s(a.ftm) } : {},
+    ...a.oreb !== undefined ? { oreb: s(a.oreb) } : {},
+    ...a.dreb !== undefined ? { dreb: s(a.dreb) } : {},
+    ...a.pf !== undefined ? { pf: s(a.pf) } : {},
+    ...a.fg3a !== undefined ? { fg3a: s(a.fg3a) } : {},
+    ...a.dd_rate !== undefined ? { dd_rate: s(a.dd_rate) } : {},
+    ...a.td_rate !== undefined ? { td_rate: s(a.td_rate) } : {},
+    ...a.min !== undefined ? { min: s(a.min) } : {}
+  };
+  const base = e.base ? Object.fromEntries(Object.entries(e.base).map(([key, v]) => [key, v * k])) : undefined;
+  return { ...e, averages, ...base ? { base } : {} };
+}
+
 // src/card-lineup.ts
 var WEEKDAYS2 = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 var ORDER = ["counted", "not_counted", "no_game", "out", "set"];
@@ -2338,133 +2568,6 @@ function renderStreamingCard(card) {
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
   const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change) || card.decided || card.live_gaps ? PICK_CSS : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}</style>${html}${notes}</div>`;
-}
-
-// src/pool.ts
-var PER_CATEGORY = 15;
-var PER_TARGET = 20;
-var FALLBACK = 5;
-var POOL_CAP = 60;
-var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
-var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
-var nameKey = (n) => nameTokens(n).join(" ");
-var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
-var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
-function parseTargets(targets, codes) {
-  if (targets === undefined || targets === null)
-    return;
-  if (!Array.isArray(targets) || targets.some((x) => typeof x !== "string"))
-    throw new Error('targets must be a list of category names, for example ["AST", "3PM"]');
-  const bad = targets.filter((t) => !categoryCode(t) || !codes.includes(categoryCode(t)));
-  if (bad.length)
-    throw new Error(`targets: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
-  return [...new Set(targets.map((t) => categoryCode(t)))];
-}
-function buildPool(lists, o) {
-  if (!Array.isArray(lists) || lists.length === 0)
-    throw new Error("candidate_lists must list at least one sorted free-agent list");
-  const targets = new Set(o.targets ?? []);
-  const kinds = lists.map((l) => {
-    if (typeof l?.by !== "string" || !Array.isArray(l.players))
-      throw new Error('each candidate list needs "by" (what it is sorted by) and "players"');
-    const code = isFallback(l.by) ? undefined : categoryCode(l.by);
-    return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
-  });
-  const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
-  const seen = new Map;
-  let read = 0, pos = 0;
-  order.forEach((k) => {
-    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
-    k.l.players.slice(0, take).forEach((c, i) => {
-      read++;
-      const key = nameKey(c.name ?? "");
-      if (!key)
-        return;
-      const round = k.target ? Math.floor(i / 2) : i;
-      const had = seen.get(key);
-      if (!had || round < had.round)
-        seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
-    });
-  });
-  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
-  const kept = [];
-  for (const x of seen.values()) {
-    if (taggedOut(x.c.injury)) {
-      dropped.tagged_out++;
-      continue;
-    }
-    if (o.exclude?.has(nameKey(x.c.name))) {
-      dropped.excluded++;
-      continue;
-    }
-    const g = o.games?.(x.c);
-    if (g !== undefined && g <= 0) {
-      dropped.no_games_left++;
-      continue;
-    }
-    kept.push({ ...x, g: g ?? 0 });
-  }
-  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
-  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
-  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
-  const sorts = order.map((k) => `${k.fallback ? "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
-}
-var DOUBTFUL_SHARE = 0.5;
-function resolveAvailability(a, players) {
-  const out = { exclude: new Set, excludeKeys: new Set, doubtful: new Set, notes: [] };
-  if (!a)
-    return out;
-  for (const [k, list] of [["exclude", a.exclude], ["doubtful", a.doubtful]]) {
-    if (list === undefined)
-      continue;
-    if (!Array.isArray(list) || list.some((x) => typeof x !== "string"))
-      throw new Error(`availability.${k} must be a list of player names`);
-    for (const n of list) {
-      const hit = resolvePlayer(n, players);
-      if (k === "exclude")
-        out.excludeKeys.add(nameKey(n));
-      if (hit.status !== "matched") {
-        out.notes.push(`availability.${k}: "${n}" ${hit.status === "ambiguous" ? "could be more than one player" : "was not found"}${k === "exclude" ? "; left out by name only" : "; not applied"}.`);
-        continue;
-      }
-      out[k].add(hit.player.id);
-      if (k === "exclude")
-        out.excludeKeys.add(nameKey(hit.player.name));
-    }
-  }
-  if (a.exclude?.length)
-    out.notes.push(`Left out of every pickup list because you said they are not playing: ${a.exclude.join(", ")}.`);
-  if (a.doubtful?.length)
-    out.notes.push(`Counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of their games because you said they are doubtful (your assumption): ${a.doubtful.join(", ")}.`);
-  return out;
-}
-function scaleEntry(e, k) {
-  const a = e.averages;
-  const s = (x) => x === undefined ? undefined : x * k;
-  const averages = {
-    ...a,
-    pts: a.pts * k,
-    reb: a.reb * k,
-    ast: a.ast * k,
-    stl: a.stl * k,
-    blk: a.blk * k,
-    fg3m: a.fg3m * k,
-    turnovers: a.turnovers * k,
-    fga: a.fga * k,
-    fta: a.fta * k,
-    ...a.fgm !== undefined ? { fgm: s(a.fgm) } : {},
-    ...a.ftm !== undefined ? { ftm: s(a.ftm) } : {},
-    ...a.oreb !== undefined ? { oreb: s(a.oreb) } : {},
-    ...a.dreb !== undefined ? { dreb: s(a.dreb) } : {},
-    ...a.pf !== undefined ? { pf: s(a.pf) } : {},
-    ...a.fg3a !== undefined ? { fg3a: s(a.fg3a) } : {},
-    ...a.dd_rate !== undefined ? { dd_rate: s(a.dd_rate) } : {},
-    ...a.td_rate !== undefined ? { td_rate: s(a.td_rate) } : {},
-    ...a.min !== undefined ? { min: s(a.min) } : {}
-  };
-  const base = e.base ? Object.fromEntries(Object.entries(e.base).map(([key, v]) => [key, v * k])) : undefined;
-  return { ...e, averages, ...base ? { base } : {} };
 }
 
 // src/eachcat.ts
@@ -3618,7 +3721,7 @@ function analyzeAny(input, snapshotIn, codes, weights) {
     for (const m of [input.waiver, input.trade])
       parsePunt(m?.punt, codes, Boolean(weights));
     if (input.waiver)
-      out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon));
+      out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories);
     if (input.trade)
       out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
   }
@@ -3819,6 +3922,34 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   const availabilityApplied = [...me.res.rows, ...opp?.res.rows ?? []].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
+  let categoryStatus;
+  if (opp && !weights) {
+    const prog = (x) => sf ? { banked: bank(x.banked), remaining: x.remaining, share: x.share } : { banked: ZERO_BASE(), remaining: x.totals, share: 1 };
+    const avail = resolveAvailability(input.availability, snapshot.players);
+    const faLeft = (team) => sf?.games_left ? leftFor(team) : sf ? gamesFor(team) * sf.remaining_share : gamesFor(team);
+    const adds = input.league.lineup_lock === "weekly" ? 0 : Math.min(m.daily?.stream?.adds_left ?? DEFAULT_TEST_ADDS, DEFAULT_TEST_ADDS);
+    const free = adds > 0 ? testPool(estimated, { teams, roster_spots }, [...me.res.rows, ...opp.res.rows].map((x) => x.entry.id), avail, snapshot, m.daily?.stream?.candidates) : [];
+    const has = (k) => !OPTIONAL_FIELD[k] || free.some((e) => e.averages[OPTIONAL_FIELD[k]] !== undefined);
+    const untested = new Set(free.length ? codes.filter((c) => !neededStats([c]).every(has)) : []);
+    const pool2 = free.map((e) => anyTotals([{ base: e.base, games: faLeft(e.team), value: e.value }], 1));
+    const scale = luckScale(slots) * (mp.long ? periodLuck(mp.period.weeks) : 1);
+    const sharePlayed = sf ? Math.max(0, Math.min(1 - me.share, 1 - opp.share)) : 0;
+    categoryStatus = {
+      share_played: Math.round(sharePlayed * 100) / 100,
+      adds_tested: adds,
+      categories: classifyWith({
+        categories: codes,
+        chance: r.categories,
+        me: prog(me),
+        opponent: prog(opp),
+        pool: pool2,
+        adds,
+        sharePlayed,
+        scale,
+        simulate: (a, b) => simulateAny(a.remaining, [b.remaining], codes, { ...simOpts, progress: { me: a, opponent: b } }).categories
+      }, anyStatusOps(untested))
+    };
+  }
   let daily;
   if (m.daily) {
     if (m.daily.from && m.daily.from > weekStart && !sf)
@@ -3841,6 +3972,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
       }
     };
     daily = runDaily(input, snapshot, m, {
+      ...categoryStatus ? { categoryStatus: categoryStatus.categories } : {},
       me: me.res,
       weekStart,
       ...mp.long ? { weekEnd: mp.period.end } : {},
@@ -3887,6 +4019,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     ...daily ? { daily } : {},
     week_win_prob: r.weekWin,
     week_tie_prob: r.weekTie,
+    ...categoryStatus ? { category_status: categoryStatus } : {},
     names,
     assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated)
@@ -3904,7 +4037,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     ...m.opponent_name ? { opponentName: m.opponent_name } : {}
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
-  const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0 }) : undefined;
+  const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {} }) : undefined;
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
 
@@ -3928,6 +4061,10 @@ function buildRotoTradeCard(o, give, get) {
     first: { before: y.before.first_pct, after: y.after.first_pct },
     top: { n: top, before: y.before.top_pct, after: y.after.top_pct },
     ...y.punt_fit ? { punt: { punted: y.punt_fit.punted, before: y.punt_fit.expected_points_before, after: y.punt_fit.expected_points_after, delta_expected_points: y.punt_fit.delta_expected_points } } : {},
+    ...t.out_no_date ? (() => {
+      const od = t.out_no_date, a = od.if_out_a_month.you;
+      return { out_a_month: { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_expected_points: a.delta_expected_points, before: a.before.expected_points, after: a.after.expected_points } };
+    })() : {},
     partner_delta_expected_points: t.partner_side.delta_expected_points,
     categories: o.categories_used.filter((k) => (k in y.categories_delta)).map((k) => ({ name: k, delta: y.categories_delta[k] })),
     notes: [...notesOf(o), ...t.veto_note ? [t.veto_note.text] : []]
@@ -4000,7 +4137,9 @@ function renderRotoTradeCard(card) {
   const hl = card.headline;
   const placeDir = dir3(card.place.before - card.place.after);
   const mid = (cls, big, label) => `<div><div class="fa-mid ${cls}">${big}</div><div class="fa-label">${label}</div></div>`;
-  html += `<div class="fa-hl"><div><div class="fa-big ${dir3(hl.delta_expected_points)}">${rp(hl.delta_expected_points)}</div><div class="fa-label">Expected roto points, rest of season: ${num(hl.before)} → ${num(hl.after)}</div></div>` + `<div class="fa-besides">${mid(placeDir, `${num(card.place.before)} → ${num(card.place.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
+  const oa = card.out_a_month;
+  const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
+  html += `<div class="fa-hl"><div><div class="fa-big ${dir3(hl.delta_expected_points)}">${rp(hl.delta_expected_points)}</div><div class="fa-label">Expected roto points, rest of season${esc(back)}: ${num(hl.before)} → ${num(hl.after)}</div></div>` + `<div class="fa-besides">${oa ? mid(dir3(oa.delta_expected_points), rp(oa.delta_expected_points), `Out a month (back ${short(oa.return_date)}): ${num(oa.before)} → ${num(oa.after)}`) : ""}${mid(placeDir, `${num(card.place.before)} → ${num(card.place.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
   const sub = [
     `<span>First <b>${pct(card.first.before)} → ${pct(card.first.after)}</b></span>`,
     `<span>Top ${card.top.n} <b>${pct(card.top.before)} → ${pct(card.top.after)}</b></span>`,
@@ -4546,7 +4685,13 @@ function analyzeRoto(input, snapshotIn) {
     if (!t.give?.length || !t.get?.length)
       throw new Error("trade needs give and get (names)");
     const tNames = [];
-    const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx);
+    const carry = (from) => (e) => {
+      if (e.avail)
+        return e;
+      const r3 = from.find((x) => x.id === e.id);
+      return r3?.avail ? { ...e, avail: r3.avail } : e;
+    };
+    const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx).map(carry(entries[meIdx])), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx).map(carry(entries[partnerIdx]));
     names.push(...tNames);
     tradeNames = { give: give.map((e) => e.name), get: get.map((e) => e.name) };
     checkTradeSides(give, get, new Set(resolveList(input.roster.map((r3) => ({ name: r3.name })), snapshot, estimated, []).map((e) => e.id)));
@@ -4573,6 +4718,28 @@ function analyzeRoto(input, snapshotIn) {
       },
       partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) }
     };
+    const outs = [...give, ...get].filter((e) => e.avail?.assumedReturn);
+    if (outs.length) {
+      const back = nextMonday(asOf), month = addDays(asOf, OUT_A_MONTH_DAYS);
+      const ids = new Set(outs.map((e) => e.id));
+      const L = (list) => list.map((e) => ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: month } } : e);
+      const team = (ti, list) => ({ ...teams[ti], players: L(list).map(toPlayer) });
+      const keep = (list, out_) => list.filter((e) => !out_.some((x) => x.id === e.id));
+      const b = moveSim.evaluate(new Map([[meIdx, team(meIdx, entries[meIdx])], [partnerIdx, team(partnerIdx, entries[partnerIdx])]]));
+      const a = moveSim.evaluate(new Map([[meIdx, team(meIdx, [...keep(entries[meIdx], give), ...get])], [partnerIdx, team(partnerIdx, [...keep(entries[partnerIdx], get), ...give])]]));
+      const players = outs.map((e) => e.name);
+      out.trade.out_no_date = {
+        players,
+        back_next_week: back,
+        out_a_month: month,
+        if_out_a_month: {
+          you: { before: finish(b, meIdx), after: finish(a, meIdx), ...delta(a, meIdx, b), categories_delta: catDelta(a, meIdx, b) },
+          partner_side: { before: finish(b, partnerIdx), after: finish(a, partnerIdx), ...delta(a, partnerIdx, b) }
+        }
+      };
+      const one = players.length === 1;
+      assumptions.push(`${players.join(", ")} ${one ? "is" : "are"} tagged OUT with no return date. The trade numbers assume ${one ? "him" : "them"} back next week (${back}); \`trade.out_no_date.if_out_a_month\` scores the same trade with ${one ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`);
+    }
     const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
     const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
     if (veto)

@@ -113,3 +113,47 @@ describe("roto league", () => {
     expect(h2h.roto).toBeUndefined();
   });
 });
+
+describe("roto trade: OUT with no return date (issue #55)", () => {
+  const give = rosters[0]![0]!, get = rosters[1]![0]!;
+  const withTag = (tagGet: object, tagGive: object = {}) => {
+    const i = input(true, { trade: { partner: "Team 2", give: [{ name: give }], get: [{ name: get }] } as never });
+    i.roster = i.roster.map((r) => (r.name === give ? { ...r, ...tagGive } : r));
+    i.league.standings![1]!.roster = i.league.standings![1]!.roster!.map((r) => (r.name === get ? { ...r, ...tagGet } : r));
+    return run(i);
+  };
+  const plain = run(input(true, { trade: { partner: "Team 2", give: [{ name: give }], get: [{ name: get }] } as never })).trade!;
+  const hurt = withTag({ injury: "OUT" }).trade!;
+  test("scored both ways: back next week in the headline, out a month beside it, both dates named", () => {
+    expect(hurt.out_no_date).toMatchObject({ players: [get], back_next_week: "2026-11-23", out_a_month: "2026-12-14" });
+    const m = hurt.out_no_date!.if_out_a_month;
+    expect(m.you.delta_expected_points).toBeLessThan(hurt.you.delta_expected_points);
+    expect(Object.keys(m.you.categories_delta)).toEqual(Object.keys(hurt.you.categories_delta));
+    expect(m.partner_side.after.expected_points).toBeDefined();
+  });
+  test("the player you get keeps the injury on his team's roster: the headline counts him out until next week", () => {
+    expect(hurt.you.delta_expected_points).toBeLessThan(plain.you.delta_expected_points);
+  });
+  test("a player you give reaches the other team with his injury", () => {
+    const g = withTag({}, { injury: "OUT" }).trade!;
+    expect(g.out_no_date!.players).toEqual([give]);
+    expect(g.partner_side.delta_expected_points).toBeLessThan(plain.partner_side.delta_expected_points);
+  });
+  test("a return date (the host's estimate) replaces both readings; no injury: nothing new", () => {
+    expect(withTag({ injury: "OUT", return_date: "2026-12-01" }).trade!.out_no_date).toBeUndefined();
+    expect(plain.out_no_date).toBeUndefined();
+    expect(plain.card!.out_a_month).toBeUndefined();
+  });
+  test("the assumption is stated", () => {
+    expect(withTag({ injury: "OUT" }).assumptions.join(" ")).toMatch(/tagged OUT with no return date.*back next week \(2026-11-23\).*out a month \(back 2026-12-14\)/);
+  });
+  test("the card: the headline names the return it assumes, out a month beside it", async () => {
+    const { renderRotoTradeCard } = await import("../src/card-roto");
+    const c = hurt.card!;
+    expect(c.out_a_month).toMatchObject({ players: [get], back_next_week: "2026-11-23", return_date: "2026-12-14", delta_expected_points: hurt.out_no_date!.if_out_a_month.you.delta_expected_points });
+    const html = renderRotoTradeCard(c);
+    expect(html).toContain(`rest of season, ${get} back Nov 23:`);
+    expect(html).toContain("Out a month (back Dec 14)");
+    expect(renderRotoTradeCard(plain.card!)).not.toContain("Out a month");
+  });
+});
