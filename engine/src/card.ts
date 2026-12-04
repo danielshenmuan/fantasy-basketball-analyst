@@ -57,6 +57,8 @@ export interface MatchupCard {
   categories?: { name: string; win_pct: number; tone: "win" | "loss" | "even"; /** Each-category leagues: the chance it ends level. */ tie_pct?: number }[];
   /** Every day of the matchup period, its length taken from the period. Empty when the data has no day-by-day schedule. */
   days: { date: string; weekday: string; state: "done" | "today" | "upcoming"; you: number; opponent: number | null }[];
+  /** Issue #76: game-time decisions ("X GTD: 3.46 if he plays, 3.30 if he sits.", "If X is ruled out, start Y."). */
+  notes?: string[];
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -101,6 +103,8 @@ export interface CardContext {
   categoryOrder: string[];
   weekLabel?: string;
   opponentName?: string;
+  /** Issue #76: lines shown under the card (game-time decisions). */
+  notes?: string[];
 }
 
 /** Games per day for the weekly model: the counted lineup, each player on the days his team plays and he is available. */
@@ -153,6 +157,7 @@ export function buildMatchupCard(o: CardSource, c: CardContext): MatchupCard {
     headline,
     games_left,
     days,
+    ...(c.notes?.length ? { notes: c.notes } : {}),
   };
   if (c.points) {
     const e = daily?.likely_final.expected_points ?? o.expected_points;
@@ -246,7 +251,7 @@ export function renderMatchupCard(card: MatchupCard): string {
     (card.each
       ? `<div class="fa-big">${card.each.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${card.each.total}</span></div><div class="fa-label">${esc(cap(card.each.label))}</div>`
       : `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>`) +
-    `<div class="fa-sub">${sub.join("")}</div>${body}${days}</div>`;
+    `<div class="fa-sub">${sub.join("")}</div>${body}${days}${card.notes?.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

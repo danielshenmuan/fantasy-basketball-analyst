@@ -7,6 +7,7 @@ import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { periodOver } from "./periodover";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotWeek } from "./snapshot";
+import { gtdChecks, type GtdCheck } from "./gtd";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
@@ -376,6 +377,8 @@ export interface BankedStats {
 }
 export interface MatchupOutput {
   week_start: string | null;
+  /** Issue #76: your players tagged GTD / DTD / Q with a game to decide (today with daily lineups, else the next game). */
+  gtd?: GtdCheck[];
   /** Only when the matchup period is longer than a week (issue #43, NBA Cup and All-Star periods): the whole period modelled. */
   matchup_period?: { start: string; end: string; days: number };
   /** "schedule": games counted from the NBA schedule. "assumed": an average week (3.4 games) for everyone. */
@@ -768,7 +771,7 @@ export function movePeriods(input: AnalyzeInput, weeks: SnapshotWeek[], first: s
 /** Weekly head-to-head simulation (D12). Every player is estimated the same way as in the team assessment. */
 function runMatchup(
   input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string,
-  baseline: ReturnType<typeof buildBaseline>, mineNames: NameResult[],
+  baseline: ReturnType<typeof buildBaseline>, mineNames: NameResult[], gtdOff = false,
 ): MatchupOutput {
   const m = input.matchup!;
   const { teams, roster_spots } = input.league;
@@ -973,9 +976,17 @@ function runMatchup(
     assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
   };
+  // Issue #76: each GTD player scored as sitting his next game (today with daily lineups), the same matchup re-run.
+  const gtd = gtdOff ? [] : gtdChecks({
+    roster: input.roster, snapshot, asOf: ctx.asOf, weekStart: fromSchedule ? weekStart : null, periodEnd: mp.period.end, gamesFor, daily: Boolean(daily), base: out,
+    sitting: (name, date) => runMatchup(sitOne(input, name, date), snapshot, reference, currentSeason, baseline, [], true),
+  });
+  if (gtd.length) { out.gtd = gtd; if (daily) daily.gtd_lines = gtd.flatMap((g) => g.lines); }
+  const gtdLines = gtd.flatMap((g) => g.lines);
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: false, categoryOrder: [...CATEGORIES], ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
+    ...(gtdLines.length ? { notes: gtdLines } : {}),
   });
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
@@ -984,6 +995,15 @@ function runMatchup(
     ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}) })
     : undefined;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
+}
+
+/** Issue #76: the same request with one of your players out on one day only (no ramp-up after), and no streaming. */
+export function sitOne(input: AnalyzeInput, name: string, date: string): AnalyzeInput {
+  const m = input.matchup!;
+  return {
+    ...input,
+    matchup: { ...m, scenarios: [...(m.scenarios ?? []), { name, out_from: date, out_until: date, ramp: false }], ...(m.daily ? { daily: { ...m.daily, stream: undefined } } : {}) },
+  };
 }
 
 /**

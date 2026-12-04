@@ -3,7 +3,7 @@ import {
   type AnyPlayer, type AnyTotals, type AnySide, type Baseline, type BaseKey, type BaseTotals, type PlayerBase,
 } from "./anycat";
 import {
-  asOfOf, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
+  asOfOf, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, resolveList, sitOne, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
   playersBasis, testPool, injuredList,
@@ -16,6 +16,7 @@ import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
+import { gtdChecks, type GtdCheck } from "./gtd";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
@@ -35,6 +36,8 @@ export type AnyBanked = Partial<Record<BaseKey, number>>;
 
 export interface AnyMatchupOutput {
   week_start: string | null;
+  /** Issue #76: your players tagged GTD / DTD / Q with a game to decide (category leagues). */
+  gtd?: GtdCheck[];
   /** Every player named in the request: what he is valued on (issue #45). */
   players_basis?: Record<string, PlayerBasis>;
   /** Only when the matchup period is longer than a week (issue #43): the whole period modelled. */
@@ -298,6 +301,7 @@ function runAnyMatchup(
   wk0: { games: Record<string, number>; tbd_slots?: number } | undefined, thisMonday: string, weights?: Weights,
   /** Issue #58: the rest-of-season move environment for drop costs, on a snapshot seen from the day after this matchup. */
   rosSetup?: (snap: Snapshot) => MoveSetup,
+  gtdOff = false,
 ): AnyMatchupOutput {
   const m = input.matchup!;
   const { teams, roster_spots } = input.league;
@@ -508,9 +512,17 @@ function runAnyMatchup(
     names, assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
   };
+  // Issue #76: each GTD player scored as sitting his next game (today with daily lineups). Points leagues: not yet.
+  const gtd = gtdOff || weights ? [] : gtdChecks({
+    roster: input.roster, snapshot, asOf: ctx.asOf, weekStart: week ? weekStart : null, periodEnd: mp.period.end, gamesFor, daily: Boolean(daily), base: out,
+    sitting: (name, date) => runAnyMatchup(sitOne(input, name, date), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true),
+  });
+  if (gtd.length) { out.gtd = gtd; if (daily) daily.gtd_lines = gtd.flatMap((g) => g.lines); }
+  const gtdLines = gtd.flatMap((g) => g.lines);
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: Boolean(weights), categoryOrder: codes, ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
+    ...(gtdLines.length ? { notes: gtdLines } : {}),
   });
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })

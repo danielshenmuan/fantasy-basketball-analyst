@@ -124,6 +124,7 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
   const notes: string[] = [];
   if (c.scheduleIncomplete) notes.push("The NBA schedule for this week still has games with a team to be announced, so some game counts may be low.");
   if (s.il_full) notes.push(s.il_full);
+  notes.push(...(d.gtd_lines ?? []));
   return {
     kind: "streaming", source: "daily", ...(each ? { unit: "categories" as const } : {}),
     header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? "this week" },
@@ -146,6 +147,7 @@ function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"
   const notes: string[] = [];
   if (c.scheduleIncomplete) notes.push("The NBA schedule for this week still has games with a team to be announced, so some game counts may be low.");
   if (s.il_full) notes.push(s.il_full);
+  notes.push(...(d.gtd_lines ?? []));
   const two = sp.timeline.length > 7;
   const e = each ? sp.each : undefined;
   return {

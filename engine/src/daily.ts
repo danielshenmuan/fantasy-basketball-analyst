@@ -64,6 +64,8 @@ export interface DailyInput {
 
 export interface DailyOutput {
   from: string;
+  /** Issue #76: the game-time decision lines for the cards (matchup `gtd`). */
+  gtd_lines?: string[];
   days: string[];
   /** What to call `baseline_week_win_pct` when quoting it (issue #34): never "daily win chance". */
   label: "week win chance with daily lineups";

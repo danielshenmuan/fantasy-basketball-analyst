@@ -56,6 +56,7 @@ export function buildLineupCard(d: DailyOutput, c: LineupCardContext): LineupCar
   const seen = new Set<string>(rows.flatMap((r) => r.cells.flatMap((x) => (x.set ? [x.state, "set"] : [x.state]))));
   const notes: string[] = [];
   if (c.scheduleIncomplete) notes.push("The NBA schedule for this period still has games with a team to be announced, so some game counts may be low.");
+  notes.push(...(d.gtd_lines ?? []));
   return {
     kind: "lineup",
     header: {
