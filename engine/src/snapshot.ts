@@ -1,5 +1,6 @@
 import { mondayOf } from "./matchup";
 import type { PlayerHistory, SeasonLine } from "./types";
+import { NICKNAMES } from "./nicknames";
 import type { RecentWindow, SnapshotRecent, WindowKey } from "./recent";
 
 /**
@@ -105,7 +106,8 @@ export function nameTokens(s: string): string[] {
 export type NameMatch =
   | { status: "matched"; player: SnapshotPlayer }
   | { status: "ambiguous"; candidates: SnapshotPlayer[] }
-  | { status: "not_found" };
+  /** `closest`: up to 3 players whose names are nearest to what was typed (issue #70), for "Did you mean...". */
+  | { status: "not_found"; closest: SnapshotPlayer[] };
 
 /** Every query word must be the start of a different word in the candidate's name: "herb jones" finds Herbert Jones. */
 function prefixMatch(q: string[], cand: string[]): boolean {
@@ -165,7 +167,7 @@ export function resolvePlayer(query: string, players: SnapshotPlayer[]): NameMat
   const teams = new Set(players.map((p) => p.team).filter((t): t is string => !!t));
   const { name, team } = splitQuery(query, teams);
   const q = nameTokens(name);
-  if (q.length === 0) return { status: "not_found" };
+  if (q.length === 0) return { status: "not_found", closest: [] };
   const key = q.join(" ");
   const narrow = (hits: SnapshotPlayer[]) => {
     if (!team || hits.length < 2) return hits;
@@ -174,10 +176,12 @@ export function resolvePlayer(query: string, players: SnapshotPlayer[]): NameMat
   };
   const pick = (hits: SnapshotPlayer[]): NameMatch => {
     hits = narrow(hits);
-    return hits.length === 1 ? { status: "matched", player: hits[0]! } : hits.length > 1 ? { status: "ambiguous", candidates: hits } : { status: "not_found" };
+    return hits.length === 1 ? { status: "matched", player: hits[0]! } : hits.length > 1 ? { status: "ambiguous", candidates: hits } : { status: "not_found", closest: closestPlayers(key, players) };
   };
 
-  const alias = players.filter((p) => (p.aliases ?? []).some((a) => nameTokens(a).join(" ") === key));
+  // The data file's aliases and the nickname table (issue #70): every player either names, so "JB" is ambiguous.
+  const nick = new Set((NICK_KEYS.get(key) ?? []).map((n) => nameTokens(n).join(" ")));
+  const alias = players.filter((p) => (p.aliases ?? []).some((a) => nameTokens(a).join(" ") === key) || nick.has(nameTokens(p.name).join(" ")));
   if (alias.length) return pick(alias);
   const exact = players.filter((p) => nameTokens(p.name).join(" ") === key);
   if (exact.length) return pick(exact);
@@ -193,9 +197,47 @@ export function resolvePlayer(query: string, players: SnapshotPlayer[]): NameMat
       return { status: "ambiguous", candidates: t.length ? t : same };
     }
   }
-  return { status: "not_found" };
+  return { status: "not_found", closest: closestPlayers(key, players) };
+}
+
+const NICK_KEYS = new Map(Object.entries(NICKNAMES).map(([k, v]) => [nameTokens(k).join(" "), v]));
+
+/** Edit distance between two strings. */
+function lev(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/**
+ * Issue #70: the 3 players whose names are nearest to `key` (normalised), for a "Did you mean" question. Distance is the edit
+ * distance to the full name, to any one word of it (a single word typed) or to an alias, relative to the longer string.
+ */
+export function closestPlayers(key: string, players: SnapshotPlayer[], n = 3): SnapshotPlayer[] {
+  if (!key) return [];
+  const single = !key.includes(" ");
+  const rel = (a: string, b: string) => lev(a, b) / Math.max(a.length, b.length, 1);
+  const scored = players.map((p) => {
+    const t = nameTokens(p.name);
+    const forms = [t.join(" "), t.join(""), ...(single ? t : []), ...(p.aliases ?? []).map((a) => nameTokens(a).join(" "))];
+    return { p, d: Math.min(...forms.map((f) => rel(key, f))) };
+  });
+  scored.sort((a, b) => a.d - b.d || a.p.name.localeCompare(b.p.name));
+  return scored.slice(0, n).map((x) => x.p);
 }
 
 export function historyOf(p: SnapshotPlayer): PlayerHistory {
   return { player_id: p.id, name: p.name, seasons: p.seasons };
+}
+
+const nameRef = (c: SnapshotPlayer) => ({ id: c.id, name: c.name, latest_season: c.seasons[0]?.season ?? "" });
+/** The name result for a resolver answer that is not a match. */
+export function unmatchedName(input: string, m: Exclude<NameMatch, { status: "matched" }>): import("./analyze").NameResult {
+  return m.status === "ambiguous"
+    ? { input, status: "ambiguous", candidates: m.candidates.map(nameRef) }
+    : { input, status: "not_found", ...(m.closest.length ? { closest: m.closest.map(nameRef) } : {}) };
 }

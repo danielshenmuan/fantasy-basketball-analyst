@@ -105,7 +105,7 @@ Look at the `waiver` object:
 - A `delta_points` under about 1 is not a meaningful change: say "no real change". Quote the others as "about +N points".
 - `games_source`: `schedule` means real game counts; `assumed` means an average week for everyone, so say the numbers are rougher.
 - `schedule_incomplete`: true means a week still has NBA games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
-- `names`: for any `ambiguous` or `not_found` player, ask the user which player they meant. Do not guess.
+- `names`: on any `ambiguous` or `not_found` player, **stop and ask before showing any result**: one short question, then wait for the answer. `ambiguous`: name every player in `candidates` ("JB: Jalen Brunson or Jaylen Brown?"). `not_found`: offer the names in `closest` ("Did you mean Jalen Brunson?"). Never pick one yourself; rerun with the player the user names. Nicknames and initials (JJJ, SGA, KAT, CP3, Melo...) can be passed as typed.
 - `warnings`: players left out of the numbers (name not found or ambiguous). Say these first, before any result, and ask which player was meant. Hosts' short names ("M. Johnson Jr. (DAL, PF)") are accepted as typed; pass the team and position when the host shows them.
 - `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count.
 

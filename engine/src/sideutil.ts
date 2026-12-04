@@ -2,7 +2,7 @@ import type { NameResult, PlayerGames, PlayerRef, Scenario } from "./analyze";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gameWeights, gamesWithAvailability, type Availability } from "./availability";
 import { assignLineup, parsePositions, pickLineup, slotCount, type Slots } from "./lineup";
 import type { Entry } from "./moves";
-import { resolvePlayer, type Snapshot } from "./snapshot";
+import { resolvePlayer, unmatchedName, type Snapshot } from "./snapshot";
 
 /** One roster player as a weekly matchup sees him. */
 export interface SideRow {
@@ -76,8 +76,7 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
   const windowStart = ctx.weekStart && ctx.asOf > ctx.weekStart ? ctx.asOf : firstDay;
   for (const r of list) {
     const hit = resolvePlayer(r.name, ctx.snapshot.players);
-    if (hit.status === "ambiguous") { names.push({ input: r.name, status: "ambiguous", candidates: hit.candidates.map((c) => ({ id: c.id, name: c.name, latest_season: c.seasons[0]?.season ?? "" })) }); continue; }
-    if (hit.status !== "matched") { names.push({ input: r.name, status: "not_found" }); continue; }
+    if (hit.status !== "matched") { names.push(unmatchedName(r.name, hit)); continue; }
     names.push({ input: r.name, status: "matched", matched: hit.player.name });
     const e = ctx.estimated.get(hit.player.id);
     if (!e) continue;

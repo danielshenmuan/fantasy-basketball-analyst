@@ -76,7 +76,7 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
   - The schedule is not final (`schedule_incomplete`): "The NBA schedule still has games with a team to be announced, so some game counts may be low." Say it before any number.
   - A two-week matchup period: "This is a two-week matchup (Nov 30 - Dec 13)."
   - An estimated live score: "live score estimated from Yahoo's percentages" (one clause).
-  - Names not found or ambiguous: ask which player was meant.
+  - Names not found or ambiguous (`names` with `ambiguous` or `not_found`): ask before showing any result, one short question, and wait. List every `candidates` name ("JB: Jalen Brunson or Jaylen Brown?") or offer the `closest` names ("Did you mean...?"). Never pick a player yourself.
   - Adds: "You've used 1 of 4 adds." Nothing about how the free-agent list was built unless asked.
   - The user's own scenario, as theirs: "with Embiid back Thursday, as you said".
   - An OUT player with no return date: "Counting Embiid as out this week and back next week (no return date)." In a two-week matchup period the engine counts him out for the whole matchup; quote its note: "Embiid: OUT, no return date, counted out for this matchup (through Dec 13)."

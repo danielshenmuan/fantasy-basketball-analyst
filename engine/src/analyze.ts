@@ -5,7 +5,7 @@ import { assessTeam, type RosterPlayer, type TeamAssessment } from "./assess";
 import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
-import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, type SnapshotWeek } from "./snapshot";
+import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
@@ -475,8 +475,12 @@ export interface NameResult {
   input: string;
   status: "matched" | "ambiguous" | "not_found";
   matched?: string;
+  /** Ambiguous: every player the name fits. Ask the user which one before showing results; never pick. */
   candidates?: { id: number; name: string; latest_season: string }[];
+  /** Not found (issue #70): up to 3 players with the nearest names, for "Did you mean...?". Ask before showing results. */
+  closest?: { id: number; name: string; latest_season: string }[];
 }
+
 export interface AnalyzeOutput extends TeamAssessment {
   snapshot: { generated_at: string; reference_season: string };
   /** How the league baseline was built: last season, blended with the season in progress by games played (D1). */
@@ -635,12 +639,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
       const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames });
       return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
-    if (m.status === "ambiguous") {
-      names.push({
-        input: r.name, status: "ambiguous",
-        candidates: m.candidates.map((c) => ({ id: c.id, name: c.name, latest_season: c.seasons[0]?.season ?? "" })),
-      });
-    } else names.push({ input: r.name, status: "not_found" });
+    names.push(unmatchedName(r.name, m));
     return { name: r.name, status, history: { player_id: null, name: r.name, seasons: [] } };
   });
 
@@ -680,7 +679,7 @@ export function leftOutWarnings(lists: (NameResult[] | undefined)[]): string[] {
     seen.add(n.input);
     out.push(n.status === "ambiguous"
       ? `WARNING: "${n.input}" could be ${n.candidates?.map((c) => c.name).join(", ") ?? "more than one player"}; left out of the numbers until you say which.`
-      : `WARNING: "${n.input}" was not found; left out of the numbers.`);
+      : `WARNING: "${n.input}" was not found${n.closest?.length ? ` (closest: ${n.closest.map((c) => c.name).join(", ")})` : ""}; left out of the numbers until you say which player.`);
   }
   return out;
 }
@@ -1148,9 +1147,7 @@ export function resolveList(
         }
         out.push(positions || avail ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}) } : e);
       }
-    } else if (hit.status === "ambiguous") {
-      names.push({ input: r.name + suffix, status: "ambiguous", candidates: hit.candidates.map((c) => ({ id: c.id, name: c.name, latest_season: c.seasons[0]?.season ?? "" })) });
-    } else names.push({ input: r.name + suffix, status: "not_found" });
+    } else names.push(unmatchedName(r.name + suffix, hit));
   }
   return out;
 }
