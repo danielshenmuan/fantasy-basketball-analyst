@@ -33,6 +33,8 @@ export const FORM_WEIGHTS: Record<Horizon, { minutes: Record<Part, number>; rate
 export const PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 } as const;
 /** A minutes change this large holds into the next week at least two times in three, in every comparison (measured). */
 export const ROLE_CHANGE_MPG = 10;
+/** Issue #62: games this season outside the window needed to compare the window with them alone. */
+export const ROLE_CHANGE_EARLIER_MIN_GAMES = 5;
 /**
  * Games needed in a window for the flag. Season to date against last season: 2 (issue #60, measured: with 2 to 4 games a change of
  * 10+ MPG held into the next week 80% of the time, 91 player-weeks; with 1 game 54%, 24, so one game is never flagged).
@@ -64,8 +66,8 @@ export interface RoleChange {
   from_mpg: number; to_mpg: number;
   /** Where the new minutes come from: a recent window, or the season to date (against last season, early in the season). */
   window: WindowKey | "season";
-  /** What they are compared with. */
-  vs: "season" | "last_season";
+  /** What they are compared with. "earlier": this season's games before the window (issue #62, no last season). */
+  vs: "season" | "last_season" | "earlier";
 }
 export interface PlayerBasis {
   /** The parts the estimate rests on, e.g. "last7+last15+season" or "season+2025-26". */
@@ -210,10 +212,24 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
 export function roleChange(p: { recent?: Partial<Record<WindowKey, RecentWindow>> }, cur: SeasonLine | undefined, last: SeasonLine | undefined, recent: SnapshotRecent | null): RoleChange | undefined {
   const gS = cur?.gp ?? 0;
   const young = gS < PAST_SEASON.untilGames;
+  const windows: { window: WindowKey; gp: number; mpg: number }[] = [];
+  if (recent && gS > 0) for (const k of ["last7", "last15"] as const) { const w = p.recent?.[k]; if (validWindow(w) && recent.windows[k]) windows.push({ window: k, gp: w.gp, mpg: w.mpg }); }
+  // Issue #62: no last season (a rookie): the recent windows against this season, the window's own games left out when
+  // enough are left (ROLE_CHANGE_EARLIER_MIN_GAMES), else against the whole season to date.
+  if (young && !(last && last.mpg > 0)) {
+    if (!cur || !(cur.mpg > 0)) return undefined;
+    for (const c of windows) {
+      if (c.gp < ROLE_CHANGE_MIN_GAMES[c.window] || c.gp > gS) continue;
+      const rest = gS - c.gp;
+      const earlier = rest >= ROLE_CHANGE_EARLIER_MIN_GAMES ? (cur.mpg * gS - c.mpg * c.gp) / rest : undefined;
+      const from = earlier !== undefined && earlier > 0 ? earlier : cur.mpg;
+      if (Math.abs(c.mpg - from) >= ROLE_CHANGE_MPG) return { from_mpg: r1(from), to_mpg: r1(c.mpg), window: c.window, vs: earlier !== undefined && earlier > 0 ? "earlier" : "season" };
+    }
+    return undefined;
+  }
   const from = young ? last?.mpg : cur?.mpg;
   if (!from || !(from > 0)) return undefined;
-  const cands: { window: WindowKey | "season"; gp: number; mpg: number }[] = [];
-  if (recent && gS > 0) for (const k of ["last7", "last15"] as const) { const w = p.recent?.[k]; if (validWindow(w) && recent.windows[k]) cands.push({ window: k, gp: w.gp, mpg: w.mpg }); }
+  const cands: { window: WindowKey | "season"; gp: number; mpg: number }[] = [...windows];
   if (young && cur) cands.push({ window: "season", gp: cur.gp, mpg: cur.mpg });
   for (const c of cands) {
     if (c.gp < ROLE_CHANGE_MIN_GAMES[c.window]) continue;

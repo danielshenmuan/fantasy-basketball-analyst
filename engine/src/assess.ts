@@ -13,7 +13,7 @@ const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}.`;
 /** One sentence for a minutes change (issue #45). */
 export function roleNote(rc: import("./recent").RoleChange): string {
   const where = rc.window === "season" ? "this season" : `the ${rc.window === "last7" ? "last 7" : rc.window === "last15" ? "last 15" : "last 30"} days`;
-  return `Role ${rc.to_mpg < rc.from_mpg ? "shrank" : "grew"}: ${rc.to_mpg} minutes a game in ${where}, against ${rc.from_mpg} ${rc.vs === "season" ? "for the season" : "last season"}; valued on the new minutes.`;
+  return `Role ${rc.to_mpg < rc.from_mpg ? "shrank" : "grew"}: ${rc.to_mpg} minutes a game in ${where}, against ${rc.from_mpg} ${rc.vs === "season" ? "for the season" : rc.vs === "earlier" ? "earlier this season" : "last season"}; valued on the new minutes.`;
 }
 
 /** Percentile cutoffs for the bands (a design default). */
