@@ -63,10 +63,10 @@ describe("trade card: daily-lock league and the roster-size rule", () => {
     expect(o.card!.header.roster_rule).toBeUndefined();
     expect(o.card!.headline!.delta_points).toBe(o.you!.delta_points);
   });
-  test("giving two for one: the open spot is filled with a replacement-level player, and the card says so", () => {
+  test("giving two for one: the open spot is valued as a streaming spot, and the card says so", () => {
     const o = run(daily, { ...one, give: [ref(starters[0]!), ref(starters[1]!)] });
     expect(o.you!.roster_rule).toEqual({ dropped: [], filled: 1 });
-    expect(o.card!.header.roster_rule).toContain("you fill 1 open spot with a replacement-level player");
+    expect(o.card!.notes).toContain("Open roster spot: valued as a streaming spot.");
     expect(o.card!.header.give).toHaveLength(2);
   });
   test("getting two for one: the lowest-valued player past the roster spots is dropped, by name", () => {
