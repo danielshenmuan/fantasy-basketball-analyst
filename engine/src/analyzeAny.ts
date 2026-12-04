@@ -351,7 +351,7 @@ function runAnyMatchup(
   const ctx = {
     snapshot, estimated, gamesFor, weekStart: week ? weekStart : null, ...(mp.long ? { weekEnd: mp.period.end } : {}), asOf: asOfOf(input, snapshot), ramp: input.ramp,
     scenarios: m.scenarios ?? [], slots: lineupSlots, ...(sf?.games_left ? { leftFor } : {}), assumptions,
-    ...(input.il_returns ? { ilReturns: input.league.roster_spots } : {}),
+    ...(input.il_returns ? { ilReturns: input.league.roster_spots, weekOf: weekStart } : {}),
   };
   type Res = ReturnType<typeof resolveSide>;
   const toAny = (r: Res, games: (x: Res["chosen"][number]) => number): AnyPlayer[] => r.chosen.map((x) => ({ base: x.entry.base!, games: games(x), value: x.entry.value, positions: x.positions }));

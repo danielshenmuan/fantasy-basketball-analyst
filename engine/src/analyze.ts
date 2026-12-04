@@ -880,7 +880,7 @@ function runMatchup(
   const ctx = {
     snapshot, estimated, gamesFor, weekStart: fromSchedule ? weekStart : null, ...(mp.long ? { weekEnd: mp.period.end } : {}), asOf: asOfOf(input, snapshot), ramp: input.ramp,
     scenarios: m.scenarios ?? [], slots: lineupSlots, ...(sf?.games_left ? { leftFor } : {}), assumptions,
-    ...(input.il_returns ? { ilReturns: roster_spots } : {}),
+    ...(input.il_returns ? { ilReturns: roster_spots, weekOf: weekStart } : {}),
   };
   const toWeekly = (s: SideResult) => s.chosen.map((x) => ({ averages: x.entry.averages, games: x.games, value: x.entry.value, positions: x.positions }));
   const weeklyOf = (list: PlayerRef[], label: string, side: "you" | "opponent"): { totals: WeeklyTotals; remaining: WeeklyTotals; share: number; names: NameResult[]; rows: PlayerGames[]; res: SideResult; banked?: BankedStats } => {

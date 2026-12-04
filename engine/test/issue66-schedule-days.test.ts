@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { analyze, analyzeLeague, type AnalyzeInput, type Snapshot } from "../src";
 import { withScheduleDays } from "../src/analyze";
+import { scheduleWeeks } from "../src/snapshot";
 import { day, EARLY, LATE, mine, other, ref, snapshot as base, starters } from "./daily-moves.fixture";
 
 /**
@@ -42,4 +43,12 @@ describe("schedule_days adds to the data file's schedule (#66)", () => {
     expect(o.horizon).toBe("next_weeks");
     expect(o.weeks_used.length).toBe(2);
   }, 60000);
+  test("the weekly table is followed by weeks counted from the day-by-day schedule after it (outlook weeks past the table)", () => {
+    const games = Object.fromEntries([...EARLY, ...LATE].map((t) => [t, 9]));
+    const w = scheduleWeeks({ ...snapshot, schedule: { source: "test", weeks: [{ start: day(0), games }], days } });
+    expect(w.length).toBe(20);
+    expect(w[0]!.games).toEqual(games);
+    expect(w[1]!.start).toBe(day(7));
+    expect(w[1]!.games[EARLY[0]!]).toBe(3);
+  });
 });

@@ -34,11 +34,17 @@ export interface SnapshotSchedule {
   tbd_days?: Record<string, number>;
 }
 
-/** Games per team per fantasy week: the file's `weeks`, else counted from `days`. Empty when there is no schedule. */
+/**
+ * Games per team per fantasy week: the file's `weeks`, then weeks counted from `days` after the last of them (issue #66: the
+ * weekly table may cover only the next few weeks, the day-by-day schedule the whole season). Empty when there is no schedule.
+ */
 export function scheduleWeeks(s: Snapshot): SnapshotWeek[] {
   const sc = s.schedule;
   if (!sc) return [];
-  if (sc.weeks && sc.weeks.length) return sc.weeks;
+  if (sc.weeks && sc.weeks.length) {
+    const last = sc.weeks[sc.weeks.length - 1]!.start;
+    return sc.days ? [...sc.weeks, ...scheduleWeeks({ ...s, schedule: { ...sc, weeks: undefined } }).filter((w) => w.start > last)] : sc.weeks;
+  }
   const by = new Map<string, SnapshotWeek>();
   for (const date of Object.keys(sc.days ?? {}).sort()) {
     const start = mondayOf(date);

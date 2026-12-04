@@ -29,6 +29,8 @@ export interface SideContext {
   weekStart: string | null;
   /** Last day of the matchup period (issue #43). Default: the Sunday after `weekStart`. */
   weekEnd?: string;
+  /** Issue #61: Monday of the week looked at, also when it has no schedule (`weekStart` null). */
+  weekOf?: string;
   asOf: string;
   ramp: { games: number; share: number } | false | undefined;
   scenarios: Scenario[];
@@ -109,7 +111,7 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
       const g = gameWeights(ctx.snapshot, e.team, ctx.weekStart, teamGames, av, ctx.weekEnd);
       if (!g.approximate) left = g.games.slice(Math.max(0, g.games.length - ctx.leftFor(e.team))).reduce((u, x) => u + x.w, 0);
     }
-    const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.asOf, 6);
+    const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
     rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(back ? { back } : {}) });
   }
