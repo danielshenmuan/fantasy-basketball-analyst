@@ -15,6 +15,10 @@ import { CONSISTENCY_POINTS } from "../src/daily";
  * The daily numbers are right: with both sides fielded day by day nearly every rostered player counts in this period (few games),
  * and the opponent's bench adds more than yours. The bug was elsewhere: the daily model ignored `so_far.games_left` and counted
  * games already in the live score a second time (the as-of-Dec-3 run).
+ *
+ * Issue #45 changed the numbers: players are now valued on current form, and the streamer swapped in is the 12.9-minute
+ * backup who was valued as a 28-minute starter (Vucevic in the issue). He no longer enters the weekly lineup, so the weekly
+ * number no longer moves with that swap; the daily model still credits him on the days your starters are off.
  */
 const snapshot = fx.snapshot as unknown as Snapshot;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,8 +32,9 @@ const run = (k: keyof typeof fx.requests, change?: (r: any) => void) => {
 describe("issue #46: the table, reproduced", () => {
   const rows = (["no_move", "streamer_swap", "guard_swap"] as const).map((k) => run(k));
   test("weekly and daily week win chances", () => {
-    expect(rows.map((m) => m.week_win_pct)).toEqual([39, 45, 42]);
-    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([32, 48, 45]);
+    // On the three-season values of the issue: weekly 39 / 45 / 42, daily 32 / 48 / 45. On current form (#45):
+    expect(rows.map((m) => m.week_win_pct)).toEqual([29, 29, 29]);
+    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([21, 27, 33]);
   });
   test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
     for (const m of rows) {
@@ -51,8 +56,8 @@ describe("issue #46: the table, reproduced", () => {
   test("a swap moves the daily number by what it does to the categories, from the same simulated weeks", () => {
     const [a, b] = [rows[0]!.daily!, rows[1]!.daily!];
     const moved = Object.keys(a.categories_pct!).filter((k) => b.categories_pct![k]! - a.categories_pct![k]! >= 3);
-    expect(moved.length).toBeGreaterThanOrEqual(4);
-    expect(b.baseline_week_win_pct - a.baseline_week_win_pct).toBeGreaterThan(10);
+    expect(moved.length).toBeGreaterThanOrEqual(2);
+    expect(b.baseline_week_win_pct - a.baseline_week_win_pct).toBeGreaterThan(4);
   });
 });
 
@@ -92,9 +97,9 @@ describe("issue #46: games already in the live score are not counted again", () 
   });
   test("consistent with the weekly number (before the fix: 26% held to the weekly lineups vs 32% weekly, headline 24%)", () => {
     const c = d.compare_with_weekly;
-    expect(c.weekly_week_win_pct).toBe(32);
+    expect(c.weekly_week_win_pct).toBe(22);   // 32 on the three-season values, before #45
     expect(c.consistent).toBe(true);
-    expect(d.baseline_week_win_pct).toBe(28);
+    expect(d.baseline_week_win_pct).toBe(18); // 28 before #45
   });
   test("the inputs echo says what differs from the Dec 4 run: the day, the games left, the live score", () => {
     const e = run("no_move").daily!.inputs;

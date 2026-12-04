@@ -48,6 +48,10 @@ Only when the user has **stated** that they punt categories, in this chat or as 
 - The script refuses a punt in a points league (there are no categories), a category name it does not know (it names it) and a category the league does not score. Relay the message plainly; do not approximate.
 - The overall numbers do not change with a punt. Punt fit is reported beside them.
 
+## Current form
+
+Players in a trade are valued on current form over the rest of the season (last 7, 15 and 30 days and the season; last season only while this season is short). `players_basis` gives, for every player named, the parts used and the games in each. When a player has `role_change` (`from_mpg`, `to_mpg`, `window`), say the minutes change in the answer.
+
 ## Run the analysis
 
 **Evaluate a trade** (any number of players each way):

@@ -6,6 +6,7 @@ import {
   asOfOf, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
+  playersBasis,
 } from "./analyze";
 import { addDays, gamesWithAvailability } from "./availability";
 import { buildLineupCard } from "./card-lineup";
@@ -16,11 +17,12 @@ import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
-import { estimateAverages, seasonLabel, startYear } from "./history";
+import { seasonLabel, startYear } from "./history";
+import { estimateForm, formNote, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
 import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
-import { historyOf, resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
+import { resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
 import type { Band } from "./types";
 
 /** Banked stats for a week under way, in base stats (made and attempted shots, not percentages). Missing stats count as 0. */
@@ -28,6 +30,8 @@ export type AnyBanked = Partial<Record<BaseKey, number>>;
 
 export interface AnyMatchupOutput {
   week_start: string | null;
+  /** Every player named in the request: what he is valued on (issue #45). */
+  players_basis?: Record<string, PlayerBasis>;
   /** Only when the matchup period is longer than a week (issue #43): the whole period modelled. */
   matchup_period?: { start: string; end: string; days: number };
   games_source: "schedule" | "assumed";
@@ -111,14 +115,15 @@ function mixBaseline(a: Baseline, b: Baseline, w: number): Baseline {
   }));
 }
 
-/** Everyone in the data estimated as in the nine-category path, with a ranking value for this league's categories. */
-function estimateAll(snapshot: Snapshot, reference: string, current: string, valueOf: (b: PlayerBase) => number): Map<number, Entry> {
+/** Everyone in the data valued on current form for `horizon`, as in the nine-category path, with a ranking value for this league's categories. */
+function estimateAll(snapshot: Snapshot, reference: string, current: string, valueOf: (b: PlayerBase) => number, horizon: Horizon): Map<number, Entry> {
   const out = new Map<number, Entry>();
+  const recent = splitsFor(snapshot.recent, current);
   for (const p of snapshot.players) {
-    const e = estimateAverages(historyOf(p), reference, { current });
+    const e = estimateForm(p, { reference, current, horizon, recent });
     if (!e.averages) continue;
     const base = baseOf(e.averages, []);
-    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: valueOf(base), confidence: e.confidence, effectiveGames: e.effectiveGames, base });
+    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: valueOf(base), confidence: e.confidence, effectiveGames: e.effectiveGames, base, ...(e.basis ? { basis: e.basis } : {}) });
   }
   return out;
 }
@@ -160,16 +165,21 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
 
   // A points league has one number per player: weighted points per game. Otherwise the sum of category scores.
   const valueOf = weights ? (b: PlayerBase) => pointsOf(weights, b) : (b: PlayerBase) => anyValue(b, codes, baseline);
-  const estimated = estimateAll(snapshot, reference, current, valueOf);
+  // Issue #45 (ADR 0004): this week's matchup and pickups on next-week form; the team check and trades on rest-of-season form.
+  const pickHorizon: Horizon = input.basis_horizon ?? "pickup";
+  const estimated = estimateAll(snapshot, reference, current, valueOf, pickHorizon);
   const pool = [...estimated.values()].sort((a, b) => b.value - a.value);
   if (pool.length < poolSize) throw new Error(`snapshot has only ${pool.length} players; need at least ${poolSize}`);
+  const estimatedRos = pickHorizon === "rest_of_season" ? estimated : estimateAll(snapshot, reference, current, valueOf, "rest_of_season");
+  const poolRos = estimatedRos === estimated ? pool : [...estimatedRos.values()].sort((a, b) => b.value - a.value);
+  const recent = splitsFor(snapshot.recent, current);
   const engine = engineFor(codes, weights);
   const seed = input.seed ?? 1;
   const assumptions = [
     weights
       ? `This is a head-to-head points league. Points = ${Object.entries(weights).map(([c, x]) => `${x} x ${c}`).join(" + ")}. Players are valued, and typical opponents drafted, on fantasy points per game; the side with more points in the week wins.`
       : `This league scores ${codes.join(", ")}. Players are valued, and typical opponents drafted, on those categories only.`,
-    `Players are estimated from their last three seasons, weighted by recency and games played. Positions are ignored. Week-to-week luck was measured on 2025-26 weekly results for each base stat (made and attempted shots, rebounds by kind, assists, steals, blocks, turnovers, fouls, minutes); double-doubles and triple-doubles are sampled game by game from each player's own rate.`,
+    `${formNote("rest_of_season", recent)} Positions are ignored. Week-to-week luck was measured on 2025-26 weekly results for each base stat (made and attempted shots, rebounds by kind, assists, steals, blocks, turnovers, fouls, minutes); double-doubles and triple-doubles are sampled game by game from each player's own rate.`,
     ...(w > 0 ? [`League baseline: ${Math.round((1 - w) * 100)}% ${reference}, ${Math.round(w * 100)}% ${current} (season blend after ${teamGames} games).`] : []),
   ];
 
@@ -182,8 +192,8 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   const wk0 = scheduleWeek(thisMonday);
   const set0 = lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots);
   const slots0 = set0.slots;
-  const myEntries = resolveList(input.roster, snapshot, estimated, names);
-  const typical0 = typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots0, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
+  const myEntries = resolveList(input.roster, snapshot, estimatedRos, names);
+  const typical0 = typicalAnyOpponents(poolRos as never, { teams, rosterSpots: roster_spots }, slots0, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
   const mine0 = anyTotals(myEntries.map((e) => ({ base: e.base!, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), set0.slotList ?? slots0);
   const ranking = weights ? [] : codes.map((c) => {
     const mineV = categoryValue(c, mine0.t);
@@ -211,16 +221,15 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   if (input.waiver || input.trade) {
     // A points league has no categories to punt (issue #38): refuse a stated punt in plain words.
     for (const m of [input.waiver, input.trade]) parsePunt(m?.punt, codes, Boolean(weights));
-    const st = anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed);
-    if (input.waiver) out.waiver = waiverWith(input, snapshot, st);
-    if (input.trade) out.trade = tradeWith(input, snapshot, st);
+    if (input.waiver) out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon));
+    if (input.trade) out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
   }
   out.warnings = leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]);
   return out;
 }
 
 function anyMoveSetup(
-  input: AnalyzeInput, snapshot: Snapshot, codes: string[], estimated: Map<number, Entry>, pool: Entry[], engine: ScoreEngine, seed: number,
+  input: AnalyzeInput, snapshot: Snapshot, codes: string[], estimated: Map<number, Entry>, pool: Entry[], engine: ScoreEngine, seed: number, horizonOf: Horizon,
 ): MoveSetup {
   const { teams, roster_spots } = input.league;
   const common = (input.waiver ?? input.trade)!;
@@ -229,7 +238,7 @@ function anyMoveSetup(
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1]!;
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
-  const assumptions: string[] = [`Categories scored: ${codes.join(", ")}.`];
+  const assumptions: string[] = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
   const mk = (start: string | null, games: Record<string, number> | null, p?: { end: string; weeks: number }): WeekEnv => {
@@ -269,7 +278,7 @@ function runAnyMatchup(
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, m.lineup_slots, "matchup.lineup_slots");
   const lineupSlots: Slots = slotList ?? slots;
-  const assumptions: string[] = [];
+  const assumptions: string[] = [formNote(input.basis_horizon ?? "pickup", splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   type SoFar = { you: AnyBanked & { points?: number; fg_pct?: number; ft_pct?: number }; opponent: AnyBanked & { points?: number; fg_pct?: number; ft_pct?: number }; games_left?: Record<string, number>; remaining_share?: number };
   const sfIn = m.so_far as unknown as SoFar | undefined;
   const need = weights ? [] : neededStats(codes);
@@ -436,6 +445,7 @@ function runAnyMatchup(
     ...(daily ? { daily } : {}),
     week_win_prob: r.weekWin, week_tie_prob: r.weekTie,
     names, assumptions,
+    players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
   };
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,

@@ -59,6 +59,10 @@ In a league with custom categories, Points and made-shot categories are counted 
 
 Check `matchup.so_far_counted` is true (it is false on `fresh-week`) and say the live score was counted, and whether exact or estimated. A player who returns mid-week is handled with a scenario (below); the engine does not guess it.
 
+## Current form
+
+Players are valued on their form for this week (minutes mostly from the last 7 and 15 days, production from the season). `players_basis` gives, for every player named, the parts used and the games in each. When a player has `role_change` (`from_mpg`, `to_mpg`, `window`), say the minutes change in the answer.
+
 ## Your lineup, scenarios and daily lineups
 
 - **Your lineup**: if the user sets their own lineup (most do), pass the starters' names as `matchup.lineup`. The numbers then use exactly that lineup (`lineup_source: "user"`), and when the model's best fit would do better it is returned as `recommended_lineup` with its win chance: report it as a recommendation, not as what they must do. Without `matchup.lineup` the best-fit lineup is used (`"recommended"`). A lineup that cannot be seated in the league's slots is refused with the names that do not fit.

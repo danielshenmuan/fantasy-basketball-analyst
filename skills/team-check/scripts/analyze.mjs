@@ -2785,6 +2785,138 @@ function estimateAverages(h, reference, opts = {}) {
   return { averages, confidence, effectiveGames: wSum, seasonsUsed: used };
 }
 
+// src/recent.ts
+var WINDOW_KEYS = ["last7", "last15", "last30"];
+var FORM_WEIGHTS = {
+  pickup: { minutes: { last7: 8, last15: 8, last30: 0, season: 1 }, rates: { last7: 0.25, last15: 0, last30: 0, season: 1 } },
+  rest_of_season: { minutes: { last7: 2, last15: 2, last30: 2, season: 1 }, rates: { last7: 0, last15: 0, last30: 0, season: 1 } }
+};
+var PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 };
+var ROLE_CHANGE_MPG = 10;
+var ROLE_CHANGE_MIN_GAMES = { last7: 2, last15: 4, last30: 99, season: 5 };
+var COUNTING = ["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate"];
+var REQUIRED = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta"]);
+var PCT = ["fg_pct", "ft_pct"];
+var r1 = (x) => Math.round(x * 10) / 10;
+function splitsFor(recent, current) {
+  if (!recent || typeof recent !== "object" || recent.season !== current || typeof recent.windows !== "object" || !recent.windows)
+    return null;
+  const windows = {};
+  for (const k of WINDOW_KEYS) {
+    const w = recent.windows[k];
+    if (w && Number.isFinite(w.days) && w.days > 0)
+      windows[k] = w;
+  }
+  return Object.keys(windows).length ? { ...recent, windows } : null;
+}
+function validWindow(w) {
+  return !!w && Number.isInteger(w.gp) && w.gp > 0 && Number.isFinite(w.mpg) && w.mpg > 0 && w.mpg <= 60 && !!w.averages && [...REQUIRED].every((f) => Number.isFinite(w.averages[f]));
+}
+function estimateForm(p, o) {
+  const W = FORM_WEIGHTS[o.horizon];
+  const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
+  const gS = cur?.gp ?? 0;
+  const pieces = [];
+  const games = { season: gS };
+  if (o.recent) {
+    for (const k of WINDOW_KEYS) {
+      if (!o.recent.windows[k])
+        continue;
+      const w = p.recent?.[k];
+      games[k] = validWindow(w) ? w.gp : 0;
+      if (validWindow(w) && gS > 0)
+        pieces.push({ part: k, g: w.gp, mpg: w.mpg, avg: w.averages, wMin: W.minutes[k], wRate: W.rates[k] });
+    }
+  }
+  if (cur && cur.mpg > 0)
+    pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
+  const ref = startYear(o.reference);
+  let past;
+  if (gS < PAST_SEASON.untilGames) {
+    const back = gS === 0 ? [0, 1, 2] : [0];
+    for (const b of back) {
+      past = p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
+      if (past)
+        break;
+    }
+  }
+  if (past) {
+    const w = gS === 0 ? 1 : PAST_SEASON.weight;
+    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: w, wRate: w });
+    games.last_season = past.gp;
+  }
+  if (pieces.length === 0 || !past && gS < CURRENT_MIN_GAMES) {
+    return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
+  }
+  const sum = (f, w, keep = () => true) => pieces.reduce((t, x) => keep(x) ? t + w(x) * x.g * f(x) : t, 0);
+  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
+  const out = {};
+  for (const f of COUNTING) {
+    const has = (x) => typeof x.avg[f] === "number";
+    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
+    if (minDen <= 0) {
+      if (REQUIRED.has(f))
+        out[f] = 0;
+      continue;
+    }
+    const rate = sum((x) => x.avg[f], (x) => x.wRate, has) / minDen;
+    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
+  }
+  for (const f of PCT) {
+    const den = sum(() => 1, (x) => x.wRate);
+    out[f] = den > 0 ? sum((x) => x.avg[f], (x) => x.wRate) / den : 0;
+  }
+  out.min = minutes;
+  const averages = out;
+  const effectiveGames = gS + (past && gS > 0 ? PAST_SEASON.weight * Math.min(past.gp, PAST_SEASON.gamesCap) : past ? Math.min(past.gp, PAST_SEASON.gamesCap) : 0);
+  const confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && past ? "medium" : "low";
+  const parts = [
+    ...WINDOW_KEYS.filter((k) => pieces.some((x) => x.part === k && (x.wMin > 0 || x.wRate > 0))),
+    ...gS > 0 ? ["season"] : [],
+    ...past ? [past.season] : []
+  ];
+  const basis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
+  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
+  if (rc)
+    basis.role_change = rc;
+  const seasonsUsed = [...gS > 0 ? [o.current] : [], ...past ? [past.season] : []];
+  const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
+  return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted ? { currentSeasonOnly: true } : {}, basis };
+}
+function roleChange(p, cur, last, recent) {
+  const gS = cur?.gp ?? 0;
+  const young = gS < PAST_SEASON.untilGames;
+  const from = young ? last?.mpg : cur?.mpg;
+  if (!from || !(from > 0))
+    return;
+  const cands = [];
+  if (recent && gS > 0)
+    for (const k of ["last7", "last15"]) {
+      const w = p.recent?.[k];
+      if (validWindow(w) && recent.windows[k])
+        cands.push({ window: k, gp: w.gp, mpg: w.mpg });
+    }
+  if (young && cur)
+    cands.push({ window: "season", gp: cur.gp, mpg: cur.mpg });
+  for (const c of cands) {
+    if (c.gp < ROLE_CHANGE_MIN_GAMES[c.window])
+      continue;
+    if (Math.abs(c.mpg - from) >= ROLE_CHANGE_MPG)
+      return { from_mpg: r1(from), to_mpg: r1(c.mpg), window: c.window, vs: young ? "last_season" : "season" };
+  }
+  return;
+}
+function formNote(horizon, recent) {
+  const W = FORM_WEIGHTS[horizon];
+  const list = (w) => ["last7", "last15", "last30", "season"].filter((k) => w[k] > 0).map((k) => `${k} ${w[k]}`).join(", ");
+  const head = horizon === "pickup" ? "Players are valued on current form for the next week:" : "Players are valued on current form for the rest of the season:";
+  const past = `last season counts only while this season has fewer than ${PAST_SEASON.untilGames} games (${PAST_SEASON.weight} per game, at most ${PAST_SEASON.gamesCap} games), and alone for a player with no game this season; never a multi-season average.`;
+  if (!recent) {
+    return `${head} this data file has no last-7/15/30-day splits, so each player is valued on his season to date instead of his recent games; ${past}`;
+  }
+  return `${head} minutes per game from ${list(W.minutes)} (weights per game), per-minute production from ${list(W.rates)}; ${past} Recent games through ${recent.through}. Each player's \`basis\` lists the parts used and the games in each.`;
+}
+
 // src/banked.ts
 var ATTEMPTS_ESTIMATE_NOTE = "Banked attempts are estimated (each counted player's per-game attempts x team games already played, from the game counts you gave), then turned into made shots with the percentage you gave. " + "Measured on 2025-26 weeks: this overstates banked field-goal attempts by about 16% (typical miss 15%) and free-throw attempts by about 28% (typical miss 24%), because rest days and short absences are not known; " + "the effect on the week's final FG% is typically under 0.1 points and on FT% about 0.2 points (9 weeks in 10 within 0.4 and 1.0). Give made and attempted counts if the host shows them to make it exact.";
 var FRESH_WEEK_NOTE = "The live score was not usable (the host gave neither made/attempted shots nor FG% and FT%, or other banked stats were missing), so this is a FRESH-WEEK estimate: the whole week is simulated from 0-0 and ignores what has already happened.";
@@ -2839,14 +2971,15 @@ function mixBaseline(a, b, w) {
     return [c, { mean: (1 - w) * x.mean + w * y.mean, std: (1 - w) * x.std + w * y.std, ...x.ratio !== undefined ? { ratio: (1 - w) * x.ratio + w * (y.ratio ?? x.ratio) } : {} }];
   }));
 }
-function estimateAll(snapshot, reference, current, valueOf) {
+function estimateAll(snapshot, reference, current, valueOf, horizon) {
   const out = new Map;
+  const recent = splitsFor(snapshot.recent, current);
   for (const p of snapshot.players) {
-    const e = estimateAverages(historyOf(p), reference, { current });
+    const e = estimateForm(p, { reference, current, horizon, recent });
     if (!e.averages)
       continue;
     const base = baseOf(e.averages, []);
-    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: valueOf(base), confidence: e.confidence, effectiveGames: e.effectiveGames, base });
+    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: valueOf(base), confidence: e.confidence, effectiveGames: e.effectiveGames, base, ...e.basis ? { basis: e.basis } : {} });
   }
   return out;
 }
@@ -2888,15 +3021,19 @@ function analyzeAny(input, snapshotIn, codes, weights) {
   if (w > 0)
     baseline = mixBaseline(baseline, buildAnyBaseline(curPool, codes, poolSize), w);
   const valueOf = weights ? (b) => pointsOf(weights, b) : (b) => anyValue(b, codes, baseline);
-  const estimated = estimateAll(snapshot, reference, current, valueOf);
+  const pickHorizon = input.basis_horizon ?? "pickup";
+  const estimated = estimateAll(snapshot, reference, current, valueOf, pickHorizon);
   const pool = [...estimated.values()].sort((a, b) => b.value - a.value);
   if (pool.length < poolSize)
     throw new Error(`snapshot has only ${pool.length} players; need at least ${poolSize}`);
+  const estimatedRos = pickHorizon === "rest_of_season" ? estimated : estimateAll(snapshot, reference, current, valueOf, "rest_of_season");
+  const poolRos = estimatedRos === estimated ? pool : [...estimatedRos.values()].sort((a, b) => b.value - a.value);
+  const recent = splitsFor(snapshot.recent, current);
   const engine = engineFor(codes, weights);
   const seed = input.seed ?? 1;
   const assumptions = [
     weights ? `This is a head-to-head points league. Points = ${Object.entries(weights).map(([c, x]) => `${x} x ${c}`).join(" + ")}. Players are valued, and typical opponents drafted, on fantasy points per game; the side with more points in the week wins.` : `This league scores ${codes.join(", ")}. Players are valued, and typical opponents drafted, on those categories only.`,
-    `Players are estimated from their last three seasons, weighted by recency and games played. Positions are ignored. Week-to-week luck was measured on 2025-26 weekly results for each base stat (made and attempted shots, rebounds by kind, assists, steals, blocks, turnovers, fouls, minutes); double-doubles and triple-doubles are sampled game by game from each player's own rate.`,
+    `${formNote("rest_of_season", recent)} Positions are ignored. Week-to-week luck was measured on 2025-26 weekly results for each base stat (made and attempted shots, rebounds by kind, assists, steals, blocks, turnovers, fouls, minutes); double-doubles and triple-doubles are sampled game by game from each player's own rate.`,
     ...w > 0 ? [`League baseline: ${Math.round((1 - w) * 100)}% ${reference}, ${Math.round(w * 100)}% ${current} (season blend after ${teamGames} games).`] : []
   ];
   const scheduleWeek = (start) => scheduleWeeks(snapshot).find((x) => x.start === start);
@@ -2906,8 +3043,8 @@ function analyzeAny(input, snapshotIn, codes, weights) {
   const wk0 = scheduleWeek(thisMonday);
   const set0 = lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots);
   const slots0 = set0.slots;
-  const myEntries = resolveList(input.roster, snapshot, estimated, names);
-  const typical0 = typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots0, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
+  const myEntries = resolveList(input.roster, snapshot, estimatedRos, names);
+  const typical0 = typicalAnyOpponents(poolRos, { teams, rosterSpots: roster_spots }, slots0, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
   const mine0 = anyTotals(myEntries.map((e) => ({ base: e.base, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), set0.slotList ?? slots0);
   const ranking = weights ? [] : codes.map((c) => {
     const mineV = categoryValue(c, mine0.t);
@@ -2945,16 +3082,15 @@ function analyzeAny(input, snapshotIn, codes, weights) {
   if (input.waiver || input.trade) {
     for (const m of [input.waiver, input.trade])
       parsePunt(m?.punt, codes, Boolean(weights));
-    const st = anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed);
     if (input.waiver)
-      out.waiver = waiverWith(input, snapshot, st);
+      out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon));
     if (input.trade)
-      out.trade = tradeWith(input, snapshot, st);
+      out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
   }
   out.warnings = leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]);
   return out;
 }
-function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed) {
+function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, horizonOf) {
   const { teams, roster_spots } = input.league;
   const common = input.waiver ?? input.trade;
   const { slots, slotList } = lineupSetting(input, common.lineup_slots);
@@ -2962,7 +3098,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed) {
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1];
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
-  const assumptions = [`Categories scored: ${codes.join(", ")}.`];
+  const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   const mk = (start, games, p) => {
     const long = p && p.weeks !== 1 ? p : undefined;
@@ -3007,7 +3143,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, m.lineup_slots, "matchup.lineup_slots");
   const lineupSlots = slotList ?? slots;
-  const assumptions = [];
+  const assumptions = [formNote(input.basis_horizon ?? "pickup", splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const sfIn = m.so_far;
   const need = weights ? [] : neededStats(codes);
   const needShots = { fg: need.includes("fgm") || need.includes("fga"), ft: need.includes("ftm") || need.includes("fta") };
@@ -3213,7 +3349,8 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     week_win_prob: r.weekWin,
     week_tie_prob: r.weekTie,
     names,
-    assumptions
+    assumptions,
+    players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated)
   };
   const card = buildMatchupCard(out, {
     snapshot,
@@ -3440,7 +3577,6 @@ var interp = (table, x) => {
   }
   return table[table.length - 1][1];
 };
-var ROTO_CURRENT_K = 30;
 var MIN_LEAGUE_RATE = 0.3;
 function expectedShare(gamesPlayed, teamGamesSoFar, teamGamesLeft) {
   const total = teamGamesSoFar + teamGamesLeft;
@@ -3583,7 +3719,7 @@ function prepareRoto(teams, codes, opts = {}) {
 
 // src/analyzeRoto.ts
 var band2 = (frac) => frac >= 0.85 ? "elite" : frac >= 0.6 ? "strong" : frac >= 0.4 ? "neutral" : "weak";
-var r1 = (x) => Math.round(x * 10) / 10;
+var r12 = (x) => Math.round(x * 10) / 10;
 var r2 = (x) => Math.round(x * 100) / 100;
 var COMPONENT = {
   minutes: "MIN",
@@ -3603,25 +3739,11 @@ var COMPONENT = {
   dd: "DD",
   td: "TD"
 };
-var NUMERIC_FIELDS = ["pts", "reb", "ast", "stl", "blk", "fg3m", "fg_pct", "ft_pct", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate", "min"];
-function roto_projectAverages(p, reference, current) {
-  const e = estimateAverages(historyOf(p), reference, { current });
-  const cur = p.seasons.find((s) => s.season === current);
+function roto_projectAverages(p, reference, current, recent = null) {
+  const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent });
   if (!e.averages)
     return null;
-  if (e.currentSeasonOnly || !cur || !(cur.gp > 0))
-    return { averages: e.averages, confidence: e.confidence, effectiveGames: e.effectiveGames };
-  const w = cur.gp / (cur.gp + ROTO_CURRENT_K);
-  const mine = { ...cur.averages, min: cur.mpg }, prior = e.averages;
-  const out = { ...prior };
-  for (const f of NUMERIC_FIELDS) {
-    const a = prior[f], b = mine[f];
-    if (typeof a === "number" && typeof b === "number")
-      out[f] = (1 - w) * a + w * b;
-    else if (typeof b === "number" && a === undefined)
-      out[f] = b;
-  }
-  return { averages: out, confidence: e.confidence, effectiveGames: e.effectiveGames };
+  return { averages: e.averages, confidence: e.confidence, effectiveGames: e.effectiveGames, ...e.basis ? { basis: e.basis } : {} };
 }
 var lastDay = (snapshot) => {
   const days = Object.keys(snapshot.schedule?.days ?? {}).sort();
@@ -3700,11 +3822,12 @@ function analyzeRoto(input, snapshotIn) {
   for (const p of snapshot.players)
     gpOf.set(p.id, p.seasons.find((s) => s.season === current)?.gp ?? 0);
   const estimated = new Map;
+  const recent = splitsFor(snapshot.recent, current);
   for (const p of snapshot.players) {
-    const e = roto_projectAverages(p, reference, current);
+    const e = roto_projectAverages(p, reference, current, recent);
     if (!e)
       continue;
-    estimated.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: 0, confidence: e.confidence, effectiveGames: e.effectiveGames, base: baseOf(e.averages, []) });
+    estimated.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: 0, confidence: e.confidence, effectiveGames: e.effectiveGames, base: baseOf(e.averages, []), ...e.basis ? { basis: e.basis } : {} });
   }
   const names = [];
   const notes = [];
@@ -3778,10 +3901,10 @@ function analyzeRoto(input, snapshotIn) {
   const sim = prepareRoto(teams, codes, { sims, seed });
   const base = sim.evaluate();
   const finish = (r, ti) => ({
-    expected_points: r1(r.teams[ti].expectedPoints),
-    expected_place: r1(r.teams[ti].expectedPlace),
-    first_pct: r1(100 * r.teams[ti].place[0]),
-    top_pct: r1(100 * r.teams[ti].place.slice(0, top).reduce((s, x) => s + x, 0))
+    expected_points: r12(r.teams[ti].expectedPoints),
+    expected_place: r12(r.teams[ti].expectedPlace),
+    first_pct: r12(100 * r.teams[ti].place[0]),
+    top_pct: r12(100 * r.teams[ti].place.slice(0, top).reduce((s, x) => s + x, 0))
   });
   const me = base.teams[meIdx];
   const categories = codes.map((c, ci) => ({
@@ -3789,17 +3912,17 @@ function analyzeRoto(input, snapshotIn) {
     current_total: r2(value(teams[meIdx], c)),
     current_rank: N + 1 - current_.byCategory[ci][meIdx],
     projected_total: r2(me.finalValues[ci]),
-    expected_rank: r1(N + 1 - me.categoryPoints[ci]),
-    expected_points: r1(me.categoryPoints[ci]),
+    expected_rank: r12(N + 1 - me.categoryPoints[ci]),
+    expected_points: r12(me.categoryPoints[ci]),
     band: band2((me.categoryPoints[ci] - 1) / (N - 1))
   }));
-  const table = base.teams.map((t, ti) => ({ team: t.name, current_points: r1(current_.total[ti]), ...(() => {
+  const table = base.teams.map((t, ti) => ({ team: t.name, current_points: r12(current_.total[ti]), ...(() => {
     const f = finish(base, ti);
-    return { expected_points: f.expected_points, expected_place: f.expected_place, first_pct: f.first_pct, top_pct: f.top_pct, finish_pct: t.place.map((x) => r1(100 * x)) };
+    return { expected_points: f.expected_points, expected_place: f.expected_place, first_pct: f.first_pct, top_pct: f.top_pct, finish_pct: t.place.map((x) => r12(100 * x)) };
   })() })).sort((a, b) => b.expected_points - a.expected_points);
   const assumptions = [
     `Roto: every team is ranked in each of ${codes.join(", ")} on season totals; best of ${N} teams earns ${N} points, worst 1, tied teams split the points, most points wins. Finish chances come from ${sims} simulated rest-of-seasons with a fixed seed.`,
-    `Each team's final totals = the totals so far + each player's per-game averages x games he is expected to play. Averages are the prior seasons blended with this season so far (this season's weight = games / (games + ${ROTO_CURRENT_K})). Percentages and ratios are computed from made and attempted counts.`,
+    `Each team's final totals = the totals so far + each player's per-game averages x games he is expected to play. ${formNote("rest_of_season", recent)} Percentages and ratios are computed from made and attempted counts.`,
     `Games left come from the NBA schedule (${gamesSource === "schedule" ? `${asOf} to ${seasonEnd}` : "the games_left you gave"}). Each player is expected to play a share of them: his games so far shrunk toward the league rate for this point of the season (an ASSUMPTION measured on 2025-26 and calibrated in the back-test, not a prediction about any one player). A known injury window or return date from the league page removes those games; a ramp-up after a return (default 80% output for 3 games) is also an assumption.`,
     `Luck was measured on 2025-26: how many games each player really plays, and per-game variation of each base stat, with their correlations. It shrinks as fewer games remain, but a large part stays (injuries and role changes).`,
     `Other teams hold the rosters you gave: no trades, adds or drops by them are modelled. Not modelled: a bench or daily lineup limits (every rostered player counts), games-played caps, positions, injured-list rules, and the playoffs.`,
@@ -3818,10 +3941,10 @@ function analyzeRoto(input, snapshotIn) {
     assumptions,
     team_check: {
       team: teams[meIdx].name,
-      current_points: r1(current_.total[meIdx]),
-      expected_points: r1(me.expectedPoints),
-      expected_place: r1(me.expectedPlace),
-      finish_pct: me.place.map((x) => r1(100 * x)),
+      current_points: r12(current_.total[meIdx]),
+      expected_points: r12(me.expectedPoints),
+      expected_place: r12(me.expectedPlace),
+      finish_pct: me.place.map((x) => r12(100 * x)),
       first_pct: finish(base, meIdx).first_pct,
       top_pct: finish(base, meIdx).top_pct,
       categories,
@@ -3837,7 +3960,7 @@ function analyzeRoto(input, snapshotIn) {
   const moveBase = moveSim?.evaluate();
   const delta = (a, ti, b) => {
     const x = finish(a, ti), y = finish(b, ti);
-    return { delta_expected_points: r2(x.expected_points - y.expected_points), delta_first_pct: r1(x.first_pct - y.first_pct), delta_top_pct: r1(x.top_pct - y.top_pct) };
+    return { delta_expected_points: r2(x.expected_points - y.expected_points), delta_first_pct: r12(x.first_pct - y.first_pct), delta_top_pct: r12(x.top_pct - y.top_pct) };
   };
   const catDelta = (a, ti, b) => Object.fromEntries(codes.map((c, ci) => [c, r2(a.teams[ti].categoryPoints[ci] - b.teams[ti].categoryPoints[ci])]));
   if (input.waiver && moveSim && moveBase) {
@@ -3863,7 +3986,7 @@ function analyzeRoto(input, snapshotIn) {
           expected_points: finish(r, meIdx).expected_points,
           ...dl,
           categories_delta: catDelta(r, meIdx, moveBase),
-          ...wPunt ? { punt_fit: { expected_points: r1(withoutPunt(r, meIdx, wPunt)), delta_expected_points: r2(withoutPunt(r, meIdx, wPunt) - withoutPunt(moveBase, meIdx, wPunt)) } } : {}
+          ...wPunt ? { punt_fit: { expected_points: r12(withoutPunt(r, meIdx, wPunt)), delta_expected_points: r2(withoutPunt(r, meIdx, wPunt) - withoutPunt(moveBase, meIdx, wPunt)) } } : {}
         };
         if (!best || mv.delta_expected_points > best.delta_expected_points)
           best = mv;
@@ -3873,7 +3996,7 @@ function analyzeRoto(input, snapshotIn) {
     }
     names.push(...wNames);
     moves.sort((a, b) => b.delta_expected_points - a.delta_expected_points);
-    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {} };
+    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r12(withoutPunt(moveBase, meIdx, wPunt)) } } : {} };
   }
   let tradeNames;
   if (input.trade && moveSim && moveBase) {
@@ -3903,8 +4026,8 @@ function analyzeRoto(input, snapshotIn) {
         categories_delta: catDelta(r, meIdx, moveBase),
         ...tPunt ? { punt_fit: {
           punted: tPunt,
-          expected_points_before: r1(withoutPunt(moveBase, meIdx, tPunt)),
-          expected_points_after: r1(withoutPunt(r, meIdx, tPunt)),
+          expected_points_before: r12(withoutPunt(moveBase, meIdx, tPunt)),
+          expected_points_after: r12(withoutPunt(r, meIdx, tPunt)),
           delta_expected_points: r2(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
           categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c)))
         } } : {}
@@ -3917,6 +4040,7 @@ function analyzeRoto(input, snapshotIn) {
       out.trade.veto_note = veto;
   }
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
+  out.players_basis = playersBasis([input.roster, input.waiver?.candidates, input.trade?.give, input.trade?.get], snapshot, estimated);
   if (out.waiver)
     out.waiver.card = buildRotoWaiverCard(out, input.team_name);
   if (out.trade)
@@ -3945,6 +4069,10 @@ function categoryZ(a, b) {
 }
 
 // src/assess.ts
+function roleNote(rc) {
+  const where = rc.window === "season" ? "this season" : `the ${rc.window === "last7" ? "last 7" : rc.window === "last15" ? "last 15" : "last 30"} days`;
+  return `Role ${rc.to_mpg < rc.from_mpg ? "shrank" : "grew"}: ${rc.to_mpg} minutes a game in ${where}, against ${rc.from_mpg} ${rc.vs === "season" ? "for the season" : "last season"}; valued on the new minutes.`;
+}
 var DEFAULT_CUTOFFS = { elite: 85, strong: 60, neutral: 40 };
 function bandFor(percentile, cut = DEFAULT_CUTOFFS) {
   if (percentile >= cut.elite)
@@ -3973,7 +4101,7 @@ function assessTeam(roster, baseline, benchmark, opts) {
   const spots = benchmark.lineupSlots;
   const zero = Object.fromEntries(CATEGORIES.map((c) => [c, 0]));
   const rows = roster.map((r) => {
-    const est = estimateAverages(r.history, opts.reference, { current: opts.current });
+    const est = r.estimate ?? estimateAverages(r.history, opts.reference, { current: opts.current });
     const z = est.averages ? categoryZ(est.averages, baseline) : null;
     const status = r.status ?? "active";
     const value = z ? CATEGORIES.reduce((s, c) => s + z[c], 0) : CATEGORIES.reduce((s, c) => s + benchmark.poolMean[c], 0);
@@ -3994,7 +4122,9 @@ function assessTeam(roster, baseline, benchmark, opts) {
       note = `No completed NBA seasons: judged on this season only (${x.est.effectiveGames.toFixed(0)} games, ${x.est.seasonsUsed[0]}). Small sample, treat with care.`;
     else if (x.est.confidence === "low")
       note = `Small sample (${x.est.effectiveGames.toFixed(0)} effective games): treat with care.`;
-    else if (!x.est.seasonsUsed.includes(opts.reference))
+    else if (x.est.basis?.role_change)
+      note = roleNote(x.est.basis.role_change);
+    else if (!x.est.basis && !x.est.seasonsUsed.includes(opts.reference))
       note = `Estimated from ${x.est.seasonsUsed.join(", ")}; he did not play ${opts.reference}.`;
     return {
       name: x.r.name,
@@ -4004,7 +4134,8 @@ function assessTeam(roster, baseline, benchmark, opts) {
       effectiveGames: x.est.effectiveGames,
       seasonsUsed: x.est.seasonsUsed,
       z: x.z,
-      note
+      note,
+      ...x.est.basis ? { basis: x.est.basis } : {}
     };
   });
   const sums = { ...zero };
@@ -4040,7 +4171,7 @@ function assessTeam(roster, baseline, benchmark, opts) {
   const noData = players.filter((p) => p.counted && p.confidence === "none").length;
   if (noData > 0)
     assumptions.push(`${noData} player(s) with no NBA data counted as an average rostered player.`);
-  assumptions.push(`Players are estimated from their last three seasons, weighted by recency (${RECENCY_WEIGHTS.join(" / ")}) and games played (capped at ${GAMES_CAP} per season). Aging and role changes are not modelled.`, `Benchmark: ${benchmark.settings.teams} teams x ${benchmark.settings.rosterSpots} roster spots, ${benchmark.leagues} simulated snake drafts, each pick one of the best ${benchmark.pickWeights.length} remaining. Positions are ignored.`, `Season-long strength, not this week: only each team's best ${spots} players (by total score) are summed, the same lineup size the weekly matchup uses. No schedule, game counts or luck are included, so a category's band can differ from this week's matchup win chance, most when a heavy or light week of games or luck is involved.`, "Daily lineup limits are not modelled.", ...benchmark.ratesAsRates ? ["FG% and FT% are ranked by the team's rate (made / attempted over the counted lineup), the same footing the weekly matchup uses, not by a sum of per-player scores."] : [], `Bands by percentile among simulated teams: elite >= ${cut.elite}, strong >= ${cut.strong}, neutral >= ${cut.neutral}, otherwise weak.`);
+  assumptions.push(opts.basisNote ?? `Players are estimated from their last three seasons, weighted by recency (${RECENCY_WEIGHTS.join(" / ")}) and games played (capped at ${GAMES_CAP} per season). Aging and role changes are not modelled.`, `Benchmark: ${benchmark.settings.teams} teams x ${benchmark.settings.rosterSpots} roster spots, ${benchmark.leagues} simulated snake drafts, each pick one of the best ${benchmark.pickWeights.length} remaining. Positions are ignored.`, `Season-long strength, not this week: only each team's best ${spots} players (by total score) are summed, the same lineup size the weekly matchup uses. No schedule, game counts or luck are included, so a category's band can differ from this week's matchup win chance, most when a heavy or light week of games or luck is involved.`, "Daily lineup limits are not modelled.", ...benchmark.ratesAsRates ? ["FG% and FT% are ranked by the team's rate (made / attempted over the counted lineup), the same footing the weekly matchup uses, not by a sum of per-player scores."] : [], `Bands by percentile among simulated teams: elite >= ${cut.elite}, strong >= ${cut.strong}, neutral >= ${cut.neutral}, otherwise weak.`);
   const categories = {};
   for (const c of CATEGORIES) {
     const b = benchmark.teamSums[c];
@@ -4662,6 +4793,7 @@ function outlookFor(input, snapshot) {
       trade: undefined,
       leagues: 30,
       roster,
+      basis_horizon: "rest_of_season",
       matchup: { week_start: weekStart, weeks, ...opponent ? { opponent } : {}, ...input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {} }
     }, snapshot);
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {} };
@@ -4743,7 +4875,8 @@ function analyze(input, snapshotIn) {
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      return { name: m.player.name, status, history: historyOf(m.player) };
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason) });
+      return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     if (m.status === "ambiguous") {
       names.push({
@@ -4755,7 +4888,7 @@ function analyze(input, snapshotIn) {
       names.push({ input: r.name, status: "not_found" });
     return { name: r.name, status, history: { player_id: null, name: r.name, seasons: [] } };
   });
-  const result = assessTeam(roster, baseline, benchmark, { reference, current: currentPool.length > 0 ? currentSeason : undefined });
+  const result = assessTeam(roster, baseline, benchmark, { reference, current: currentPool.length > 0 ? currentSeason : undefined, basisNote: formNote("rest_of_season", splitsFor(snapshot.recent, currentSeason)) });
   if (w > 0)
     result.assumptions.push(`League baseline: ${Math.round((1 - w) * 100)}% ${reference}, ${Math.round(w * 100)}% ${currentSeason} (season blend after ${teamGames} games, w = g/(g+40)).`);
   for (const n of names) {
@@ -4883,7 +5016,9 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   const tbd = mp.tbd;
   const span = mp.long ? `the matchup period ${mp.period.start} to ${mp.period.end} (${mp.period.days} days)` : `the week of ${weekStart}`;
   assumptions.push(fromSchedule ? `Games per player come from the NBA schedule for ${span}. Injuries and rest days are not modelled${m.scenarios?.length ? " except the scenarios you gave" : ""}.` : mp.long ? `No schedule for ${span} in the data, so every player gets an average of ${DEFAULT_WEEK_GAMES} games a week. A real period with more or fewer games changes the picture.` : `No schedule for the week of ${weekStart} in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games. A real week with more or fewer games changes the picture.`);
-  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline);
+  const horizon = input.basis_horizon ?? "pickup";
+  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline, horizon);
+  assumptions.push(formNote(horizon, splitsFor(snapshot.recent, currentSeason)));
   if (tbd > 0)
     assumptions.unshift(mp.tbdNote ?? `WARNING: ${tbd} game slot(s) in the week of ${weekStart} are still "TBD" in the NBA schedule, so some teams' game counts may be too low. Check the real schedule and treat these numbers as rougher.`);
   const leftFor = (team) => sf?.games_left && team ? sf.games_left[team] ?? 0 : 0;
@@ -5033,7 +5168,8 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     week_win_prob: r.weekWin,
     week_tie_prob: 0,
     names,
-    assumptions
+    assumptions,
+    players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated)
   };
   const card = buildMatchupCard(out, {
     snapshot,
@@ -5051,14 +5187,25 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0 }) : undefined;
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
-function estimatePlayers(snapshot, reference, currentSeason, baseline) {
+function estimatePlayers(snapshot, reference, currentSeason, baseline, horizon) {
   const out = new Map;
+  const recent = splitsFor(snapshot.recent, currentSeason);
   for (const p of snapshot.players) {
-    const e = estimateAverages(historyOf(p), reference, { current: currentSeason });
+    const e = estimateForm(p, { reference, current: currentSeason, horizon, recent });
     if (!e.averages)
       continue;
     const z = categoryZ(e.averages, baseline);
-    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: CATEGORIES.reduce((t, c) => t + z[c], 0), confidence: e.confidence, effectiveGames: e.effectiveGames });
+    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: CATEGORIES.reduce((t, c) => t + z[c], 0), confidence: e.confidence, effectiveGames: e.effectiveGames, ...e.basis ? { basis: e.basis } : {} });
+  }
+  return out;
+}
+function playersBasis(lists, snapshot, estimated) {
+  const out = {};
+  for (const r of lists.flatMap((l) => l ?? [])) {
+    const hit = resolvePlayer(r.name, snapshot.players);
+    const b = hit.status === "matched" ? estimated.get(hit.player.id)?.basis : undefined;
+    if (b && hit.status === "matched")
+      out[hit.player.name] = b;
   }
   return out;
 }
@@ -5077,18 +5224,18 @@ function seasonSetup(input, snapshot, near, mk) {
   const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") + `Headline numbers are the average week win chance over the ${list.length} week(s) left in the NBA regular season (weeks of ${list[0].start} to ${list[list.length - 1].start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
   return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note };
 }
-function moveSetup(input, common, snapshot, reference, currentSeason, baseline) {
+function moveSetup(input, common, snapshot, reference, currentSeason, baseline, basisHorizon) {
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, common.lineup_slots);
   const horizon = Math.max(1, Math.min(4, common.horizon_weeks ?? 2));
   const simWeeks = common.weeks ?? 6000;
-  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline);
+  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline, basisHorizon);
   const pool = [...estimated.values()].sort((a, b) => b.value - a.value);
   if (pool.length < teams * roster_spots)
     throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1];
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
-  const assumptions = [];
+  const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   const mk = (start, games, p) => {
@@ -5196,7 +5343,7 @@ function runWaiver(input, snapshot, reference, currentSeason, baseline) {
     throw new Error("waiver.candidates must list at least one available player");
   if (w.candidates.length > 60)
     throw new Error("waiver.candidates has more than 60 players; send the best available");
-  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline));
+  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"));
 }
 var ord2 = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
 var MODEL_LIMIT = "This model counts a bench player as sitting all week; it does not model days when starters are off, so any value he would give on those days is not counted.";
@@ -5326,6 +5473,7 @@ function waiverWith(input, snapshot, st) {
       add_confidence: m.add.confidence ?? "none",
       add_games_basis: Math.round(m.add.effectiveGames ?? 0),
       add_games: gamesFirst(m.add),
+      ...m.add.basis ? { add_basis: m.add.basis } : {},
       ...m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) },
       ...punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after), categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}
     })),
@@ -5335,6 +5483,7 @@ function waiverWith(input, snapshot, st) {
     open_spots: plan.openSpots,
     injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w2) => w2.daily))),
+    players_basis: playersBasis([input.roster, w.candidates], snapshot, st.estimated),
     names,
     assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : []]
   };
@@ -5364,7 +5513,7 @@ function checkTradeSides(give, get, myIds) {
 }
 var withVeto = (v) => v ? { veto_note: v } : {};
 function runTrade(input, snapshot, reference, currentSeason, baseline) {
-  return tradeWith(input, snapshot, moveSetup(input, input.trade, snapshot, reference, currentSeason, baseline));
+  return tradeWith(input, snapshot, moveSetup(input, input.trade, snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
 function tradeWith(input, snapshot, st) {
   const t = input.trade;
@@ -5425,6 +5574,7 @@ function tradeWith(input, snapshot, st) {
       }),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...punted ? [puntNote(punted)] : []]
     };
+    searched.players_basis = playersBasis([input.roster, t.other_roster], snapshot, st.estimated);
     searched.card = buildTradeCard(searched, cardContext());
     return searched;
   }
@@ -5452,6 +5602,7 @@ function tradeWith(input, snapshot, st) {
   }
   if (veto)
     out.veto_note = veto;
+  out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
   return out;
 }

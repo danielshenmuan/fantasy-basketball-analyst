@@ -5,6 +5,13 @@ import {
   CATEGORIES, type Band, type Category, type Confidence, type LeagueBaselines, type PlayerHistory,
 } from "./types";
 import { ENGINE_VERSION } from "./fantasyValue";
+import type { FormEstimate, PlayerBasis } from "./recent";
+
+/** One sentence for a minutes change (issue #45). */
+export function roleNote(rc: import("./recent").RoleChange): string {
+  const where = rc.window === "season" ? "this season" : `the ${rc.window === "last7" ? "last 7" : rc.window === "last15" ? "last 15" : "last 30"} days`;
+  return `Role ${rc.to_mpg < rc.from_mpg ? "shrank" : "grew"}: ${rc.to_mpg} minutes a game in ${where}, against ${rc.from_mpg} ${rc.vs === "season" ? "for the season" : "last season"}; valued on the new minutes.`;
+}
 
 /** Percentile cutoffs for the bands (a design default). */
 export interface Cutoffs { elite: number; strong: number; neutral: number }
@@ -29,6 +36,8 @@ export interface RosterPlayer {
   /** "IL" players are not counted. Default "active". */
   status?: "active" | "IL";
   history: PlayerHistory;
+  /** A ready estimate (current form, issue #45). Absent: estimated from the last three seasons, as before. */
+  estimate?: FormEstimate;
 }
 export interface PlayerAssessment {
   name: string;
@@ -39,6 +48,8 @@ export interface PlayerAssessment {
   seasonsUsed: string[];
   z: Record<Category, number> | null;
   note: string;
+  /** What the estimate rests on (windows and games in each) and any minutes change. */
+  basis?: PlayerBasis;
 }
 export interface CategoryAssessment {
   total: number;
@@ -66,13 +77,13 @@ export function assessTeam(
   roster: RosterPlayer[],
   baseline: LeagueBaselines,
   benchmark: Benchmark,
-  opts: { reference: string; current?: string; cutoffs?: Cutoffs },
+  opts: { reference: string; current?: string; cutoffs?: Cutoffs; /** Replaces the three-season wording when rosters carry `estimate`. */ basisNote?: string },
 ): TeamAssessment {
   const cut = opts.cutoffs ?? DEFAULT_CUTOFFS;
   const spots = benchmark.lineupSlots;
   const zero = Object.fromEntries(CATEGORIES.map((c) => [c, 0])) as Record<Category, number>;
   const rows = roster.map((r) => {
-    const est = estimateAverages(r.history, opts.reference, { current: opts.current });
+    const est: FormEstimate = r.estimate ?? estimateAverages(r.history, opts.reference, { current: opts.current });
     const z = est.averages ? categoryZ(est.averages, baseline) : null;
     const status = r.status ?? "active";
     const value = z ? CATEGORIES.reduce((s, c) => s + z[c], 0) : CATEGORIES.reduce((s, c) => s + benchmark.poolMean[c], 0);
@@ -88,10 +99,12 @@ export function assessTeam(
     else if (x.est.confidence === "none") note = "No NBA data (rookie or no recent games): counted as an average rostered player.";
     else if (x.est.currentSeasonOnly) note = `No completed NBA seasons: judged on this season only (${x.est.effectiveGames.toFixed(0)} games, ${x.est.seasonsUsed[0]}). Small sample, treat with care.`;
     else if (x.est.confidence === "low") note = `Small sample (${x.est.effectiveGames.toFixed(0)} effective games): treat with care.`;
-    else if (!x.est.seasonsUsed.includes(opts.reference)) note = `Estimated from ${x.est.seasonsUsed.join(", ")}; he did not play ${opts.reference}.`;
+    else if (x.est.basis?.role_change) note = roleNote(x.est.basis.role_change);
+    else if (!x.est.basis && !x.est.seasonsUsed.includes(opts.reference)) note = `Estimated from ${x.est.seasonsUsed.join(", ")}; he did not play ${opts.reference}.`;
     return {
       name: x.r.name, status: x.status, counted: x.status === "active" && counted.has(x),
       confidence: x.est.confidence, effectiveGames: x.est.effectiveGames, seasonsUsed: x.est.seasonsUsed, z: x.z, note,
+      ...(x.est.basis ? { basis: x.est.basis } : {}),
     };
   });
   const sums = { ...zero };
@@ -118,7 +131,7 @@ export function assessTeam(
   const noData = players.filter((p) => p.counted && p.confidence === "none").length;
   if (noData > 0) assumptions.push(`${noData} player(s) with no NBA data counted as an average rostered player.`);
   assumptions.push(
-    `Players are estimated from their last three seasons, weighted by recency (${RECENCY_WEIGHTS.join(" / ")}) and games played (capped at ${GAMES_CAP} per season). Aging and role changes are not modelled.`,
+    opts.basisNote ?? `Players are estimated from their last three seasons, weighted by recency (${RECENCY_WEIGHTS.join(" / ")}) and games played (capped at ${GAMES_CAP} per season). Aging and role changes are not modelled.`,
     `Benchmark: ${benchmark.settings.teams} teams x ${benchmark.settings.rosterSpots} roster spots, ${benchmark.leagues} simulated snake drafts, each pick one of the best ${benchmark.pickWeights.length} remaining. Positions are ignored.`,
     `Season-long strength, not this week: only each team's best ${spots} players (by total score) are summed, the same lineup size the weekly matchup uses. No schedule, game counts or luck are included, so a category's band can differ from this week's matchup win chance, most when a heavy or light week of games or luck is involved.`,
     "Daily lineup limits are not modelled.",

@@ -1,5 +1,6 @@
 import { mondayOf } from "./matchup";
 import type { PlayerHistory, SeasonLine } from "./types";
+import type { RecentWindow, SnapshotRecent, WindowKey } from "./recent";
 
 /**
  * The daily data file the skill and the connector read. Derived numbers only: per-season averages per player,
@@ -13,6 +14,11 @@ export interface Snapshot {
   players: SnapshotPlayer[];
   /** Games per team per fantasy week (Monday-Sunday), from the public NBA schedule. Absent in older files. */
   schedule?: SnapshotSchedule;
+  /**
+   * Recent-form splits (issue #45): which windows the file has (last 7 / 15 / 30 days of the season in progress) and the
+   * last game date counted. Absent in older files: players are then valued on their season to date and the output says so.
+   */
+  recent?: SnapshotRecent;
 }
 export interface SnapshotWeek { start: string; games: Record<string, number>; tbd_slots?: number }
 export interface SnapshotSchedule {
@@ -77,6 +83,8 @@ export interface SnapshotPlayer {
   /** Current team abbreviation (e.g. "HOU"), used to count games from the schedule. */
   team?: string;
   seasons: SeasonLine[];
+  /** Per window: games, minutes and per-game averages this season. A window the file has but the player lacks = no game in it. */
+  recent?: Partial<Record<WindowKey, RecentWindow>>;
 }
 
 const SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "v"]);

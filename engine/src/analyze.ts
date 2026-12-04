@@ -7,7 +7,8 @@ import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
-import { estimateAverages, seasonLabel, startYear } from "./history";
+import { seasonLabel, startYear } from "./history";
+import { estimateForm, formNote, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
@@ -95,6 +96,11 @@ export interface AnalyzeInput {
   schedule_days?: Record<string, string[]>;
   /** Season for the league baseline; defaults to the snapshot's. */
   reference?: string;
+  /**
+   * Internal (issue #45, ADR 0004): the horizon players are valued for. Default: "pickup" for the matchup and waiver tools,
+   * "rest_of_season" for trades and the team check. The outlook sets "rest_of_season" for its weekly matchups.
+   */
+  basis_horizon?: Horizon;
   /** Team games played this season. Default: the most games any player has played this season. */
   team_games?: number;
   /** Simulated leagues (default 500). */
@@ -173,6 +179,8 @@ export interface WaiverOutput {
     add_games_basis: number;
     /** Games the added player has in the first period of `weeks_used` (injury window applied). */
     add_games?: number;
+    /** What the add is valued on (issue #45): parts used, games in each, projected minutes, confidence and any role change. */
+    add_basis?: PlayerBasis;
     /** Not given for points leagues (no categories): see `expected_week_points_delta`. */
     categories_delta_points?: MoveCategoryDelta;
     /** Points leagues only: change in expected fantasy points for the week against the roster as it stands. */
@@ -203,6 +211,8 @@ export interface WaiverOutput {
   card?: import("./card-waiver").WaiverCard;
   /** With `adds_left`: the streaming card for the best use of those adds (see card-streaming.ts); `--streaming-card-html <file>` renders it. */
   streaming_card?: import("./card-streaming").StreamingCard;
+  /** Every player named in the request (roster and candidates): what he is valued on (issue #45). */
+  players_basis?: Record<string, PlayerBasis>;
 }
 export interface NotRanked {
   add: string;
@@ -246,6 +256,8 @@ export interface TradeOutput {
   card?: import("./card").TradeCard;
   /** Evaluate (issue #50): present when the two sides look lopsided by rank and percent rostered. Information only: no number depends on it. */
   veto_note?: VetoNote;
+  /** Every player named in the request: what he is valued on for the rest of the season (issue #45). */
+  players_basis?: Record<string, PlayerBasis>;
 }
 export interface MatchupInput {
   /** A real opponent's roster. Omitted: typical opponents from simulated drafts. */
@@ -327,6 +339,8 @@ export interface MatchupOutput {
   week_tie_prob: number;
   /** The numbers an inline visual shows (see card.ts); `--card-html <file>` renders it. */
   card: import("./card").MatchupCard;
+  /** Every player named in the request: what he is valued on (issue #45). */
+  players_basis?: Record<string, PlayerBasis>;
   /** Daily-lock leagues (with `matchup.daily`): the daily lineup card, each player on each day left (see card-lineup.ts); `--lineup-card-html <file>` renders it. */
   lineup_card?: import("./card-lineup").LineupCard;
   /** With `matchup.daily.stream`: the streaming card, the engine's best streamer for the week (see card-streaming.ts); `--streaming-card-html <file>` renders it. */
@@ -431,7 +445,7 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
 function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
   const weekWin: WeekWin = (weekStart, roster, opponent, weeks) => {
     const o = analyzeLeague({
-      ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster,
+      ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season",
       matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
     }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean } };
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}) };
@@ -512,7 +526,8 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      return { name: m.player.name, status, history: historyOf(m.player) };
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason) });
+      return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     if (m.status === "ambiguous") {
       names.push({
@@ -523,7 +538,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     return { name: r.name, status, history: { player_id: null, name: r.name, seasons: [] } };
   });
 
-  const result = assessTeam(roster, baseline, benchmark, { reference, current: currentPool.length > 0 ? currentSeason : undefined });
+  const result = assessTeam(roster, baseline, benchmark, { reference, current: currentPool.length > 0 ? currentSeason : undefined, basisNote: formNote("rest_of_season", splitsFor(snapshot.recent, currentSeason)) });
   if (w > 0) result.assumptions.push(`League baseline: ${Math.round((1 - w) * 100)}% ${reference}, ${Math.round(w * 100)}% ${currentSeason} (season blend after ${teamGames} games, w = g/(g+40)).`);
   for (const n of names) {
     if (n.status === "ambiguous") result.assumptions.push(`"${n.input}" could be more than one player; counted as an average player until clarified.`);
@@ -672,7 +687,9 @@ function runMatchup(
   );
 
   // Everyone estimated once.
-  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline);
+  const horizon: Horizon = input.basis_horizon ?? "pickup";
+  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline, horizon);
+  assumptions.push(formNote(horizon, splitsFor(snapshot.recent, currentSeason)));
   if (tbd > 0)
     assumptions.unshift(mp.tbdNote ?? `WARNING: ${tbd} game slot(s) in the week of ${weekStart} are still "TBD" in the NBA schedule, so some teams' game counts may be too low. Check the real schedule and treat these numbers as rougher.`);
   const leftFor = (team: string | undefined): number => (sf?.games_left && team ? (sf.games_left[team] ?? 0) : 0);
@@ -795,6 +812,7 @@ function runMatchup(
     week_tie_prob: 0,
     names,
     assumptions,
+    players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
   };
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
@@ -809,14 +827,26 @@ function runMatchup(
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }
 
-/** Everyone in the snapshot estimated the same way as in the team assessment, with a ranking value. */
-function estimatePlayers(snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): Map<number, Entry> {
+/** Everyone in the snapshot valued on current form for `horizon` (issue #45), with a ranking value. */
+function estimatePlayers(snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, horizon: Horizon): Map<number, Entry> {
   const out = new Map<number, Entry>();
+  const recent = splitsFor(snapshot.recent, currentSeason);
   for (const p of snapshot.players) {
-    const e = estimateAverages(historyOf(p), reference, { current: currentSeason });
+    const e = estimateForm(p, { reference, current: currentSeason, horizon, recent });
     if (!e.averages) continue;
     const z = categoryZ(e.averages, baseline);
-    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: CATEGORIES.reduce((t, c) => t + z[c], 0), confidence: e.confidence, effectiveGames: e.effectiveGames });
+    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: CATEGORIES.reduce((t, c) => t + z[c], 0), confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) });
+  }
+  return out;
+}
+
+/** What each named player is valued on (issue #45), by the name the data uses. Unmatched names are left out. */
+export function playersBasis(lists: (PlayerRef[] | undefined)[], snapshot: Snapshot, estimated: Map<number, Entry>): Record<string, PlayerBasis> {
+  const out: Record<string, PlayerBasis> = {};
+  for (const r of lists.flatMap((l) => l ?? [])) {
+    const hit = resolvePlayer(r.name, snapshot.players);
+    const b = hit.status === "matched" ? estimated.get(hit.player.id)?.basis : undefined;
+    if (b && hit.status === "matched") out[hit.player.name] = b;
   }
   return out;
 }
@@ -863,19 +893,19 @@ export function seasonSetup(
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
 function moveSetup(
   input: AnalyzeInput, common: { lineup_slots?: number; horizon_weeks?: number; weeks?: number },
-  snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>,
+  snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, basisHorizon: Horizon,
 ): MoveSetup {
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, common.lineup_slots);
   const horizon = Math.max(1, Math.min(4, common.horizon_weeks ?? 2));
   const simWeeks = common.weeks ?? 6000;
-  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline);
+  const estimated = estimatePlayers(snapshot, reference, currentSeason, baseline, basisHorizon);
   const pool = [...estimated.values()].sort((a, b) => b.value - a.value);
   if (pool.length < teams * roster_spots) throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1]!;
 
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
-  const assumptions: string[] = [];
+  const assumptions: string[] = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
@@ -992,7 +1022,7 @@ function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, c
   const w = input.waiver!;
   if (!Array.isArray(w.candidates) || w.candidates.length === 0) throw new Error("waiver.candidates must list at least one available player");
   if (w.candidates.length > 60) throw new Error("waiver.candidates has more than 60 players; send the best available");
-  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline));
+  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"));
 }
 
 const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
@@ -1110,13 +1140,14 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     moves: moves.map((m) => ({
       add: m.add.name, drop: m.drop?.name ?? null, week_win_pct: winPct(m.after.weekWin),
       delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta),
-      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
+      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.add.basis ? { add_basis: m.add.basis } : {}), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
       ...(punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after)!, categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}),
     })),
     ...(punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {}),
     ...(bestUse ? { best_use_of_adds: bestUse } : {}),
     il_moves: plan.moved, open_spots: plan.openSpots, injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
+    players_basis: playersBasis([input.roster, w.candidates], snapshot, st.estimated),
     names, assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
   };
   out.card = buildWaiverCard(out, {
@@ -1145,7 +1176,7 @@ export function checkTradeSides(give: { id: number; name: string }[], get: { id:
 const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
 
 function runTrade(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): TradeOutput {
-  return tradeWith(input, snapshot, moveSetup(input, input.trade!, snapshot, reference, currentSeason, baseline));
+  return tradeWith(input, snapshot, moveSetup(input, input.trade!, snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
 
 /** The trade evaluation or search for a prepared environment. */
@@ -1199,6 +1230,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
       }),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
+    searched.players_basis = playersBasis([input.roster, t.other_roster], snapshot, st.estimated);
     searched.card = buildTradeCard(searched, cardContext());
     return searched;
   }
@@ -1222,6 +1254,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = sideOf(nt); }
   }
   if (veto) out.veto_note = veto;
+  out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
   return out;
 }

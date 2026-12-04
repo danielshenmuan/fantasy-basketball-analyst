@@ -18,6 +18,8 @@ export interface Entry {
   effectiveGames?: number;
   /** Per-game base stats, for leagues scored on a category list other than the standard nine (anycat.ts). */
   base?: import("./anycat").PlayerBase;
+  /** What the estimate rests on: windows, games in each, projected minutes, role change (issue #45, recent.ts). */
+  basis?: import("./recent").PlayerBasis;
   /** Eligible positions as the league host shows them (PG SG SF PF C). Used only when the league has lineup slots. */
   positions?: string[];
   /** Injury or return window for this player (see availability.ts); reduces his games in a week. */

@@ -1,13 +1,14 @@
-import { asOfOf, checkTradeSides, parsePunt, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
+import { asOfOf, checkTradeSides, parsePunt, playersBasis, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
 import { baseOf, categoryCode, isLowerCategory, parseCategories, ratioKeys, STANDARD_NINE, type BaseKey, type PlayerBase } from "./anycat";
 import { availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availability";
 import { asFraction } from "./banked";
-import { estimateAverages, seasonLabel, startYear } from "./history";
+import { seasonLabel, startYear } from "./history";
+import { estimateForm, formNote, splitsFor, type SnapshotRecent } from "./recent";
 import type { Entry } from "./moves";
 import { looker, vetoNote } from "./veto";
 import { buildRotoTradeCard, buildRotoWaiverCard } from "./card-roto";
-import { expectedShare, prepareRoto, rotoPoints, ROTO_CURRENT_K, type RotoPlayer, type RotoResult, type RotoTeam, type RotoBanked } from "./roto";
-import { gameDays, historyOf, type Snapshot, type SnapshotPlayer } from "./snapshot";
+import { expectedShare, prepareRoto, rotoPoints, type RotoPlayer, type RotoResult, type RotoTeam, type RotoBanked } from "./roto";
+import { gameDays, type Snapshot, type SnapshotPlayer } from "./snapshot";
 import type { Band, SeasonAverages } from "./types";
 
 /** One team's line in the standings, as the host shows it. */
@@ -58,6 +59,8 @@ export interface RotoOutput {
   names: NameResult[];
   warnings: string[];
   assumptions: string[];
+  /** Your roster, the waiver candidates and the trade players: what each is valued on for the rest of the season (issue #45). */
+  players_basis?: Record<string, import("./recent").PlayerBasis>;
   team_check: {
     team: string; current_points: number; expected_points: number; expected_place: number;
     /** Whole percent chance of each finishing place, first to last. */
@@ -79,23 +82,15 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 const COMPONENT: Record<BaseKey, string> = {
   minutes: "MIN", fgm: "FGM", fga: "FGA", ftm: "FTM", fta: "FTA", fg3m: "3PM", fg3a: "3PA", oreb: "OREB", dreb: "DREB", ast: "AST", stl: "STL", blk: "BLK", turnovers: "TO", pf: "PF", dd: "DD", td: "TD",
 };
-const NUMERIC_FIELDS = ["pts", "reb", "ast", "stl", "blk", "fg3m", "fg_pct", "ft_pct", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate", "min"] as const;
-
-/** Per-game averages for the rest of the season: the prior seasons (as everywhere in the engine) blended with this season so far by games played. */
-export function roto_projectAverages(p: SnapshotPlayer, reference: string, current: string): { averages: SeasonAverages; confidence: Entry["confidence"]; effectiveGames: number } | null {
-  const e = estimateAverages(historyOf(p), reference, { current });
-  const cur = p.seasons.find((s) => s.season === current);
+/**
+ * Per-game averages for the rest of the season: current form on the rest-of-season basis (issue #45, ADR 0004), as for trades
+ * and the head-to-head team check. Replaces the three-season estimate blended with this season by games / (games + 30),
+ * which the same back-test scored worse (docs/recent-form.md).
+ */
+export function roto_projectAverages(p: SnapshotPlayer, reference: string, current: string, recent: SnapshotRecent | null = null): { averages: SeasonAverages; confidence: Entry["confidence"]; effectiveGames: number; basis?: Entry["basis"] } | null {
+  const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent });
   if (!e.averages) return null;
-  if (e.currentSeasonOnly || !cur || !(cur.gp > 0)) return { averages: e.averages, confidence: e.confidence, effectiveGames: e.effectiveGames };
-  const w = cur.gp / (cur.gp + ROTO_CURRENT_K);
-  const mine = { ...cur.averages, min: cur.mpg } as unknown as Record<string, number | undefined>, prior = e.averages as unknown as Record<string, number | undefined>;
-  const out: Record<string, number | undefined> = { ...prior };
-  for (const f of NUMERIC_FIELDS) {
-    const a = prior[f], b = mine[f];
-    if (typeof a === "number" && typeof b === "number") out[f] = (1 - w) * a + w * b;
-    else if (typeof b === "number" && a === undefined) out[f] = b;
-  }
-  return { averages: out as unknown as SeasonAverages, confidence: e.confidence, effectiveGames: e.effectiveGames };
+  return { averages: e.averages, confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) };
 }
 
 const lastDay = (snapshot: Snapshot): string | null => {
@@ -162,10 +157,11 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
   for (const p of snapshot.players) gpOf.set(p.id, p.seasons.find((s) => s.season === current)?.gp ?? 0);
 
   const estimated = new Map<number, Entry>();
+  const recent = splitsFor(snapshot.recent, current);
   for (const p of snapshot.players) {
-    const e = roto_projectAverages(p, reference, current);
+    const e = roto_projectAverages(p, reference, current, recent);
     if (!e) continue;
-    estimated.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: 0, confidence: e.confidence, effectiveGames: e.effectiveGames, base: baseOf(e.averages, []) });
+    estimated.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: 0, confidence: e.confidence, effectiveGames: e.effectiveGames, base: baseOf(e.averages, []), ...(e.basis ? { basis: e.basis } : {}) });
   }
   const names: NameResult[] = [];
   const notes: string[] = [];
@@ -244,7 +240,7 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
 
   const assumptions = [
     `Roto: every team is ranked in each of ${codes.join(", ")} on season totals; best of ${N} teams earns ${N} points, worst 1, tied teams split the points, most points wins. Finish chances come from ${sims} simulated rest-of-seasons with a fixed seed.`,
-    `Each team's final totals = the totals so far + each player's per-game averages x games he is expected to play. Averages are the prior seasons blended with this season so far (this season's weight = games / (games + ${ROTO_CURRENT_K})). Percentages and ratios are computed from made and attempted counts.`,
+    `Each team's final totals = the totals so far + each player's per-game averages x games he is expected to play. ${formNote("rest_of_season", recent)} Percentages and ratios are computed from made and attempted counts.`,
     `Games left come from the NBA schedule (${gamesSource === "schedule" ? `${asOf} to ${seasonEnd}` : "the games_left you gave"}). Each player is expected to play a share of them: his games so far shrunk toward the league rate for this point of the season (an ASSUMPTION measured on 2025-26 and calibrated in the back-test, not a prediction about any one player). A known injury window or return date from the league page removes those games; a ramp-up after a return (default 80% output for 3 games) is also an assumption.`,
     `Luck was measured on 2025-26: how many games each player really plays, and per-game variation of each base stat, with their correlations. It shrinks as fewer games remain, but a large part stays (injuries and role changes).`,
     `Other teams hold the rosters you gave: no trades, adds or drops by them are modelled. Not modelled: a bench or daily lineup limits (every rostered player counts), games-played caps, positions, injured-list rules, and the playoffs.`,
@@ -343,6 +339,7 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
   }
 
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
+  out.players_basis = playersBasis([input.roster, input.waiver?.candidates, input.trade?.give, input.trade?.get], snapshot, estimated);
   if (out.waiver) out.waiver.card = buildRotoWaiverCard(out, input.team_name);
   if (out.trade) out.trade.card = buildRotoTradeCard(out, tradeNames!.give, tradeNames!.get);
   return out;
