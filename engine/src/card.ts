@@ -30,7 +30,11 @@ export interface MatchupCard {
     /** The opponent's team name as the league page shows it; "typical opponents" when no roster was read. */
     opponent: string;
     live_score: LiveScore;
+    /** Issue #74: the period asked about is over: "Week 7 is over; showing Week 8." or "Week 7 is over: you won, 6-3." */
+    note?: string;
   };
+  /** Issue #74: the period is over and the live score given is its final: the score and each category's result. */
+  final?: import("./periodover").FinalResult;
   headline: {
     /** "week win chance with daily lineups" in daily-lineup leagues, else "week win chance". */
     label: "week win chance with daily lineups" | "week win chance";
@@ -225,8 +229,20 @@ export function renderMatchupCard(card: MatchupCard): string {
     ? `<div class="fa-legend">Games each day: you / them</div><div class="fa-days" style="grid-template-columns:repeat(${Math.min(card.days.length, 7)},minmax(0,1fr))">${card.days.map((d) =>
       `<div class="fa-day fa-${d.state}"><small>${d.weekday} ${Number(d.date.slice(8, 10))}</small>${d.state === "done" ? "done" : `${d.you} / ${d.opponent ?? "–"}`}</div>`).join("")}</div>`
     : "";
+  const noteLine = h.note ? `<div class="fa-label" style="margin:0 0 8px">${esc(h.note)}</div>` : "";
+  if (card.final) {
+    const f = card.final;
+    const R = { won: "W", lost: "L", tied: "T" } as const;
+    const fmt = (name: string, v: number) => (name.includes("%") ? `${(v * 100).toFixed(1)}%` : num(v));
+    const rows = f.categories?.length
+      ? `<div class="fa-rows">${f.categories.map((c) => `<span>${esc(c.name)}</span><span>${fmt(c.name, c.you)} – ${fmt(c.name, c.opponent)}</span><span class="fa-pct">${R[c.result]}</span>`).join("")}</div>`
+      : "";
+    return `<div class="fa-card"><style>${CSS.trim()}</style>` +
+      `<div class="fa-head"><span>${title}</span></div>${noteLine}` +
+      `<div class="fa-big">${esc(f.score)}</div><div class="fa-label">Final: you ${f.result}</div>${rows}</div>`;
+  }
   return `<div class="fa-card"><style>${CSS.trim()}</style>` +
-    `<div class="fa-head"><span>${title}</span>${pill}</div>` +
+    `<div class="fa-head"><span>${title}</span>${pill}</div>${noteLine}` +
     (card.each
       ? `<div class="fa-big">${card.each.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${card.each.total}</span></div><div class="fa-label">${esc(cap(card.each.label))}</div>`
       : `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>`) +

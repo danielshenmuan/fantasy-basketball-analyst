@@ -47,6 +47,8 @@ export interface AnyMatchupOutput {
   so_far_counted: boolean;
   /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0). */
   live_score: LiveScore;
+  /** Issue #74: `as_of` is after the matchup period: its final (with so_far) or the next period shown. Say `note` first. */
+  period_over?: import("./periodover").PeriodOver;
   /** Issue #63: what was missing, unknown or did not add up in `so_far` (each also in `warnings`). Say these before the numbers. */
   so_far_notes?: string[];
   /** The league's categories, as codes. */

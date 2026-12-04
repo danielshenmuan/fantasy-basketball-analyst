@@ -5,6 +5,7 @@ import { assessTeam, type RosterPlayer, type TeamAssessment } from "./assess";
 import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
+import { periodOver } from "./periodover";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
@@ -427,6 +428,8 @@ export interface MatchupOutput {
   category_status?: { share_played: number; adds_tested: number; categories: CategoryStatus[] };
   names: NameResult[];
   assumptions: string[];
+  /** Issue #74: `as_of` is after the matchup period: its final (with so_far) or the next period shown. Say `note` first. */
+  period_over?: import("./periodover").PeriodOver;
 }
 export interface PlayerGames {
   name: string;
@@ -520,7 +523,17 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
   }
   const snapshot = withScheduleDays(input, snapshotIn);
   const fmt = formatOf(input.league);
-  const out = dispatch(input, snapshot);
+  // Issue #74: a matchup period already over gives its final (with so_far) or the next period (without), never an error.
+  const po = periodOver(input, snapshot);
+  const out = dispatch(po.input, snapshot);
+  if (po.over && out.matchup) {
+    out.matchup.period_over = po.over;
+    out.matchup.card.header.note = po.over.note;
+    if (po.over.final) out.matchup.card.final = po.over.final;
+    out.matchup.assumptions.unshift(po.over.final
+      ? `The matchup period ${po.over.ended.start} to ${po.over.ended.end} is over: the live score given is the final.`
+      : `The matchup period ${po.over.ended.start} to ${po.over.ended.end} is over, so ${po.over.showing!.start} to ${po.over.showing!.end} is shown, against typical opponents: the opponent read was the ended period's. Read the new opponent from the league page to compare with them.`);
+  }
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
   if (fmt.note) out.warnings.unshift(`WARNING: ${fmt.note}`);
   out.team_card = buildTeamCheckCard(out, input.team_name);
