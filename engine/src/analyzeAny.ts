@@ -287,7 +287,7 @@ function anyMoveSetup(
   if (useDaily) dailyWording(assumptions, slots, slotList);
   const each = formatOf(input.league).each;
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, engine, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
-  const season = seasonSetup(input, snapshot, env, mk);
+  const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
   return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }

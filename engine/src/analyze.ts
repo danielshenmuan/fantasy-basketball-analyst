@@ -19,7 +19,7 @@ import {
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
-import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outNoDate } from "./availability";
+import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outNoDate, shortDate } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
@@ -727,10 +727,43 @@ export function lineupSetting(input: AnalyzeInput, lineupSlots: number | undefin
 /** Today for injury windows: the user's `as_of`, else the snapshot's date. */
 export const asOfOf = (input: AnalyzeInput, snapshot: Snapshot): string => input.as_of ?? snapshot.generated_at.slice(0, 10);
 
-/** Snapshot with a day-by-day schedule from the request, when it has one. */
+/**
+ * Snapshot with the request's day-by-day schedule added (issue #66): the request's days replace the data file's over the dates
+ * they cover (first to last given day), and the file's schedule is kept before and after them. A request that sends only this
+ * matchup's days so leaves the rest of the season in place for the trade, outlook and waiver horizons.
+ */
 export function withScheduleDays(input: AnalyzeInput, snapshot: Snapshot): Snapshot {
-  if (!input.schedule_days) return snapshot;
-  return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days: input.schedule_days } };
+  const given = input.schedule_days;
+  if (!given) return snapshot;
+  const dates = Object.keys(given).sort();
+  const own = snapshot.schedule?.days;
+  if (dates.length === 0 || !own) return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days: given } };
+  const lo = dates[0]!, hi = dates[dates.length - 1]!;
+  const keep = Object.keys(own).filter((d) => d < lo || d > hi);
+  const days = Object.fromEntries([...keep, ...dates].sort().map((d) => [d, given[d] ?? own[d]!]));
+  return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days } };
+}
+
+/** Last day the data has a schedule for (day by day, or the weekly table's last week). Empty without a schedule. */
+export function scheduleEnd(snapshot: Snapshot): string {
+  const days = Object.keys(snapshot.schedule?.days ?? {}).sort();
+  const weeks = snapshot.schedule?.weeks ?? [];
+  const lastDay = days[days.length - 1] ?? "", lastWeek = weeks.length ? addDays(weeks[weeks.length - 1]!.start, 6) : "";
+  return lastWeek > lastDay ? lastWeek : lastDay;
+}
+
+/**
+ * Last day of the NBA regular season (issue #66): where the data's schedule ends, when that is in March or later of the
+ * season's second year. When the data stops earlier (a file or request with only the next weeks), the Sunday on or before
+ * April 12 is assumed: the NBA regular season ends about then.
+ */
+export function regularSeasonEnd(snapshot: Snapshot): string {
+  const end = scheduleEnd(snapshot);
+  const today = snapshot.generated_at.slice(0, 10);
+  const y = String(Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 8 ? 1 : 0));
+  if (end.slice(0, 4) === y && end.slice(5, 7) >= "03") return end;
+  const apr12 = `${y}-04-12`;
+  return addDays(apr12, -new Date(apr12 + "T00:00:00Z").getUTCDay());
 }
 
 /**
@@ -1071,11 +1104,19 @@ export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomp
  */
 export function seasonSetup(
   input: AnalyzeInput, snapshot: Snapshot, near: MoveEnv, mk: (start: string, games: Record<string, number>, p?: { end: string; weeks: number }) => WeekEnv,
+  assumptions?: string[],
 ): SeasonSetup | undefined {
   if (!input.trade || input.trade.horizon === "weeks") return undefined;
   const first = mondayOf(snapshot.generated_at);
   const list = movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list;
   if (list.length === 0) return undefined;
+  // Issue #66: say so when the schedule stops before the regular season does, and never let the headline cover fewer matchups
+  // than `next_weeks` (the headline is then the next weeks).
+  const short = list.length < near.weeks.length;
+  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0]!.start + "T00:00:00Z")) / (7 * 86400000)) + 1);
+  const scored = short ? near.weeks.reduce((a, w) => a + (w.periodWeeks ?? 1), 0) : Math.round(list.reduce((a, w) => a + (w.weeks ?? 1), 0));
+  if (scored < seasonLeft) assumptions?.unshift(`WARNING: Only ${scored} of ${seasonLeft} weeks scored: schedule missing after ${shortDate(scheduleEnd(snapshot))}.`);
+  if (short) return undefined;
   const sims = Math.max(300, Math.ceil((near.simWeeks * near.weeks.length) / list.length));
   // The search's quick screening pass gets the near-term screening budget spread the same way.
   const quickWeeks = Math.max(100, Math.ceil((Math.min(near.simWeeks, 2000) * near.weeks.length) / list.length));
@@ -1143,7 +1184,7 @@ export function moveSetup(
   if (useDaily) dailyWording(assumptions, slots, slotList);
   const each = formatOf(input.league).each;
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
-  const season = seasonSetup(input, snapshot, env, mk);
+  const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
   return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }
