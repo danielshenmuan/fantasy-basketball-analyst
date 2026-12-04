@@ -118,6 +118,10 @@ Look at the `trade` object:
 - **Do not add advice of your own**: no "you should accept", no guesses about what the other owner wants, no suggestions that were not in the result. Something not measured (giving up a category): say in one line it was not measured.
 - **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "entertainment, not betting advice"; which model, simulation counts, luck, seeds, data sources or dates, run-to-run differences, or your own observations about the run. Read-only is a rule you follow, not something you announce.
 
+## Each-category leagues (`format: h2h_each_category`)
+
+Send `league.format` (and `tie_value` when it is not 0.5). The trade is scored by the change in **expected categories won** a week: `you.before_expected_categories`, `after_expected_categories`, `delta_categories` ("+0.21 categories a week over the rest of the season") and `categories_delta` (each category's change); the other team's side and `next_weeks` carry the same fields. A search lists swaps that raise your expected categories won without lowering theirs; near-misses lower theirs by up to 0.05 categories. Never quote the week win chance in these leagues. A `delta_categories` under about 0.03 is no real change.
+
 ## Points leagues
 
 For a head-to-head points league, give `league.scoring` instead of `league.categories`: the stat names exactly as the host's scoring page shows them, each with its weight (negative for a penalty), for example `{"Points":1,"Rebounds":1.2,"Assists":1.5,"Steals":3,"Blocks":3,"Turnovers":-1,"Field goals made":0.5,"Field goals attempted":-0.5}`. Read the league's scoring settings page for these; do not guess. Never send both. The script stops and names any stat it does not track, and refuses a weight on a percentage or ratio (weight the made and attempted counts instead).

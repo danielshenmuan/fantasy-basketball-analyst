@@ -38,7 +38,13 @@ Read the whole settings page, not just the roster size. Write down what is there
 
 **Scoring** (read first)
 - Category league, points league, or roto. The analysis supports **head-to-head category leagues with any mix of the supported categories** (PTS, REB, AST, STL, BLK, 3PM, FG%, FT%, TO, plus FGM, FGA, FTM, FTA, 3PA, 3P%, OREB, DREB, PF, A/T, MIN, DD (double-doubles) and TD (triple-doubles)). Copy the league's category names exactly as the host shows them; they go in the card and in `league.categories` of every request. Ask how a tied week counts (a tie, or a tiebreaker category) and record it. **Head-to-head points leagues** are supported too: read the scoring page and copy every stat with its weight exactly (the card and `league.scoring` hold them); ask whether there is a weekly games cap or minimum and record it, though the analysis does not model it. **Roto leagues** are supported for the team check, waiver adds and trades: record `format: roto`, the categories, and how ties are scored if the league says (default: tied teams split the points); the standings and every team's roster are read at question time, not saved. If the league uses a stat not on the list, say so plainly, still save the profile, and stop there. Do not approximate.
-- The category list and how many there are; whether a week is won by most categories.
+- The category list and how many there are.
+- **The head-to-head format.** It changes every number the plugin gives, so never assume it; record exactly one value as `format`:
+  - `h2h_each_category`: every category counts in the standings as its own win, loss or tie (a 5-4 week adds 5 wins and 4 losses to the record). Yahoo calls it "Head-to-Head - Categories" (Yahoo's default); ESPN's scoring type is `H2H_CATEGORY` ("Head to Head Each Category").
+  - `h2h_one_win`: the week is one win for whoever takes more categories. Yahoo "Head-to-Head - One Win"; ESPN `H2H_MOST_CATEGORIES` ("Head to Head Most Categories").
+  - `points` (head-to-head points, with `scoring`) or `roto`.
+  Read it from the settings page (Yahoo: "Scoring Type"; ESPN: `scoringSettings.scoringType`). If it is not shown, check the standings: when every team's wins + losses + ties is a multiple of the number of categories (a 9-category league after six weeks: 54), it is `h2h_each_category`; when the totals equal the weeks played, it is `h2h_one_win`. If neither settles it, ask the user one question: "Does each category count as its own win in your standings, or is the week one win?"
+  - Each-category leagues: also record what a tied category is worth in the standings as `tie_value` (Yahoo and ESPN count a tie as half a win in the win percentage: 0.5, the default). Send it as `league.tie_value` only when it is not 0.5.
 
 **Structure**
 - League name, host, URL or league id, your team name
@@ -85,7 +91,7 @@ FANTASY LEAGUE CARD
 Host: Yahoo
 League: Example League (id 12345)
 Team: My Team
-Format: head-to-head, 9 categories (PTS REB AST STL BLK 3PM FG% FT% TO)
+Format: h2h_each_category (head-to-head, each category counts), 9 categories (PTS REB AST STL BLK 3PM FG% FT% TO)
 Tie rule: equal categories won = a tied week
 Teams: 14   Starters: 10   Bench: 3   IL: 4
 Slots: PG SG G SF PF F C C UTIL UTIL   IL accepts: OUT
@@ -118,7 +124,8 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
   "categories": ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3-pointers made", "Field goal percentage", "Free throw percentage", "Turnovers"],
   "tie_rule": "tied week",
   "scoring": null,
-  "format": "h2h",
+  "format": "h2h_each_category",
+  "tie_value": 0.5,
   "lineup": "daily",
   "weekly_add_limit": 4,
   "adds_effective": "same_day",
@@ -133,6 +140,6 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
 }
 ```
 
-`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `adds_effective` is when a free agent added today can play: `same_day` (Yahoo and ESPN free agents; the default) or `next_day` (read it from the league's transaction settings; send it as `league.adds_effective`). `trade_review` is `league_vote`, `commissioner` or `none` (send it as `league.trade_review` with every trade request; an older card without it: leave it out, and the trade note shows as a general caution). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
+`format` is `h2h_each_category`, `h2h_one_win`, `points` or `roto`; send it as `league.format` with every request (and `tie_value` as `league.tie_value` when it is not 0.5). An older card that says only "head-to-head" or `"format": "h2h"`, or has no format, is read as one win per week, and every answer then carries the engine's warning; run setup again (or check the standings as above) and save the real format. `slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `adds_effective` is when a free agent added today can play: `same_day` (Yahoo and ESPN free agents; the default) or `next_day` (read it from the league's transaction settings; send it as `league.adds_effective`). `trade_review` is `league_vote`, `commissioner` or `none` (send it as `league.trade_review` with every trade request; an older card without it: leave it out, and the trade note shows as a general caution). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
 
 Finish with one line: what was saved and where, and that they can now ask about their team, matchup, pickups or trades.

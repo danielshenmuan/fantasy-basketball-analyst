@@ -95,6 +95,44 @@ export interface MatchupResult {
   distribution: number[];
   /** When `punt` was given: share of weeks still won with the punted categories counted as lost for the first team (issue #38). */
   puntWeekWin?: number;
+  /** Each-category leagues only (issue #51): the expected category result of the week. */
+  each?: EachCategoryResult;
+}
+
+/**
+ * Each-category scoring (issue #51, Yahoo "Head-to-Head - Categories", ESPN H2H_CATEGORY): every category is its own win, loss or
+ * tie in the standings. `tieValue`: what a tied category is worth in the standings (Yahoo and ESPN: half a win).
+ */
+export interface EachCategory { tieValue: number }
+/** Default tie value: Yahoo and ESPN count a tied category as half a win in the win percentage. */
+export const DEFAULT_TIE_VALUE = 0.5;
+export interface EachCategoryResult {
+  /** Expected categories won, lost and tied (they sum to the number of categories). */
+  wins: number; losses: number; ties: number;
+  /** wins + tieValue x ties: the expected category score, the objective moves are ranked by. */
+  score: number;
+  tieValue: number;
+  /** Share of weeks ending at each W-L-T result ("5-4-0"), most likely first. */
+  results: [string, number][];
+}
+
+/** Tallies the each-category result of every simulated week (issue #51). */
+export class EachTally {
+  private w = 0; private l = 0; private t = 0; private n = 0;
+  private readonly res = new Map<string, number>();
+  constructor(private readonly tieValue: number) {}
+  add(won: number, lost: number, tied: number): void {
+    this.w += won; this.l += lost; this.t += tied; this.n++;
+    const k = `${won}-${lost}-${tied}`;
+    this.res.set(k, (this.res.get(k) ?? 0) + 1);
+  }
+  result(): EachCategoryResult {
+    const n = Math.max(1, this.n);
+    return {
+      wins: this.w / n, losses: this.l / n, ties: this.t / n, score: (this.w + this.tieValue * this.t) / n, tieValue: this.tieValue,
+      results: [...this.res.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, v]) => [k, v / n]),
+    };
+  }
 }
 
 export interface SideProgress { banked: WeeklyTotals; remaining: WeeklyTotals; share: number }
@@ -110,6 +148,11 @@ export interface SimulateWeeksOptions {
   progress?: { me: SideProgress; opponent: SideProgress };
   /** The first team's stated punt categories: counted as lost every week for `puntWeekWin` only (issue #38). */
   punt?: string[];
+  /**
+   * Each-category scoring (issue #51): counting totals are whole numbers, as in a real week, so a category can end level; the
+   * result adds `each`. Absent (one win per week): unchanged.
+   */
+  eachCategory?: EachCategory;
 }
 
 function gaussian(rand: () => number): () => number {
@@ -181,26 +224,29 @@ export function simulateWeeks(me: WeeklyTotals, opponents: WeeklyTotals[], opts:
   const dist = Array<number>(10).fill(0);
   let weekWins = 0, puntWins = 0;
   const punted = CAT_ORDER.map((c) => Boolean(opts.punt?.includes(c)));
+  const each = opts.eachCategory ? new EachTally(opts.eachCategory.tieValue) : undefined;
   for (let w = 0; w < weeks; w++) {
     const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)]!;
     const pr = opts.progress;
     const a = pr ? finalOutcome(pr.me, luck, g, scale) : outcome(me, luck, g, scale);
     const b = pr ? finalOutcome(pr.opponent, luck, g, scale) : outcome(opp, luck, g, scale);
-    let won = 0, wonPunt = 0;
+    if (each) for (let i = 0; i < 7; i++) { a.cnt[i] = Math.round(a.cnt[i]!); b.cnt[i] = Math.round(b.cnt[i]!); }
+    let won = 0, wonPunt = 0, tied = 0;
     for (let i = 0; i < 7; i++) {
       const isTO = i === 6; // lower turnovers wins
       if (isTO ? a.cnt[i]! < b.cnt[i]! : a.cnt[i]! > b.cnt[i]!) { wins[i]!++; won++; if (punted[i]) wonPunt++; }
-      else if (a.cnt[i] === b.cnt[i]) ties[i]!++;
+      else if (a.cnt[i] === b.cnt[i]) { ties[i]!++; tied++; }
     }
-    if (a.fg > b.fg) { wins[7]!++; won++; if (punted[7]) wonPunt++; } else if (a.fg === b.fg) ties[7]!++;
-    if (a.ft > b.ft) { wins[8]!++; won++; if (punted[8]) wonPunt++; } else if (a.ft === b.ft) ties[8]!++;
+    if (a.fg > b.fg) { wins[7]!++; won++; if (punted[7]) wonPunt++; } else if (a.fg === b.fg) { ties[7]!++; tied++; }
+    if (a.ft > b.ft) { wins[8]!++; won++; if (punted[8]) wonPunt++; } else if (a.ft === b.ft) { ties[8]!++; tied++; }
+    each?.add(won, 9 - won - tied, tied);
     dist[won]!++;
     if (won >= 5) weekWins++;
     if (won - wonPunt >= 5) puntWins++;
   }
   const categories = Object.fromEntries(CAT_ORDER.map((c, i) => [c, wins[i]! / weeks])) as CategoryWins;
   const categoryTies = Object.fromEntries(CAT_ORDER.map((c, i) => [c, ties[i]! / weeks])) as CategoryWins;
-  return { weeks, categories, categoryTies, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...(opts.punt ? { puntWeekWin: puntWins / weeks } : {}) };
+  return { weeks, categories, categoryTies, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...(opts.punt ? { puntWeekWin: puntWins / weeks } : {}), ...(each ? { each: each.result() } : {}) };
 }
 
 /** A week's dates and the days each team plays (weight 1), for opponents fielded day by day in a daily-lock league (#40). */

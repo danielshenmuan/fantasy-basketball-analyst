@@ -152,6 +152,15 @@ Look at the `matchup` object:
 - **Do not suggest moves** as your own judgment. If the user asks what to do, run the measured streaming plan, or the `waiver` or `trade` skill. Giving up a category is not measured: say so in one line.
 - Use plain words. No z-scores or internal scores.
 
+## Each-category leagues (`format: h2h_each_category`)
+
+Send the card's `format` as `league.format` (and `tie_value` when it is not 0.5). In these leagues every category is its own win, loss or tie in the standings, so the week has no single win to chase: the headline is expected categories won, not the week win chance.
+- **The headline**: `each_category.expected_categories_won` ("Expected categories won this week: 4.3 of 9"); in a daily-lineup league `daily.each_category` instead (same rule as above: one model per answer). Beside it, `most_likely` with `most_likely_pct` ("most likely 5-4, 22%"; drop a "-0" tie count), and `results_pct` when the user asks how likely each result is. A tied category counts as `tie_value` (half) in the expected number.
+- **Each category**: its win chance as usual, and its tie chance from `category_ties_pct` (daily: `daily.categories_tie_pct`) only when it is 5% or more ("STL 46%, 8% tie").
+- **Never quote** `week_win_pct` or `daily.baseline_week_win_pct` in these leagues: the week is not one win.
+- **Streaming**: moves and plan steps rank by expected categories won. Quote `streaming.baseline_expected_categories`, each move's `expected_categories` and `delta_categories` ("+0.14 categories"), `categories_delta` for the two or three categories that move most (never a decided one), and `stream_plan.each` (`no_moves`, `single_add`, `plan`, `delta_categories`) for the plan. The streaming card shows the same numbers.
+- An answer with the engine's format warning (no `format` on the card): give the warning first, in one line, then the numbers.
+
 ## Custom category lists
 
 When `league.categories` is not the standard nine, the result has `custom_categories: true` and these differences apply:

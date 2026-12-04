@@ -20,7 +20,7 @@ const cats = ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3-pointers m
 describe("analyzeLeague", () => {
   test("the standard nine take the original path", () => {
     const nine = ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3-pointers made", "Field goal percentage", "Free throw percentage", "Turnovers"];
-    const a = analyzeLeague({ league: { ...league, categories: nine }, roster }, snapshot);
+    const a = analyzeLeague({ league: { ...league, categories: nine, format: "h2h_one_win" as const }, roster }, snapshot);
     expect("custom_categories" in a).toBe(false);
     // analyzeLeague adds the team-check card (built from this same output); the routing is what is compared here.
     const same = (x: unknown) => { const { team_card: _, ...rest } = x as { team_card?: unknown }; return { ...rest, league }; };

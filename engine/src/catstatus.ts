@@ -202,11 +202,11 @@ export const liveGaps = (s?: CategoryStatus[]) => (s ?? []).filter((x) => x.stat
  * The categories a pick moves most (issue #47): the largest change first, then up to `max - 1` more of 1 point or more; decided
  * categories left out (no pickup changes them, so their per-point change means nothing for the decision).
  */
-export function pickCategories(d: Record<string, number> | undefined, order: string[], skip: string[] = [], max = 3): { name: string; delta_points: number }[] {
+export function pickCategories(d: Record<string, number> | undefined, order: string[], skip: string[] = [], max = 3, second = 1): { name: string; delta_points: number }[] {
   if (!d) return [];
   const list = order.filter((k) => k in d && !skip.includes(k) && d[k] !== 0).map((k) => ({ name: k, delta_points: d[k]! }));
   list.sort((a, b) => Math.abs(b.delta_points) - Math.abs(a.delta_points));
-  return list.slice(0, max).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= 1);
+  return list.slice(0, max).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= second);
 }
 
 /** "AST down 9", "FG% up 2.1 pts", "TO down 3" (fewer turnovers is ahead), from the live gap. */

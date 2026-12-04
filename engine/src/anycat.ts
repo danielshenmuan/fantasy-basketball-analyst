@@ -1,4 +1,4 @@
-import { LUCK_REFERENCE_SLOTS, luckScale, DEFAULT_WEEKS, dayPicker, draftLeagues } from "./matchup";
+import { LUCK_REFERENCE_SLOTS, luckScale, DEFAULT_WEEKS, dayPicker, draftLeagues, EachTally, type EachCategory, type EachCategoryResult } from "./matchup";
 import { periodLuck } from "./period";
 import { BASE_LUCK_CORRELATION, BASE_LUCK_SHARE, LUCK_STATS, type LuckStat } from "./lucktable";
 import { pickLineup, type Slots } from "./lineup";
@@ -314,6 +314,8 @@ export interface AnySimOptions {
   progress?: { me: AnySide; opponent: AnySide };
   /** Your stated punt categories: counted as lost every week for `puntWeekWin` only (issue #38). */
   punt?: string[];
+  /** Each-category scoring (issue #51): counting categories are whole numbers, so a category can end level; the result adds `each`. */
+  eachCategory?: EachCategory;
 }
 export interface AnyResult {
   weeks: number;
@@ -327,6 +329,8 @@ export interface AnyResult {
   distribution: number[];
   /** When `punt` was given: share of weeks still won (more categories won than lost) with the punted ones counted as lost. */
   puntWeekWin?: number;
+  /** Each-category leagues only (issue #51): the expected category result of the week. */
+  each?: EachCategoryResult;
 }
 
 export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string[], opts: AnySimOptions = {}): AnyResult {
@@ -342,6 +346,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
   const dist = Array<number>(codes.length + 1).fill(0);
   let win = 0, tie = 0, puntWin = 0;
   const punted = codes.map((c) => Boolean(opts.punt?.includes(c)));
+  const each = opts.eachCategory ? new EachTally(opts.eachCategory.tieValue) : undefined;
   const side = (a: AnyTotals, s: AnySide | undefined): BaseTotals =>
     s ? anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD, s.banked)
       : anyOutcome(a, luck, g, rand, scale, needDD, needTD);
@@ -351,12 +356,14 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
     let won = 0, lost = 0, pWon = 0, pLost = 0;
     for (let i = 0; i < defs.length; i++) {
       const d = defs[i]!;
-      const x = valueC(d, a), y = valueC(d, b);
+      let x = valueC(d, a), y = valueC(d, b);
+      if (each && !d.den) { x = Math.round(x); y = Math.round(y); } // a counting category: whole numbers, as in a real week
       const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
       if (better) { wins[i]!++; won++; } else if (worse) lost++; else ties[i]!++;
       if (punted[i]) pLost++; else if (better) pWon++; else if (worse) pLost++;
     }
     dist[won]!++;
+    each?.add(won, lost, defs.length - won - lost);
     if (won > lost) win++; else if (won === lost) tie++;
     if (pWon > pLost) puntWin++;
   }
@@ -367,6 +374,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
     weekWin: win / weeks, weekTie: tie / weeks, weekLoss: (weeks - win - tie) / weeks,
     distribution: dist.map((x) => x / weeks),
     ...(opts.punt ? { puntWeekWin: puntWin / weeks } : {}),
+    ...(each ? { each: each.result() } : {}),
   };
 }
 

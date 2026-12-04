@@ -32,6 +32,8 @@ Show the league in one line (name, host, categories or points scoring, teams) so
 | "What if X is out / back Thursday", "who do I start/bench today", "stream a spot for the rest of the week" | `matchup` (scenarios and daily options) |
 | Setting up or changing the league | `setup` |
 
+Send the card's `format` as `league.format` with every request. In a head-to-head category league it is `h2h_each_category` (every category counts in the standings) or `h2h_one_win` (the week is one win); the engine ranks moves by expected categories won in the first and by the week win chance in the second. A card without it gets one win and a warning: pass the warning on and offer to run setup again.
+
 In a roto league (`format: roto` on the league card) there is no weekly opponent or playoff bracket: send matchup and outlook requests to `team-check`, which gives the expected season finish and the chance of each place, and say why in one line. Team check, waiver and trade work in roto, points and category leagues; matchup and outlook in points and category leagues.
 
 If the request fits two rows (for example "check my team and my matchup"), run both, matchup after team-check, and read the league only once. If it fits none, or is only "help", **the one question** is: "Do you want a team check, this week's matchup, a pickup, or a trade?" Do not ask it when the request already says which.

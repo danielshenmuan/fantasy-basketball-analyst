@@ -33,7 +33,7 @@ A saved league card replaces the settings read. Re-read settings only in `setup`
 
 Ask for the league name or URL only if the card does not give the id. With the user signed in, open these in Chrome or the built-in browser and read the page text:
 
-- **Settings:** `/nba/<league-id>/settings`. Scoring type, the category list (copy names exactly), roster positions (starters, bench, IL), weekly add limit, waiver type, trade deadline, trade review ("League Votes", "Commissioner" or "None": save as `trade_review` `league_vote`, `commissioner` or `none`), playoffs, tie-break. A points league lists a stat weight for each stat.
+- **Settings:** `/nba/<league-id>/settings`. Scoring type ("Head-to-Head - Categories": `format` `h2h_each_category`; "Head-to-Head - One Win": `h2h_one_win`; "Head-to-Head - Points": `points`; "Rotisserie": `roto`), the category list (copy names exactly), roster positions (starters, bench, IL), weekly add limit, waiver type, trade deadline, trade review ("League Votes", "Commissioner" or "None": save as `trade_review` `league_vote`, `commissioner` or `none`), playoffs, tie-break. A points league lists a stat weight for each stat.
 - **Your roster:** `/nba/<league-id>/<your-team-id>`. The league home page links to your team. IL players are in the IL slots.
 - **This week's matchup and opponent:** `/nba/<league-id>/matchup`. It names the opponent and shows each category side by side with the stats banked so far. For percentage categories read the made and attempted numbers (for example 48/114) when the page shows them; Yahoo's matchup page shows only FG% and FT%: read those and pass them as `fg_pct` and `ft_pct`; the matchup then labels the live score estimated and gives the measured error (see the matchup skill).
 - **Opponent roster:** the opponent's team link on the matchup page, `/nba/<league-id>/<opponent-team-id>`.
@@ -68,7 +68,7 @@ A 401/403 means the user is not signed in (or the league is private to another a
 
 **Settings (`view=mSettings`)**
 - `settings.name`, `settings.size` (teams), `status.currentMatchupPeriod` (the current week; needs `view=mStatus`).
-- `settings.scoringSettings.scoringType`: `H2H_CATEGORY`, `H2H_POINTS`, `H2H_MOST_CATEGORIES` or a roto type. Roto: use the Roto section below (standings and every roster).
+- `settings.scoringSettings.scoringType`: `H2H_CATEGORY` (`format` `h2h_each_category`), `H2H_MOST_CATEGORIES` (`h2h_one_win`), `H2H_POINTS` (`points`) or a roto type (`roto`). Roto: use the Roto section below (standings and every roster).
 - `settings.scoringSettings.scoringItems`: one item per scored stat, `{statId, points, isReverseItem, ...}`. Map the stat ids to the host names the engine knows:
 
 | statId | stat | statId | stat |

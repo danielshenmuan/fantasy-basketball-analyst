@@ -93,6 +93,10 @@ What it shows: every team in the league, one row each, sorted by expected final 
 The snapshot holds per-season averages for NBA players and the time it was generated (`snapshot.generated_at` in the result). It contains no game logs and no ownership data. If it is more than about two days old during the season, tell the user.
 
 
+## Each-category leagues (`format: h2h_each_category`)
+
+Send `league.format` (and `tie_value` when it is not 0.5). The weekly headline is **expected categories won** against a typical team (`matchup.each_category.expected_categories_won`, with `most_likely`), not the week win chance: "Expected categories won in a typical week: 4.8 of 9 (most likely 5-4)". The bands and each category's win chance read as before.
+
 ## Points leagues
 
 For a head-to-head points league, give `league.scoring` instead of `league.categories`: the stat names exactly as the host's scoring page shows them, each with its weight (negative for a penalty), for example `{"Points":1,"Rebounds":1.2,"Assists":1.5,"Steals":3,"Blocks":3,"Turnovers":-1,"Field goals made":0.5,"Field goals attempted":-0.5}`. Read the league's scoring settings page for these; do not guess. Never send both. The script stops and names any stat it does not track, and refuses a weight on a percentage or ratio (weight the made and attempted counts instead).

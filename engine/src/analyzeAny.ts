@@ -24,6 +24,7 @@ import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
 import { resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
 import type { Band } from "./types";
+import { eachOut, formatOf, r2, type EachCategoryOut } from "./eachcat";
 
 /** Banked stats for a week under way, in base stats (made and attempted shots, not percentages). Missing stats count as 0. */
 export type AnyBanked = Partial<Record<BaseKey, number>>;
@@ -52,11 +53,15 @@ export interface AnyMatchupOutput {
   week_win_pct: number;
   week_tie_pct: number;
   week_loss_pct: number;
+  /** Each-category leagues (issue #51): the headline. Expected categories won, the most likely result and each category's tie chance. */
+  each_category?: EachCategoryOut;
+  /** Each-category leagues: the same result unrounded, every W-L-T result with its chance, for programs (the outlook samples it). */
+  each_category_prob?: import("./matchup").EachCategoryResult;
   /** Whole percent of weeks you win exactly k categories, k = 0..N. */
   distribution_pct: number[];
   rosters: { you: PlayerGames[]; opponent?: PlayerGames[] };
   lineup_source: "user" | "recommended";
-  recommended_lineup?: { players: { name: string; slot?: string }[]; week_win_pct: number };
+  recommended_lineup?: { players: { name: string; slot?: string }[]; week_win_pct: number; expected_categories_won?: number };
   availability_applied: boolean;
   daily?: import("./daily").DailyOutput;
   /** Exact win chance (0 to 1), for programs. */
@@ -135,7 +140,7 @@ const engineFor = (codes: string[], weights?: Weights): ScoreEngine => ({
   simulate: (me, opps, o) => {
     if (weights) { const p = simulatePoints(me as AnyTotals, opps as AnyTotals[], weights, o); return { weekWin: p.weekWin, categories: Object.fromEntries(codes.map((c) => [c, 0])), expectedPoints: p.expectedMe }; }
     const r = simulateAny(me as AnyTotals, opps as AnyTotals[], codes, o);
-    return { weekWin: r.weekWin, categories: r.categories, ...(r.puntWeekWin !== undefined ? { puntWeekWin: r.puntWeekWin } : {}) };
+    return { weekWin: r.weekWin, categories: r.categories, ...(r.puntWeekWin !== undefined ? { puntWeekWin: r.puntWeekWin } : {}), ...(r.each ? { each: r.each, categoryTies: r.categoryTies } : {}) };
   },
 });
 
@@ -261,7 +266,8 @@ function anyMoveSetup(
   );
   periodsNote(assumptions, scheduled);
   if (useDaily) dailyWording(assumptions, slots, slotList);
-  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, engine, ...(useDaily ? { rosterSpots: roster_spots } : {}) };
+  const each = formatOf(input.league).each;
+  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, engine, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
   const season = seasonSetup(input, snapshot, env, mk);
   horizonWording(assumptions, season);
   return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions };
@@ -358,7 +364,8 @@ function runAnyMatchup(
   }
   const weeks = m.weeks ?? DEFAULT_WEEKS;
   const bank = (b: AnyBanked): BaseTotals => ({ ...ZERO_BASE(), ...Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v === "number")) });
-  const simOpts = { weeks, seed: input.seed ?? 1, slots, ...pw };
+  const each = weights ? undefined : formatOf(input.league).each;
+  const simOpts = { weeks, seed: input.seed ?? 1, slots, ...pw, ...(each ? { eachCategory: each } : {}) };
   /** One simulation of your side given its totals, what is left to play and the share of the week left. */
   // `od`: the real opponent fielded day by day (daily section, #41); without it his weekly totals are used.
   const simulate = (totals: AnyTotals, remaining: AnyTotals, share: number, n = weeks, od?: { remaining: AnyTotals; share: number }) => {
@@ -392,8 +399,8 @@ function runAnyMatchup(
       }
     }
     const ra = simulate(altTotals, altRemaining, altShare);
-    recommended = { players: alt.chosen.map((x) => ({ name: x.entry.name, ...(alt.slotOf.has(x) ? { slot: alt.slotOf.get(x) } : {}) })), week_win_pct: Math.round(ra.weekWin * 100) };
-    assumptions.push("Your lineup is not the best fit for the slots by this model. The recommendation is shown with its win chance; the numbers above use the lineup you gave.");
+    recommended = { players: alt.chosen.map((x) => ({ name: x.entry.name, ...(alt.slotOf.has(x) ? { slot: alt.slotOf.get(x) } : {}) })), week_win_pct: Math.round(ra.weekWin * 100), ...("each" in ra && ra.each ? { expected_categories_won: r2(ra.each.score) } : {}) };
+    assumptions.push(`Your lineup is not the best fit for the slots by this model. The recommendation is shown with its ${each ? "expected categories won" : "win chance"}; the numbers above use the lineup you gave.`);
   }
   if (sf)
     assumptions.push(sf.games_left
@@ -416,7 +423,7 @@ function runAnyMatchup(
       dayTotals: (ps) => anyTotals(ps.map((p) => ({ base: p.entry.base!, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
       outcome: (remaining, share, n, od) => {
         const s = simulate(sf ? me.totals : remaining, remaining, share, n, od);
-        return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution, categories: s.categories, ...("categoryTies" in s ? { ties: s.categoryTies } : {}) }) };
+        return { win: s.weekWin, ...(s.pr ? { expected: { you: s.pr.expectedMe, opponent: s.pr.expectedOpponent } } : { distribution: s.distribution, categories: s.categories, ...("categoryTies" in s ? { ties: s.categoryTies } : {}), ...("each" in s && s.each ? { each: s.each } : {}) }) };
       },
     };
     daily = runDaily(input, snapshot, m, {
@@ -438,6 +445,7 @@ function runAnyMatchup(
     categories: weights ? {} : Object.fromEntries(codes.map((c) => [c, pct(r.categories[c]!)])),
     ...(pr ? { expected_points: { you: Math.round(pr.expectedMe * 10) / 10, opponent: Math.round(pr.expectedOpponent * 10) / 10, margin: Math.round((pr.expectedMe - pr.expectedOpponent) * 10) / 10 } } : {}),
     week_win_pct: pct(r.weekWin), week_tie_pct: pct(r.weekTie), week_loss_pct: pct(r.weekLoss),
+    ...("each" in r && r.each ? { each_category: eachOut(r.each, r.categoryTies, codes), each_category_prob: r.each } : {}),
     distribution_pct: r.distribution.map(pct),
     rosters: { you: me.rows, ...(opp ? { opponent: opp.rows } : {}) },
     lineup_source: m.lineup && m.lineup.length > 0 ? "user" : "recommended",

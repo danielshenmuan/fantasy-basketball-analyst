@@ -21,7 +21,7 @@ const snapshot: Snapshot = {
 const rank = fixture.map((p, i) => ({ i, v: p.averages.pts + p.averages.reb + p.averages.ast })).sort((a, b) => b.v - a.v).map((x) => x.i);
 const nm = (i: number) => fixture[i]!.name;
 const roster = rank.slice(10, 23).map((i, k) => (k === 12 ? { name: nm(i), status: "IL" } : { name: nm(i) }));
-const league = { teams: 12, roster_spots: 13 };
+const league = { teams: 12, roster_spots: 13, format: "h2h_one_win" as const };
 const base = { roster, leagues: 80, matchup: { weeks: 1500, lineup_slots: 10 } };
 
 describe("team-check card: nine categories", () => {

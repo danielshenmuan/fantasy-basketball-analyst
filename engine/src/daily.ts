@@ -7,7 +7,8 @@ import type { RoleChange } from "./recent";
 import { CATEGORIES } from "./types";
 import { parseCategories } from "./anycat";
 import type { DailyWeek, Entry } from "./moves";
-import type { OpponentDays } from "./matchup";
+import type { EachCategoryResult, OpponentDays } from "./matchup";
+import { categoryScores, eachOut, r2, type EachCategoryOut } from "./eachcat";
 import { resolvePlayer, type Snapshot } from "./snapshot";
 import type { SideResult, SideRow } from "./sideutil";
 
@@ -86,6 +87,8 @@ export interface DailyOutput {
     add_date: string;
     /** The week win chance the streaming changes are measured against (`delta_points` is each move's week win chance minus this, unrounded). */
     baseline_week_win_pct: number;
+    /** Each-category leagues (issue #51): expected categories won the moves are measured against (they are ranked by `delta_categories`). */
+    baseline_expected_categories?: number;
     /**
      * `categories_delta_points` (category leagues): the change in each category's win chance, in points, from the same simulated
      * weeks as `week_win_pct` (issue #46). `expected_points_delta` (points leagues): the change in your expected points.
@@ -159,6 +162,8 @@ export interface DailyOutput {
   lineup_grid: LineupGrid;
   /** Category leagues: whole percent of these simulated weeks you win each category (the card's rows, beside the headline). */
   categories_pct?: Record<string, number>;
+  /** Each-category leagues (issue #51): the headline. Expected categories won with daily lineups, the most likely result, each category's tie chance. */
+  each_category?: EachCategoryOut;
   /** Category leagues: whole percent of the same simulated weeks in which each category ends level (counted as not won). */
   categories_tie_pct?: Record<string, number>;
   notes: string[];
@@ -177,6 +182,11 @@ export interface StreamPlan {
   delta_points: number;
   gain_over_single_points: number;
   /**
+   * Each-category leagues (issue #51): the same three as expected categories won, and the plan's gain over no moves and over the
+   * single best add. The plan is built on these: each step must raise expected categories won.
+   */
+  each?: { no_moves: number; single_add: number; plan: number; delta_categories: number; gain_over_single_categories: number };
+  /**
    * The moves in order. `date`: the day the user makes the add (with next-day adds he plays from the day after). `drop`: step one
    * drops a rostered player (null: an open spot); later steps drop the streamer the plan added before. `days_played`: the days the
    * added player has a game while he holds the spot. `week_win_pct` and `delta_points`: the week win chance with the plan up to and
@@ -194,7 +204,14 @@ export interface StreamPlan {
  * What a streaming move or plan step does beside the week win chance (issue #46), from the same simulated weeks, against the same
  * reference as its `delta_points`: each category's win chance in points (category leagues), or your expected points (points leagues).
  */
-export interface MoveEffect { categories_delta_points?: Record<string, number>; expected_points_delta?: number }
+export interface MoveEffect {
+  categories_delta_points?: Record<string, number>; expected_points_delta?: number;
+  /**
+   * Each-category leagues (issue #51): expected categories won with the move (or the plan up to this step), its change against the
+   * same reference (the ranking), and each category's part of that change (they add up to it).
+   */
+  expected_categories?: number; delta_categories?: number; categories_delta?: Record<string, number>;
+}
 
 /**
  * About the player a move adds (issue #47). `role_change`: his minutes moved by a measured amount lately (issue #45).
@@ -250,7 +267,9 @@ export interface DailyEngine<T> {
   outcome(remaining: T, share: number, weeks: number, opponent?: { remaining: T; share: number }): DailyOutcome;
 }
 /** What one simulation of the week gives: the win chance (0 to 1) and either the categories-won distribution or expected points. */
-export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number>; ties?: Record<string, number> }
+export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number>; ties?: Record<string, number>; /** Each-category leagues (issue #51). */ each?: EachCategoryResult }
+/** What streaming moves and plan steps are ranked by: the week win chance, or expected categories won (each-category leagues, issue #51). */
+const scoreOf = (o: DailyOutcome): number => o.each?.score ?? o.win;
 
 function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
   const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -415,6 +434,7 @@ export function runDaily<T>(
     const plainEval = evaluate(base, a.weeks, fullGames), plain = plainEval.win;
     // The score beside baseline_week_win_pct comes from this same simulation: the plain roster, as the baseline is.
     out.likely_final = likelyFinal(plainEval.outcome);
+    if (plainEval.outcome.each) out.each_category = eachOut(plainEval.outcome.each, plainEval.outcome.ties ?? {}, Object.keys(plainEval.outcome.categories ?? {}));
     if (plainEval.outcome.categories && !plainEval.outcome.expected) {
       out.categories_pct = Object.fromEntries(Object.entries(plainEval.outcome.categories).map(([k, v]) => [k, Math.round(v * 100)]));
       if (plainEval.outcome.ties) out.categories_tie_pct = Object.fromEntries(Object.entries(plainEval.outcome.ties).map(([k, v]) => [k, Math.round(v * 100)]));
@@ -539,7 +559,7 @@ export function runDaily<T>(
     const avail = resolveAvailability(input.availability, snapshot.players);
     for (const n of avail.notes) notes.push(n);
     const refOutcome = starts.size === 0 && benches.size === 0 ? baseEval.outcome : evaluate(base, a.weeks, fullGames).outcome;
-    const ref = refOutcome.win;
+    const ref = refOutcome.win, refScore = scoreOf(refOutcome);
     // A pickup is made now: it cannot play on days before as_of (nor before the days modelled).
     const firstAdd = a.asOf > days[0]! ? a.asOf : days[0]!;
     const effective = s.adds_effective ?? input.league.adds_effective ?? "same_day";
@@ -570,7 +590,7 @@ export function runDaily<T>(
       : base.filter((r) => r !== drop)).concat(add);
     const quick = Math.min(a.weeks, 2500);
     const drops: (Row | null)[] = [...base.filter((r) => r.active), ...(s.open_spot ? [null] : [])];
-    const found: { c: Row; drop: Row | null; win: number }[] = [];
+    const found: { c: Row; drop: Row | null; score: number }[] = [];
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
     const pool: { entry: Entry; positions?: string[]; games: string[] }[] = [];
     let simulated = 0;
@@ -586,20 +606,20 @@ export function runDaily<T>(
       pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date) });
       if (row.dates.size === 0) continue;
       simulated++;
-      let best: { drop: Row | null; win: number } | null = null;
+      let best: { drop: Row | null; score: number } | null = null;
       for (const drop of drops) {
         const rows = withAdd(drop, row);
-        const win = evaluate(rows, quick, fullGames).win;
-        if (!best || win > best.win) best = { drop, win };
+        const score = scoreOf(evaluate(rows, quick, fullGames).outcome);
+        if (!best || score > best.score) best = { drop, score };
       }
       if (best) found.push({ c: row, ...best });
     }
-    found.sort((x, y) => y.win - x.win);
+    found.sort((x, y) => y.score - x.score);
     const top = found.slice(0, s.top ?? 5).map((f) => {
       const rows = withAdd(f.drop, f.c);
       const o = evaluate(rows, a.weeks, fullGames).outcome;
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, outcome: o, f, rows };
-    }).sort((x, y) => y.win - x.win);
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows };
+    }).sort((x, y) => y.score - x.score);
     const live = a.categoryStatus?.filter((x) => x.status !== "decided").map((x) => x.category);
     const pickInfo = (e: Entry, daysPlayed: string[]): PickInfo => ({
       ...(e.basis?.role_change ? { role_change: e.basis.role_change } : {}),
@@ -607,7 +627,7 @@ export function runDaily<T>(
     });
     out.streaming = {
       ...(s.adds_left !== undefined ? { adds_left: s.adds_left } : {}),
-      add_date: firstAdd, baseline_week_win_pct: Math.round(ref * 100),
+      add_date: firstAdd, baseline_week_win_pct: Math.round(ref * 100), ...(refOutcome.each ? { baseline_expected_categories: r2(refScore) } : {}),
       moves: top.map((f) => ({
         add: f.add, drop: f.drop, days_played: f.days_played, week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
@@ -616,7 +636,7 @@ export function runDaily<T>(
       ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
     };
     out.stream_plan = streamPlan({
-      ref, refOutcome, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks,
+      ref, refScore, refOutcome, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks,
       evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
     });
     // Each step's added player (issue #47): role change and expected totals over the days he plays for you.
@@ -638,7 +658,13 @@ export const CONSISTENCY_POINTS = 3;
 function effectOf(o: DailyOutcome, ref: DailyOutcome): MoveEffect {
   if (o.expected && ref.expected) return { expected_points_delta: Math.round((o.expected.you - ref.expected.you) * 10) / 10 };
   if (!o.categories || !ref.categories) return {};
-  return { categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])) };
+  const points = { categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])) };
+  if (!o.each || !ref.each) return points;
+  const a = categoryScores(o.categories, o.ties, o.each.tieValue), b = categoryScores(ref.categories, ref.ties, ref.each.tieValue);
+  return {
+    ...points, expected_categories: r2(o.each.score), delta_categories: r2(o.each.score - ref.each.score),
+    categories_delta: Object.fromEntries(Object.keys(a).map((k) => [k, r2(a[k]! - (b[k] ?? 0))])),
+  };
 }
 
 /** The numbers of a live score as given, for the `inputs` echo. */
@@ -647,7 +673,7 @@ const liveOf = (x: object): Record<string, number> => Object.fromEntries(Object.
 /** Partial plans kept at each step (issue #44): 1 is the step-by-step plan the owner approved (option A). */
 export const PLAN_BEAM = 1;
 
-interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string; win: number; outcome: DailyOutcome; used: Set<number>; steps: StreamPlan["steps"]; spans: { name: string; start: string; addDay: string }[] }
+interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string; win: number; score: number; outcome: DailyOutcome; used: Set<number>; steps: StreamPlan["steps"]; spans: { name: string; start: string; addDay: string }[] }
 
 /**
  * The multi-day streaming plan (issue #44), step by step: step one is the best single add; then, while adds are left, the best
@@ -655,30 +681,35 @@ interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string;
  * simulated weeks, the quick size first, the chosen one at full size). A step that does not raise the week win chance ends it.
  */
 function streamPlan(p: {
-  ref: number; refOutcome: DailyOutcome;
-  top?: { add: string; drop: string | null; days_played: string[]; win: number; outcome: DailyOutcome; f: { c: Row; drop: Row | null }; rows: Row[] };
+  ref: number; refScore: number; refOutcome: DailyOutcome;
+  top?: { add: string; drop: string | null; days_played: string[]; win: number; score: number; outcome: DailyOutcome; f: { c: Row; drop: Row | null }; rows: Row[] };
   addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
   pool: { entry: Entry; positions?: string[]; games: string[] }[]; quick: number; weeks: number;
   evaluate: (rows: Row[], weeks: number) => DailyOutcome; pickDay: (rows: Row[], date: string) => Row[];
 }): StreamPlan {
   const r1 = (x: number) => Math.round(x * 1000) / 10;
-  const single = p.top ? p.top.win : p.ref;
+  const single = p.top ? p.top.win : p.ref, singleScore = p.top ? p.top.score : p.refScore;
   const plan: StreamPlan = {
     adds_effective: p.effective, ...(p.addsLeft !== undefined ? { adds_left: p.addsLeft } : {}), adds_used: 0,
     no_moves_week_win_pct: Math.round(p.ref * 100), single_add_week_win_pct: Math.round(single * 100), plan_week_win_pct: Math.round(p.ref * 100),
     delta_points: 0, gain_over_single_points: r1(p.ref - single), steps: [], timeline: [],
   };
   const limit = p.addsLeft ?? Infinity;
-  if (!p.top || limit < 1 || !(p.top.win > p.ref)) return plan;
+  const each = (b: PlanState | null): StreamPlan["each"] => (p.refOutcome.each
+    ? { no_moves: r2(p.refScore), single_add: r2(singleScore), plan: r2(b ? b.score : p.refScore), delta_categories: r2((b ? b.score : p.refScore) - p.refScore), gain_over_single_categories: r2((b ? b.score : p.refScore) - singleScore) }
+    : undefined);
+  const e0 = each(null);
+  if (e0) plan.each = e0;
+  if (!p.top || limit < 1 || !(p.top.score > p.refScore)) return plan;
   const nextDay = p.effective === "next_day";
   const first: PlanState = {
-    rows: p.top.rows, streamer: p.top.f.c, start: p.playStart, addDay: p.firstAdd, win: p.top.win, outcome: p.top.outcome,
+    rows: p.top.rows, streamer: p.top.f.c, start: p.playStart, addDay: p.firstAdd, win: p.top.win, score: p.top.score, outcome: p.top.outcome,
     used: new Set([p.top.f.c.entry.id]),
     steps: [{ date: p.firstAdd, add: p.top.add, drop: p.top.drop, days_played: p.top.days_played, week_win_pct: Math.round(p.top.win * 100), delta_points: r1(p.top.win - p.ref), ...effectOf(p.top.outcome, p.refOutcome) }],
     spans: [{ name: p.top.add, start: p.playStart, addDay: p.firstAdd }],
   };
   const swaps = (st: PlanState) => {
-    const out: { rows: Row[]; c: Row; start: string; day: string; win: number }[] = [];
+    const out: { rows: Row[]; c: Row; start: string; day: string; score: number }[] = [];
     for (const day of p.days) {
       if (day <= st.addDay) continue;
       const start = nextDay ? addDays(day, 1) : day;
@@ -691,7 +722,7 @@ function streamPlan(p: {
         if (dates.size === 0) continue;
         const row: Row = { entry: c.entry, positions: c.positions, dates, active: true };
         const rows = rest.concat(row);
-        out.push({ rows, c: row, start, day, win: p.evaluate(rows, p.quick).win });
+        out.push({ rows, c: row, start, day, score: scoreOf(p.evaluate(rows, p.quick)) });
       }
     }
     return out;
@@ -701,21 +732,22 @@ function streamPlan(p: {
     const next: PlanState[] = [];
     for (const st of beam) {
       if (st.steps.length >= limit) continue;
-      const cand = swaps(st).sort((x, y) => y.win - x.win).slice(0, PLAN_BEAM);
+      const cand = swaps(st).sort((x, y) => y.score - x.score).slice(0, PLAN_BEAM);
       for (const c of cand) {
-        const outcome = p.evaluate(c.rows, p.weeks), win = outcome.win;
-        if (!(win > st.win)) continue; // no harmful (or idle) step: this branch of the plan ends
+        const outcome = p.evaluate(c.rows, p.weeks), win = outcome.win, score = scoreOf(outcome);
+        // No harmful (or idle) step: this branch of the plan ends. Each-category leagues: on expected categories won (issue #51).
+        if (!(score > st.score)) continue;
         const prev = st.spans[st.spans.length - 1]!;
         next.push({
-          rows: c.rows, streamer: c.c, start: c.start, addDay: c.day, win, outcome, used: new Set([...st.used, c.c.entry.id]),
+          rows: c.rows, streamer: c.c, start: c.start, addDay: c.day, win, score, outcome, used: new Set([...st.used, c.c.entry.id]),
           steps: [...st.steps, { date: c.day, add: c.c.entry.name, drop: prev.name, days_played: [...c.c.dates.keys()].sort(), week_win_pct: Math.round(win * 100), delta_points: r1(win - st.win), ...effectOf(outcome, st.outcome) }],
           spans: [...st.spans, { name: c.c.entry.name, start: c.start, addDay: c.day }],
         });
       }
     }
-    next.sort((x, y) => y.win - x.win);
+    next.sort((x, y) => y.score - x.score);
     beam = next.slice(0, PLAN_BEAM);
-    if (beam[0] && beam[0].win > best.win) best = beam[0];
+    if (beam[0] && beam[0].score > best.score) best = beam[0];
   }
   // The days each streamer played: the days before the next one starts.
   for (let i = 0; i < best.steps.length - 1; i++) {
@@ -742,6 +774,8 @@ function streamPlan(p: {
   plan.plan_week_win_pct = Math.round(best.win * 100);
   plan.delta_points = r1(best.win - p.ref);
   plan.gain_over_single_points = r1(best.win - single);
+  const eb = each(best);
+  if (eb) plan.each = eb;
   return plan;
 }
 

@@ -58,6 +58,10 @@ Look at the `outlook` object:
 - `move`: the same numbers with the change, `delta_wins`, `delta_playoff_points` and `delta_title_points`. Quote it as a difference between two simulations.
 - `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count. Other teams' remaining games are coin flips (their rosters are not known): mention it only when the user asks how other teams are counted, or why a strong rival looks low.
 
+## Each-category leagues (`format: h2h_each_category`)
+
+Send `league.format` (and `tie_value` when it is not 0.5). The record is a category record (every category of every week is a win, loss or tie), so send it as the host shows it ("120-100-6"). The result then has `each_category` (categories a week and the tie value), `expected_final_record` (the projected final category record: quote it as "Projected record 152-130-6"), and for each remaining week `expected_categories` and `most_likely` (quote "4.6 of 9 expected"; not `win_pct`). Playoff, bye, seed and title chances are read from the category record with the league's tiebreaker, as usual. A move has its own `expected_final_record`. If `assumptions` says the record is not a multiple of the category count, the format on the card is probably wrong: say so first and offer to run setup again.
+
 ## How to talk about it
 
 **One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.

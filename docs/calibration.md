@@ -115,6 +115,41 @@ Points, schedule games (slope 0.57):
 
 Points with games played (slope 0.95): a quoted 90-100% won 95.7% and 80-90% won 83.3%, so the points model is calibrated apart from the games-played uncertainty. The DD category's mean quote (about 45%) is below its actual rate (49.6%) only because 0-0 ties are dropped from the outcomes but counted as not-a-win in the quote.
 
+## Each-category leagues (issue #51)
+
+In a head-to-head each-category league (`format: h2h_each_category`) the headline is **expected categories won** (a tied category counts 0.5) and every category's win and tie chance. Script: `engine/scripts/each-category-backtest.ts`, same method as above (schedule game counts, 18 weeks, 300 matchups a week, 5,400 matchups), with the engine in each-category mode: counting totals are whole numbers, so categories can tie as they do for real.
+
+**Expected categories won.** Mean quote 4.49, actual 4.51. Error (RMSE) 1.74 categories against 1.85 for always saying 4.5; slope 0.72 (1 = calibrated). Close to the middle it is right; at the ends it overstates the edge, the same overconfidence as the week win chance above and for the same reason (games played are not known in advance).
+
+| Quoted categories won | Matchups | Mean quote | Actual |
+|---|---|---|---|
+| under 2.5 | 66 | 2.24 | 2.77 |
+| 2.5-3.5 | 850 | 3.11 | 3.50 |
+| 3.5-4 | 843 | 3.76 | 3.97 |
+| 4-4.5 | 947 | 4.25 | 4.31 |
+| 4.5-5 | 964 | 4.74 | 4.75 |
+| 5-5.5 | 845 | 5.24 | 5.10 |
+| 5.5-6.5 | 809 | 5.88 | 5.46 |
+| 6.5 and up | 76 | 6.74 | 6.05 |
+
+**Each category: win and tie chances.** Averages match within a point for every category, ties included. STL and BLK tie most (quoted 3.2% and 3.4%, actual 3.8% and 3.7%); FG% and FT% almost never tie. Ties a week: quoted 0.12, actual 0.14.
+
+| Category | Win quote | Win actual | Tie quote | Tie actual |
+|---|---|---|---|---|
+| PTS | 49.2% | 49.5% | 0.3% | 0.3% |
+| REB | 49.9% | 50.0% | 0.8% | 0.7% |
+| AST | 48.8% | 48.0% | 0.9% | 1.1% |
+| STL | 48.2% | 48.0% | 3.2% | 3.8% |
+| BLK | 48.5% | 49.6% | 3.4% | 3.7% |
+| 3PM | 48.6% | 49.2% | 1.8% | 2.0% |
+| TO | 49.7% | 50.1% | 1.9% | 2.0% |
+| FG% | 50.3% | 50.3% | 0.0% | 0.0% |
+| FT% | 49.9% | 49.6% | 0.0% | 0.1% |
+
+By quoted chance (all categories pooled), the tails are overconfident as in the one-win table above: quoted 90-100% won 83.7%, 80-90% won 72.4%, 0-10% won 15.3%; 40-60% is right (44.9% → 46.4%, 54.9% → 53.5%).
+
+**Most likely result** ("5-4"): quoted 27% on average, came true 19%. It is the single likeliest score, not a forecast to lean on; the expected number is the headline for that reason.
+
 ## What this means
 
 - Do not present the quoted percentages in the high or low tails as measured frequencies. Roughly, in this sample, quoted 90% means about 80%, 80% about 70%, 70% about 60%; this holds for all three scoring systems.
@@ -133,6 +168,7 @@ bun scripts/calibration-backtest.ts games.csv --games team   --mode std      --o
 bun scripts/calibration-backtest.ts games.csv --games player --mode std      --out std_player.json
 bun scripts/calibration-backtest.ts games.csv --games team   --mode custom  --out custom_team.json
 bun scripts/calibration-backtest.ts games.csv --games team   --mode points  --out points_team.json
+bun scripts/each-category-backtest.ts games.csv --matchups 300 --out each_team.json
 ```
 
 Each run takes one to ten minutes (points are slowest).

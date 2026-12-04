@@ -8,6 +8,12 @@ import type { AnyAnalyzeOutput } from "./analyzeAny";
 import type { RotoOutput } from "./analyzeRoto";
 import { CATEGORIES, type Band } from "./types";
 import { reviewLine, type VetoPlayer } from "./veto";
+import type { EachCategoryOut } from "./eachcat";
+
+/** A W-L-T result as the cards show it: "5-4" when no category ties, else "5-3-1". */
+export const resultLabel = (r: string) => r.replace(/-0$/, "");
+/** A signed change in categories, two decimals ("+0.14", "−0.05", "0.00"). */
+export const signedCats = (x: number) => (x > 0 ? `+${x.toFixed(2)}` : x < 0 ? `−${(-x).toFixed(2)}` : "0.00");
 
 /**
  * The matchup card: exactly the numbers an inline visual shows, all taken from the engine's own output (never retyped by the
@@ -32,14 +38,19 @@ export interface MatchupCard {
     /** Custom-category and points leagues: weeks that end level (not a win). */
     tie_pct?: number;
   };
-  /** Category leagues: the most likely final category score ("5-4") and the share of simulated weeks that end that way. */
+  /**
+   * Each-category leagues (issue #51): the headline instead of the week win chance. Expected categories won (a tie counted as the
+   * league counts it) out of `total`; with daily lineups, from the same simulated weeks as the daily section.
+   */
+  each?: { expected: number; total: number; label: "expected categories won this week" | "expected categories won with daily lineups" };
+  /** Category leagues: the most likely final category score ("5-4", or "5-3-1" with a tie) and the share of simulated weeks that end that way. */
   likely_final?: { score: string; pct: number };
   /** Points leagues: expected week points (banked included). */
   expected_points?: { you: number; opponent: number; margin: number };
   /** Games still to play in the counted lineup, summed over the days not done. `opponent` is null for typical opponents. */
   games_left: { you: number; opponent: number | null };
   /** Category leagues: each category's win chance, and its tone: win at 60% or more, loss at 40% or less, else even. */
-  categories?: { name: string; win_pct: number; tone: "win" | "loss" | "even" }[];
+  categories?: { name: string; win_pct: number; tone: "win" | "loss" | "even"; /** Each-category leagues: the chance it ends level. */ tie_pct?: number }[];
   /** Every day of the matchup period, its length taken from the period. Empty when the data has no day-by-day schedule. */
   days: { date: string; weekday: string; state: "done" | "today" | "upcoming"; you: number; opponent: number | null }[];
 }
@@ -71,6 +82,7 @@ export interface CardSource {
   distribution_pct: number[];
   expected_points?: { you: number; opponent: number; margin: number };
   daily?: DailyOutput;
+  each_category?: EachCategoryOut;
 }
 
 export interface CardContext {
@@ -143,11 +155,16 @@ export function buildMatchupCard(o: CardSource, c: CardContext): MatchupCard {
     if (e) card.expected_points = e;
   } else {
     const lf = daily?.likely_final.categories;
-    const score = lf ? { score: lf.most_likely, pct: lf.most_likely_pct } : likelyScore(o.distribution_pct);
+    // Each-category leagues (issue #51): expected categories won leads, from the same simulated weeks as the rows.
+    const each = daily ? daily.each_category : o.each_category;
+    const score = each ? { score: resultLabel(each.most_likely), pct: each.most_likely_pct } : lf ? { score: lf.most_likely, pct: lf.most_likely_pct } : likelyScore(o.distribution_pct);
     if (score) card.likely_final = score;
+    if (each) card.each = { expected: each.expected_categories_won, total: each.categories_total, label: daily ? "expected categories won with daily lineups" : "expected categories won this week" };
     // Daily-lineup leagues: the rows come from the same simulated weeks as the headline.
     const cats = daily?.categories_pct ?? o.categories;
-    card.categories = c.categoryOrder.filter((k) => k in cats).map((k) => ({ name: k, win_pct: cats[k]!, tone: toneOf(cats[k]!) }));
+    card.categories = c.categoryOrder.filter((k) => k in cats).map((k) => ({
+      name: k, win_pct: cats[k]!, tone: toneOf(cats[k]!), ...(each && each.category_ties_pct[k] ? { tie_pct: each.category_ties_pct[k] } : {}),
+    }));
   }
   return card;
 }
@@ -197,8 +214,8 @@ export function renderMatchupCard(card: MatchupCard): string {
   sub.push(`<span>Games left: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
   let body = "";
   if (card.categories?.length) {
-    body = `<div class="fa-rows">${card.categories.map((c) =>
-      `<span>${esc(c.name)}</span><div class="fa-track"><div class="fa-fill fa-${c.tone}" style="width:${Math.max(0, Math.min(100, c.win_pct))}%"></div></div><span class="fa-pct">${c.win_pct}%</span>`).join("")}</div>`;
+    body = `${card.each ? `<div class="fa-legend" style="margin:0 0 8px">Chance to win each category</div>` : ""}<div class="fa-rows">${card.categories.map((c) =>
+      `<span>${esc(c.name)}</span><div class="fa-track"><div class="fa-fill fa-${c.tone}" style="width:${Math.max(0, Math.min(100, c.win_pct))}%"></div></div><span class="fa-pct">${c.win_pct}%${c.tie_pct ? ` · tie ${c.tie_pct}%` : ""}</span>`).join("")}</div>`;
   } else if (card.expected_points) {
     const e = card.expected_points;
     body = `<div class="fa-points"><div>You<span>${num(e.you)}</span></div><div>Them<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
@@ -209,7 +226,9 @@ export function renderMatchupCard(card: MatchupCard): string {
     : "";
   return `<div class="fa-card"><style>${CSS.trim()}</style>` +
     `<div class="fa-head"><span>${title}</span>${pill}</div>` +
-    `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>` +
+    (card.each
+      ? `<div class="fa-big">${card.each.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${card.each.total}</span></div><div class="fa-label">${esc(cap(card.each.label))}</div>`
+      : `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>`) +
     `<div class="fa-sub">${sub.join("")}</div>${body}${days}</div>`;
 }
 
@@ -235,6 +254,8 @@ export interface TeamCheckCard {
    */
   headline?:
     | { kind: "win"; label: "chance to win a typical week" | "chance to win this week's matchup"; win_pct: number; tie_pct?: number }
+    /** Each-category leagues (issue #51): expected categories won in the week, out of `total`, and the most likely result. */
+    | { kind: "categories"; label: "expected categories won in a typical week" | "expected categories won in this week's matchup"; expected: number; total: number; most_likely: string; most_likely_pct: number }
     | { kind: "place"; label: "expected finish"; place: number; teams: number; expected_points: number; current_points: number; first_pct: number; top_pct: number; top: number };
   /** Points leagues: expected week points, yours and the opponent's (a typical team unless a roster was given), and the margin. */
   expected_points?: { you: number; opponent: number; margin: number; opponent_label: "typical team" | "opponent" };
@@ -284,7 +305,10 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
   const notScored = o.assumptions.find((a) => a.startsWith("NOT SCORED: "));
   if (notScored) notes.push(`Not counted: ${notScored.slice("NOT SCORED: ".length).split(".")[0]}.`);
   const realOpp = m?.opponent === "roster";
-  const headline: TeamCheckCard["headline"] = m
+  const ec = m && "each_category" in m ? m.each_category : undefined;
+  const headline: TeamCheckCard["headline"] = ec
+    ? { kind: "categories", label: realOpp ? "expected categories won in this week's matchup" : "expected categories won in a typical week", expected: ec.expected_categories_won, total: ec.categories_total, most_likely: resultLabel(ec.most_likely), most_likely_pct: ec.most_likely_pct }
+    : m
     ? { kind: "win", label: realOpp ? "chance to win this week's matchup" : "chance to win a typical week", win_pct: m.week_win_pct, ...("week_tie_pct" in m && m.week_tie_pct ? { tie_pct: m.week_tie_pct } : {}) }
     : undefined;
   const rows_label = `Season strength among simulated ${teams}-team rosters (percentile)`;
@@ -344,6 +368,9 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
   if (hl?.kind === "win") {
     big = `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
     if (hl.tie_pct) sub.push(`<span>Tie <b>${hl.tie_pct}%</b></span>`);
+  } else if (hl?.kind === "categories") {
+    big = `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    sub.push(`<span>Most likely <b>${esc(hl.most_likely)}</b> (${hl.most_likely_pct}% chance)</span>`);
   } else if (hl?.kind === "place") {
     big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
     sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);
@@ -382,6 +409,12 @@ export const signed = (x: number) => (x > 0 ? `+${x.toFixed(1)}` : x < 0 ? `−$
 export interface TradeCard {
   kind: "trade";
   mode: "evaluate" | "search";
+  /**
+   * "categories" in each-category leagues (issue #51): every `delta_points` on this card is then a change in expected categories
+   * won a week (two decimals), and `before_pct` / `after_pct` are expected categories won before and after. Absent: points of
+   * week win chance and whole percent, as always.
+   */
+  unit?: "categories";
   header: {
     /** The league format, in plain words: "9 categories", "8 categories" or "points", with ", daily lineups" when scored day by day. */
     format: string;
@@ -399,7 +432,7 @@ export interface TradeCard {
   punt?: { punted: string[]; delta_points: number; before_pct: number; after_pct: number };
   /** Evaluate, when the other roster was given: the change in their week win chance over the headline horizon. */
   other_team?: { delta_points: number };
-  /** Category leagues: each category's change in win chance (headline horizon), in the league's order. */
+  /** Category leagues: each category's change in win chance (headline horizon), in the league's order. Each-category leagues: its part of the change in expected categories won. */
   categories?: { name: string; delta_points: number; tone: "win" | "loss" | "even" }[];
   /** Points leagues: change in expected week points. Typical opponents are the same before and after, so the margin moves with yours. */
   expected_points?: { you_delta: number; margin_delta: number };
@@ -418,6 +451,8 @@ export interface TradeCardContext {
   categoryOrder: string[];
   points: boolean;
   daily: boolean;
+  /** Each-category league (issue #51): the card shows changes in expected categories won. */
+  each?: boolean;
   /** Matchup periods in the next-weeks horizon. */
   nearWeeks: number;
   give?: string[];
@@ -451,11 +486,16 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   if (o.schedule_incomplete) notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
   const headLabel = o.horizon === "rest_of_season" ? "rest of season" : weeksLabel(o.weeks_used.length);
   const nearLabel = weeksLabel(o.next_weeks?.weeks_used.length ?? c.nearWeeks);
+  // Each-category leagues (issue #51): the same fields, in expected categories won.
+  const D = (x: TradeSide) => (c.each ? x.delta_categories ?? 0 : x.delta_points);
+  const B = (x: TradeSide) => (c.each ? x.before_expected_categories ?? 0 : x.before_week_win_pct);
+  const A = (x: TradeSide) => (c.each ? x.after_expected_categories ?? 0 : x.after_week_win_pct);
+  const unit = c.each ? { unit: "categories" as const } : {};
   if (o.mode === "search") {
     const offers = (o.offers ?? []).slice(0, 5).map((x) => ({
-      give: x.give, get: x.get, delta_points: x.you.delta_points,
-      ...(x.next_weeks ? { next_delta_points: x.next_weeks.you.delta_points } : {}),
-      ...(x.if_out_a_month ? { out_month_delta_points: x.if_out_a_month.you.delta_points } : {}),
+      give: x.give, get: x.get, delta_points: D(x.you),
+      ...(x.next_weeks ? { next_delta_points: D(x.next_weeks.you) } : {}),
+      ...(x.if_out_a_month ? { out_month_delta_points: D(x.if_out_a_month.you) } : {}),
     }));
     const od = o.out_no_date;
     if (od && offers.some((x) => x.out_month_delta_points !== undefined)) notes.push(`${od.players.join(", ")}: OUT with no return date. Offers assume back ${short(od.back_next_week)}; "out a month" is back ${short(od.out_a_month)}.`);
@@ -465,7 +505,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     for (const v of flagged) notes.push(`${v.you_give.name} (${lookOf(v.you_give)}) → ${v.you_get.name} (${lookOf(v.you_get)}) may look lopsided to your league${v.rank_source === "engine" ? ", by this model's player value rank" : ""}.`);
     if (flagged.length) notes.push(reviewLine(flagged[0]!.trade_review, true));
     return {
-      kind: "trade", mode: "search", header: { format }, offers,
+      kind: "trade", mode: "search", ...unit, header: { format }, offers,
       offer_labels: { headline: headLabel, ...(hasNext ? { next: nearLabel } : {}) },
       notes,
     };
@@ -473,24 +513,27 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const you = o.you!;
   const rule = rosterRuleLine(you, o.other_team);
   const card: TradeCard = {
-    kind: "trade", mode: "evaluate",
+    kind: "trade", mode: "evaluate", ...unit,
     header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}) },
-    headline: { label: headLabel, delta_points: you.delta_points, before_pct: you.before_week_win_pct, after_pct: you.after_week_win_pct },
+    headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you) },
     notes,
   };
   const ny = o.next_weeks?.you;
-  if (ny) card.next = { label: nearLabel, delta_points: ny.delta_points, before_pct: ny.before_week_win_pct, after_pct: ny.after_week_win_pct };
+  if (ny) card.next = { label: nearLabel, delta_points: D(ny), before_pct: B(ny), after_pct: A(ny) };
   const od = o.out_no_date;
   if (od?.if_out_a_month) {
     const a = od.if_out_a_month.you;
-    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: a.delta_points, before_pct: a.before_week_win_pct, after_pct: a.after_week_win_pct };
+    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: D(a), before_pct: B(a), after_pct: A(a) };
   }
   if (you.punt_fit) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
-  if (o.other_team) card.other_team = { delta_points: o.other_team.delta_points };
+  if (o.other_team) card.other_team = { delta_points: D(o.other_team) };
   if (o.veto_note) notes.push(o.veto_note.text);
   if (you.empty_slots?.length) notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);
   if (c.points) {
     if (you.expected_week_points_delta !== undefined) card.expected_points = { you_delta: you.expected_week_points_delta, margin_delta: you.expected_week_points_delta };
+  } else if (c.each && you.categories_delta) {
+    const d = you.categories_delta;
+    card.categories = c.categoryOrder.filter((k) => k in d).map((k) => ({ name: k, delta_points: d[k]!, tone: toneOfDelta(d[k]!) }));
   } else if (you.categories_delta_points) {
     const d = you.categories_delta_points;
     card.categories = c.categoryOrder.filter((k) => k in d).map((k) => ({ name: k, delta_points: d[k]!, tone: toneOfDelta(d[k]!) }));
@@ -516,11 +559,15 @@ const TRADE_CSS = `
 `;
 
 const dirClass = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
-const pts = (d: number) => `${signed(d)} points`;
 
 /** The trade card as a self-contained HTML fragment, in the same look as the matchup and team-check cards. */
 export function renderTradeCard(card: TradeCard): string {
   const h = card.header;
+  // Each-category leagues (issue #51): changes in expected categories won, two decimals.
+  const cats = card.unit === "categories";
+  const pts = (d: number) => (cats ? `${signedCats(d)} categories` : `${signed(d)} points`);
+  const sgn = (d: number) => (cats ? signedCats(d) : signed(d));
+  const lvl = (x: number) => (cats ? x.toFixed(2) : `${x}%`);
   const title = card.mode === "search" ? "Trade offers" : "Trade";
   let html = `<div class="fa-head"><span>${title}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
   if (h.give && h.get) html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
@@ -528,20 +575,20 @@ export function renderTradeCard(card: TradeCard): string {
   if (card.mode === "evaluate" && card.headline) {
     const hl = card.headline;
     const side = (label: string, x: { delta_points: number; before_pct: number; after_pct: number }) =>
-      `<div><div class="fa-mid ${dirClass(x.delta_points)}">${pts(x.delta_points)}</div><div class="fa-label">${esc(cap(label))}: ${x.before_pct}% → ${x.after_pct}%</div></div>`;
+      `<div><div class="fa-mid ${dirClass(x.delta_points)}">${pts(x.delta_points)}</div><div class="fa-label">${esc(cap(label))}: ${lvl(x.before_pct)} → ${lvl(x.after_pct)}</div></div>`;
     const oa = card.out_a_month;
     const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
-    html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(hl.delta_points)}">${pts(hl.delta_points)}</div><div class="fa-label">Week win chance, ${esc(hl.label)}${esc(back)}: ${hl.before_pct}% → ${hl.after_pct}%</div></div>` +
+    html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(hl.delta_points)}">${pts(hl.delta_points)}</div><div class="fa-label">${cats ? "Expected categories won a week" : "Week win chance"}, ${esc(hl.label)}${esc(back)}: ${lvl(hl.before_pct)} → ${lvl(hl.after_pct)}</div></div>` +
       (card.next || card.punt || oa ? `<div class="fa-besides">${oa ? side(`${hl.label}, out a month (back ${short(oa.return_date)})`, oa) : ""}${card.next ? side(card.next.label, card.next) : ""}${card.punt ? side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt) : ""}</div>` : "") + `</div>`;
     const sub: string[] = [];
     if (card.other_team) sub.push(`<span>Other team <b>${pts(card.other_team.delta_points)}</b></span>`);
     html += `<div class="fa-sub">${sub.join("")}</div>`;
     if (card.categories?.length) {
-      const scale = Math.max(5, ...card.categories.map((c) => Math.abs(c.delta_points)));
-      html += `<div class="fa-rowlabel">Change in each category's win chance, ${esc(hl.label)}</div><div class="fa-rows">${card.categories.map((c) => {
+      const scale = Math.max(cats ? 0.05 : 5, ...card.categories.map((c) => Math.abs(c.delta_points)));
+      html += `<div class="fa-rowlabel">${cats ? "Each category's change (categories a week)" : "Change in each category's win chance"}, ${esc(hl.label)}</div><div class="fa-rows">${card.categories.map((c) => {
         const w = Math.min(50, (Math.abs(c.delta_points) / scale) * 50);
         const pos = c.delta_points >= 0 ? `left:50%` : `right:50%`;
-        return `<span>${esc(c.name)}</span><div class="fa-div"><div class="fa-fill fa-${c.tone}" style="${pos};width:${w.toFixed(1)}%"></div></div><span class="fa-pct ${dirClass(c.delta_points)}">${signed(c.delta_points)}</span>`;
+        return `<span>${esc(c.name)}</span><div class="fa-div"><div class="fa-fill fa-${c.tone}" style="${pos};width:${w.toFixed(1)}%"></div></div><span class="fa-pct ${dirClass(c.delta_points)}">${sgn(c.delta_points)}</span>`;
       }).join("")}</div>`;
     } else if (card.expected_points) {
       const e = card.expected_points;
@@ -551,8 +598,8 @@ export function renderTradeCard(card: TradeCard): string {
     const l = card.offer_labels!;
     html += `<div class="fa-sub"></div>`;
     html += card.offers.length
-      ? `<div class="fa-rowlabel">Change in your week win chance (points)</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
-        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${signed(x.out_month_delta_points)}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${signed(x.delta_points)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : signed(x.next_delta_points)}</span>` : ""}`).join("")}</div>`
+      ? `<div class="fa-rowlabel">${cats ? "Change in your expected categories won a week" : "Change in your week win chance (points)"}</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
+        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${sgn(x.out_month_delta_points)}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${sgn(x.delta_points)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : sgn(x.next_delta_points)}</span>` : ""}`).join("")}</div>`
       : `<div class="fa-label">No one-for-one swap found that helps you without hurting them.</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";

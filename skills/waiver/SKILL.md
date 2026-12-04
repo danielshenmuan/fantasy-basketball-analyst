@@ -123,6 +123,14 @@ Look at the `waiver` object:
 - **Do not add advice of your own**: no "fits your build", no punt suggestions, no moves that were not in the result. Something not measured (giving up a category): say in one line it was not measured.
 - **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "entertainment, not betting advice"; which model, simulation counts, luck, seeds, data sources or dates, run-to-run differences, or your own observations about the run. Read-only is a rule you follow, not something you announce.
 
+## Each-category leagues (`format: h2h_each_category`)
+
+Send `league.format` (and `tie_value` when it is not 0.5). Every category counts in the standings, so moves are ranked by the change in **expected categories won** a week, not the week win chance.
+- `baseline_expected_categories`: expected categories won a week as the roster stands. Each move has `expected_categories`, `delta_categories` (its change: quote it as "+0.14 categories"), `drop_only_categories`, `add_effect_categories` and `categories_delta` (each category's change, a tie counted as the league counts it). Name the two or three categories that move most, with the sign; never a decided one.
+- `best_use_of_adds` has `expected_categories`, `delta_categories` and `categories_delta`.
+- Never quote `week_win_pct` or `delta_points` in these leagues: they belong to one-win leagues. The waiver and streaming cards show the same category numbers.
+- No stated punt is scored here (every category counts on its own, so a punted one is simply lost): say so in one line if the user names one.
+
 ## Points leagues
 
 For a head-to-head points league, give `league.scoring` instead of `league.categories`: the stat names exactly as the host's scoring page shows them, each with its weight (negative for a penalty), for example `{"Points":1,"Rebounds":1.2,"Assists":1.5,"Steals":3,"Blocks":3,"Turnovers":-1,"Field goals made":0.5,"Field goals attempted":-0.5}`. Read the league's scoring settings page for these; do not guess. Never send both. The script stops and names any stat it does not track, and refuses a weight on a percentage or ratio (weight the made and attempted counts instead).

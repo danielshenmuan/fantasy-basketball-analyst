@@ -1,4 +1,4 @@
-import { simulateWeeks, weeklyTotals, type WeeklyTotals } from "./matchup";
+import { simulateWeeks, weeklyTotals, type EachCategory, type WeeklyTotals } from "./matchup";
 import { ANY_POSITION, pickLineup, unfilledSlots, type Slots } from "./lineup";
 import type { AnyTotals } from "./anycat";
 import { CATEGORIES, type SeasonAverages } from "./types";
@@ -57,7 +57,7 @@ export interface ScoreEngine {
   totals(list: Entry[], gamesOf: (e: Entry) => number, slots: Slots): unknown;
   /** Sum of two totals (daily-lock leagues add up the days). */
   plus(a: unknown, b: unknown): unknown;
-  simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number; periodWeeks?: number; punt?: string[] }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number; /** With `punt`: weeks won with the punted categories counted as lost. */ puntWeekWin?: number };
+  simulate(me: unknown, opponents: unknown[], o: { weeks: number; seed: number; slots: number; periodWeeks?: number; punt?: string[]; eachCategory?: EachCategory }): { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points of your side. */ expectedPoints?: number; /** With `punt`: weeks won with the punted categories counted as lost. */ puntWeekWin?: number; /** Each-category leagues (issue #51). */ categoryTies?: Record<string, number>; each?: { wins: number; ties: number; score: number } };
 }
 
 export interface MoveEnv {
@@ -86,9 +86,23 @@ export interface MoveEnv {
   rosterSpots?: number;
   /** Simulated weeks per week for a quick screening pass (search, waiver ranking). Default: min(simWeeks, 2000 or 3000). */
   quickWeeks?: number;
+  /**
+   * Each-category leagues (issue #51): every category is its own win, loss or tie in the standings, so moves are scored by the
+   * change in expected categories won (a tie worth `tieValue`), not by the week win chance. Absent: one win per week.
+   */
+  eachCategory?: EachCategory;
 }
 
-export interface Score { weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points, averaged over the weeks. */ points?: number; /** With `env.punt`: weekly win chance with the punted categories counted as lost. */ puntWeekWin?: number }
+export interface Score {
+  weekWin: number; categories: Record<string, number>; /** Points leagues only: expected week points, averaged over the weeks. */ points?: number; /** With `env.punt`: weekly win chance with the punted categories counted as lost. */ puntWeekWin?: number;
+  /** Each-category leagues (issue #51): each category's tie chance, and expected categories won and tied a week (`score` = wins + tieValue x ties), averaged over the weeks. */
+  ties?: Record<string, number>; each?: { wins: number; ties: number; score: number; tieValue: number };
+}
+/**
+ * What moves are ranked by: the week win chance (one win per week), or expected categories won, a tie counted as the league
+ * counts it (each-category leagues, issue #51).
+ */
+export const objective = (s: Score): number => s.each?.score ?? s.weekWin;
 
 /** Weekly win chance and per-category win chance of a roster, averaged over the environment's weeks. */
 const lineupOf = (env: MoveEnv): Slots => env.slotList ?? env.slots;
@@ -143,7 +157,9 @@ function fielded(roster: Entry[], env: MoveEnv): Entry[] {
 export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWeeks): Score {
   const list = fielded(roster, env);
   let week = 0, pts: number | undefined, puntWin = 0;
-  const punt = env.punt?.length ? { punt: env.punt } : {};
+  const punt = { ...(env.punt?.length ? { punt: env.punt } : {}), ...(env.eachCategory ? { eachCategory: env.eachCategory } : {}) };
+  let each: { wins: number; ties: number; score: number } | undefined;
+  let ties: Record<string, number> | undefined;
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats: Record<string, number> = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
@@ -156,10 +172,19 @@ export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWee
     puntWin += r.puntWeekWin ?? 0;
     if (r.expectedPoints !== undefined) pts = (pts ?? 0) + r.expectedPoints;
     for (const c of codes) cats[c]! += r.categories[c]!;
+    if (r.each) {
+      each = { wins: (each?.wins ?? 0) + r.each.wins, ties: (each?.ties ?? 0) + r.each.ties, score: (each?.score ?? 0) + r.each.score };
+      ties ??= Object.fromEntries(codes.map((c) => [c, 0]));
+      for (const c of codes) ties[c]! += (r.categoryTies as Record<string, number> | undefined)?.[c] ?? 0;
+    }
   }
   const n = env.weeks.length;
   for (const c of codes) cats[c]! /= n;
-  return { weekWin: week / n, categories: cats, ...(pts !== undefined ? { points: pts / n } : {}), ...(env.punt?.length ? { puntWeekWin: puntWin / n } : {}) };
+  if (ties) for (const c of codes) ties[c]! /= n;
+  return {
+    weekWin: week / n, categories: cats, ...(pts !== undefined ? { points: pts / n } : {}), ...(env.punt?.length ? { puntWeekWin: puntWin / n } : {}),
+    ...(each ? { each: { wins: each.wins / n, ties: each.ties / n, score: each.score / n, tieValue: env.eachCategory!.tieValue }, ties: ties! } : {}),
+  };
 }
 
 const diff = (a: Score, b: Score): Record<string, number> =>
@@ -174,6 +199,8 @@ export interface Move {
   delta: number;
   /** What dropping that player alone would do (nobody added; his lineup spot goes to the next player). */
   dropOnlyDelta: number;
+  /** The roster's score with that player dropped and nobody added. */
+  dropOnly: Score;
   /** delta minus dropOnlyDelta: what the added player contributes. Only moves where this and `delta` are above zero are ranked. */
   addDelta: number;
   categoryDelta: Record<string, number>;
@@ -234,12 +261,13 @@ export function rankWaiverMoves(
   const without = (drop: Entry | null) => (drop ? roster.filter((p) => p.id !== drop.id) : roster);
   const unranked: Unranked[] = [];
   // Weekly win chance of dropping each player alone, at the quick length (shared by every candidate). Key 0: nobody dropped.
-  const dropOnlyQuick = new Map<number, number>();
-  const dropOnlyAt = (drop: Entry | null, weeks: number, cache: Map<number, number>) => {
+  const dropOnlyQuick = new Map<number, Score>();
+  const dropOnlyScore = (drop: Entry | null, weeks: number, cache: Map<number, Score>) => {
     const k = drop ? drop.id : 0;
-    if (!cache.has(k)) cache.set(k, scoreRoster(without(drop), env, weeks).weekWin);
+    if (!cache.has(k)) cache.set(k, scoreRoster(without(drop), env, weeks));
     return cache.get(k)!;
   };
+  const dropOnlyAt = (drop: Entry | null, weeks: number, cache: Map<number, Score>) => objective(dropOnlyScore(drop, weeks, cache));
   // Each candidate that would enter the lineup, with the drop that serves it best.
   const picks: { add: Entry; drop: Entry | null; win: number; addGain: number }[] = [];
   for (const add of candidates) {
@@ -252,7 +280,7 @@ export function rankWaiverMoves(
       if (empty.length > 0) { broke = [...new Set([...(broke ?? []), ...empty])]; continue; }
       slotSafe = true;
       if (!entersLineup(next, add, env)) continue;
-      const win = scoreRoster(next, env, quick).weekWin;
+      const win = objective(scoreRoster(next, env, quick));
       if (!pick || win > pick.win || (win === pick.win && (drop?.value ?? -Infinity) < (pick.drop?.value ?? -Infinity))) pick = { add, drop, win };
     }
     if (!pick) { unranked.push(broke && !slotSafe ? { add, reason: "breaks-slot", empty_slots: broke } : { add, reason: "bench-only" }); continue; }
@@ -263,17 +291,17 @@ export function rankWaiverMoves(
   // Rank by what the add contributes, then re-score the best few at full length so the reported numbers are steady.
   picks.sort((a, b) => b.addGain - a.addGain);
   const baseline = scoreRoster(roster, env);
-  const dropOnlyFull = new Map<number, number>();
+  const dropOnlyFull = new Map<number, Score>();
   const moves: Move[] = [];
   for (const { add, drop } of picks) {
     if (moves.length >= top) { unranked.push({ add, reason: "below-top" }); continue; }
     const after = scoreRoster(without(drop).concat(add), env);
     const only = dropOnlyAt(drop, env.simWeeks, dropOnlyFull);
-    const addDelta = after.weekWin - only;
+    const addDelta = objective(after) - only;
     if (addDelta <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
     // A move that lowers the weekly win chance is never recommended, whatever the add contributes (#27).
-    if (after.weekWin - baseline.weekWin <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
-    moves.push({ add, drop, after, delta: after.weekWin - baseline.weekWin, dropOnlyDelta: only - baseline.weekWin, addDelta, categoryDelta: diff(after, baseline), ...(pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {}) });
+    if (objective(after) - objective(baseline) <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
+    moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...(pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {}) });
   }
   moves.sort((a, b) => b.addDelta - a.addDelta);
   return { baseline, moves, unranked };
@@ -295,7 +323,7 @@ export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env:
   const wasDropped = new Set(fb.dropped.map((p) => p.id));
   const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
   return {
-    before, after, delta: after.weekWin - before.weekWin, categoryDelta: diff(after, before), ...(pointsDiff(after, before) !== undefined ? { pointsDelta: pointsDiff(after, before) } : {}), emptySlots: slotsBroken(roster, next, env),
+    before, after, delta: objective(after) - objective(before), categoryDelta: diff(after, before), ...(pointsDiff(after, before) !== undefined ? { pointsDelta: pointsDiff(after, before) } : {}), emptySlots: slotsBroken(roster, next, env),
     ...(dropped.length || filled ? { rosterRule: { dropped, filled } } : {}),
   };
 }
@@ -312,7 +340,7 @@ export function searchTrades(
 ): Offer[] {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
-  const baseMine = scoreRoster(mine, env, quick).weekWin, baseTheirs = scoreRoster(theirs, env, quick).weekWin;
+  const baseMine = objective(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
   const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
   const near: typeof found = [];
   let pairs = 0, slotBlocked = 0, helpYou = 0;
@@ -323,10 +351,10 @@ export function searchTrades(
       pairs++;
       const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
       if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; continue; }
-      const dm = scoreRoster(nextMine, env, quick).weekWin - baseMine;
+      const dm = objective(scoreRoster(nextMine, env, quick)) - baseMine;
       if (dm <= 0) continue;
       helpYou++;
-      const dt = scoreRoster(nextTheirs, env, quick).weekWin - baseTheirs;
+      const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
       if (dt >= minTheirs) found.push({ give, get, dm, dt });
       else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss) near.push({ give, get, dm, dt });
     }

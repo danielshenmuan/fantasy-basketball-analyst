@@ -30,7 +30,8 @@ import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
 import { buildPool, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
-import { luckScale } from "./matchup";
+import { luckScale, type EachCategory } from "./matchup";
+import { categoryScores, eachOut, eachWording, formatOf, r2, type EachCategoryOut, type ScoringFormat } from "./eachcat";
 import { periodLuck } from "./period";
 
 /** A player as the user or the host lists him. */
@@ -80,8 +81,15 @@ export interface AnalyzeInput {
     /** Injured-list slots in the league, and the statuses the league lets into one (read from the league settings), e.g. ["OUT"]. */
     il_slots?: number; il_eligible_statuses?: string[];
     categories?: string[];
-    /** "roto": season-long rotisserie (needs `standings`). Default: head-to-head. */
-    format?: "roto";
+    /**
+     * The league's scoring format (issue #51): "h2h_each_category" (every category is its own win, loss or tie in the standings:
+     * Yahoo "Head-to-Head - Categories", ESPN H2H_CATEGORY), "h2h_one_win" (the week is one win for whoever takes more categories:
+     * Yahoo "Head-to-Head - One Win", ESPN H2H_MOST_CATEGORIES), "points" (with `scoring`) or "roto" (season-long rotisserie, needs
+     * `standings`). Absent or "h2h" (older cards) in a category league: one win per week, and the output warns that it was assumed.
+     */
+    format?: ScoringFormat | "h2h";
+    /** Each-category leagues: what a tied category is worth in the standings (0 to 1). Default 0.5 (Yahoo and ESPN: half a win). */
+    tie_value?: number;
     /** Roto: every team's name, season totals and roster (see RotoStandingInput). */
     standings?: RotoStandingInput[];
     /** Head-to-head points league: the host's stat names and what each is worth (negative for a penalty). Use instead of `categories`. */ scoring?: Record<string, number>;
@@ -183,8 +191,10 @@ export interface WaiverOutput {
   games_source: "schedule" | "assumed";
   /** Whole percent: weekly win chance as it stands. */
   baseline_week_win_pct: number;
-  /** Ranked by what the added player contributes beyond the drop (`add_effect_points`). Every move here enters the lineup. */
-  moves: {
+  /** Each-category leagues (issue #51): expected categories won a week as it stands (the moves are ranked by its change). */
+  baseline_expected_categories?: number;
+  /** Ranked by what the added player contributes beyond the drop (`add_effect_points`; each-category leagues: `add_effect_categories`). Every move here enters the lineup. */
+  moves: ({
     /** `drop` is null when an open roster spot or injured-list slot means nobody has to go. */
     add: string; drop: string | null; week_win_pct: number;
     /** Points of weekly win chance against the roster as it stands. */
@@ -207,7 +217,7 @@ export interface WaiverOutput {
     expected_week_points_delta?: number;
     /** When you stated a punt: this move's week win chance and change with the punted categories counted as lost, and the change in each category not punted. */
     punt_fit?: { week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta };
-  }[];
+  } & Partial<EachMoveFields>)[];
   /** When you stated a punt: the categories, and the week win chance as it stands with them counted as lost every week. Moves are still ranked on the overall numbers. */
   punt_fit?: { punted: string[]; baseline_week_win_pct: number };
   /**
@@ -220,7 +230,7 @@ export interface WaiverOutput {
   /** Open active roster spots after those moves: an add needs no drop while one is open. */
   open_spots: number;
   /** When `adds_left` was given: the best use of those adds, found by re-simulating the combined roster (never a sum of single moves). */
-  best_use_of_adds?: { adds_left: number; /** add_games: the add's games in the first period of `weeks_used`, as `moves[].add_games`. */ moves: { add: string; drop: string | null; add_games: number }[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number } };
+  best_use_of_adds?: { adds_left: number; /** add_games: the add's games in the first period of `weeks_used`, as `moves[].add_games`. */ moves: { add: string; drop: string | null; add_games: number }[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number }; /** Each-category leagues. */ expected_categories?: number; delta_categories?: number; categories_delta?: MoveCategoryDelta };
   /** Injury statuses read from the league page that changed a player's games, and tags counted as playing. */
   injury_notes: string[];
   /** True when a week in `weeks_used` still has schedule games with a team to be announced. */
@@ -236,6 +246,12 @@ export interface WaiverOutput {
   /** With `candidate_lists` (issue #48): how the pool was built (sorts read, names read, dropped, simulated). For the JSON only. */
   pool?: PoolInfo;
 }
+/**
+ * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
+ * is the change in expected categories won a week; `categories_delta` is each category's part of it (win chance plus tie value x
+ * tie chance), and they add up to `delta_categories`.
+ */
+export interface EachMoveFields { expected_categories: number; delta_categories: number; drop_only_categories: number; add_effect_categories: number; categories_delta: MoveCategoryDelta }
 export interface NotRanked {
   add: string;
   reason: "bench-only" | "no-gain-from-add" | "below-top" | "breaks-slot";
@@ -255,7 +271,9 @@ export interface NotRanked {
 }
 export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
   /** Daily-lock leagues: what the roster-size rule does because of the trade. `dropped`: players left off for being past the roster spots (lowest-valued first out); `filled`: open roster spots filled with replacement-level players. Absent when it does nothing. */
-  roster_rule?: { dropped: string[]; filled: number } }
+  roster_rule?: { dropped: string[]; filled: number };
+  /** Each-category leagues (issue #51): expected categories won a week before and after, the change (the headline), and each category's part of it. */
+  before_expected_categories?: number; after_expected_categories?: number; delta_categories?: number; categories_delta?: MoveCategoryDelta }
 /** Punt fit (issue #38): the week win chance with the user's stated punt categories counted as lost every week, and the change in each category not punted. */
 export interface PuntFit { punted: string[]; before_week_win_pct: number; after_week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta }
 export interface TradeOutput {
@@ -353,8 +371,12 @@ export interface MatchupOutput {
   live_score: import("./banked").LiveScore;
   /** Whole percent of simulated weeks you win each category. */
   categories: Record<Category, number>;
-  /** Whole percent of simulated weeks you win 5 or more of 9. */
+  /** Whole percent of simulated weeks you win 5 or more of 9. One-win leagues' headline; not quoted in an each-category league. */
   week_win_pct: number;
+  /** Each-category leagues (issue #51): the headline. Expected categories won, the most likely result and each category's tie chance. */
+  each_category?: EachCategoryOut;
+  /** Each-category leagues: the same result unrounded, every W-L-T result with its chance, for programs (the outlook samples it). */
+  each_category_prob?: import("./matchup").EachCategoryResult;
   /** Whole percent of weeks you win exactly k categories, k = 0..9. */
   distribution_pct: number[];
   /** Who is on each roster, with his team's games this week (and left, when the week is under way). */
@@ -362,7 +384,7 @@ export interface MatchupOutput {
   /** "user": the lineup you gave. "recommended": the best fit for the slots, chosen by the model. */
   lineup_source: "user" | "recommended";
   /** When your lineup is not the best fit for the slots: the model's recommendation and what it would do. */
-  recommended_lineup?: { players: { name: string; slot?: string }[]; week_win_pct: number };
+  recommended_lineup?: { players: { name: string; slot?: string }[]; week_win_pct: number; /** Each-category leagues: expected categories won with it. */ expected_categories_won?: number };
   /** True when a scenario (the user's assumption) or an injury status changed anyone's games. */
   availability_applied: boolean;
   /** Day-by-day lineups for the days left (when `matchup.daily` was given). */
@@ -474,8 +496,10 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
     return r;
   }
   const snapshot = withScheduleDays(input, snapshotIn);
+  const fmt = formatOf(input.league);
   const out = dispatch(input, snapshot);
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
+  if (fmt.note) out.warnings.unshift(`WARNING: ${fmt.note}`);
   out.team_card = buildTeamCheckCard(out, input.team_name);
   return out;
 }
@@ -486,8 +510,8 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
     const o = analyzeLeague({
       ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season",
       matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
-    }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean } };
-    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}) };
+    }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean; each_category_prob?: import("./matchup").EachCategoryResult } };
+    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}), ...(o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}) };
   };
   // A two-week matchup period is one matchup (issue #43): a second listed week inside a period already listed is left out.
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
@@ -506,14 +530,16 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
   const mv = input.outlook!.move;
   const withMove = (d: string): OutlookInput["move"] => (mv ? { ...mv, ...(mv.add ? { add: pin(d)(mv.add) } : {}), ...(mv.get ? { get: mv.get.map(pin(d)) } : {}) } : undefined);
   const outs = [...input.roster, ...(mv?.add ? [mv.add] : []), ...(mv?.get ?? [])].filter((r) => r.status !== "IL" && outNoDate(r.injury, r.return_date)).map((r) => r.name);
-  const run = (d: string) => runOutlook({ ...input.outlook!, remaining: pinned, ...(mv ? { move: withMove(d) } : {}) }, input.roster.map(pin(d)), weekWin, input.seed ?? 1);
+  const fmtEach = formatOf(input.league).each;
+  const each = fmtEach ? { categories: input.league.categories ? parseCategories(input.league.categories).length : CATEGORIES.length, tieValue: fmtEach.tieValue } : undefined;
+  const run = (d: string) => runOutlook({ ...input.outlook!, remaining: pinned, ...(mv ? { move: withMove(d) } : {}) }, input.roster.map(pin(d)), weekWin, input.seed ?? 1, each);
   const out = run(backNext);
   if (outs.length) {
     const alt = run(backMonth);
     out.out_no_date = {
       players: outs, back_next_week: backNext, out_a_month: backMonth,
       if_out_a_month: {
-        expected_final_wins: alt.expected_final_wins,
+        expected_final_wins: alt.expected_final_wins, ...(alt.expected_final_record ? { expected_final_record: alt.expected_final_record } : {}),
         ...(alt.playoffs ? { playoffs_make_pct: alt.playoffs.make_pct, title_pct: alt.playoffs.title_pct } : {}),
         ...(alt.move ? { move: alt.move } : {}),
       },
@@ -792,9 +818,11 @@ function runMatchup(
     );
   }
   const weeks = m.weeks ?? DEFAULT_WEEKS;
+  const each = formatOf(input.league).each;
+  const ec = each ? { eachCategory: each } : {};
   const progressOf = (a: typeof me) => ({ me: { banked: a.banked!, remaining: a.remaining, share: a.share }, opponent: { banked: opp!.banked!, remaining: opp!.remaining, share: opp!.share } });
   const r = simulateWeeks(me.totals, opponents, {
-    weeks, seed: input.seed ?? 1, slots, ...pw,
+    weeks, seed: input.seed ?? 1, slots, ...pw, ...ec,
     ...(sf && opp ? { progress: progressOf(me) } : {}),
   });
   let recommended: MatchupOutput["recommended_lineup"];
@@ -807,11 +835,11 @@ function runMatchup(
       ? { remaining: sf.games_left ? weeklyTotals(altLeft, lineupSlots) : scaledTotals(altTotals, sf.remaining_share!), share: sf.games_left ? (altFull > 0 ? Math.min(1, altRest / altFull) : 1) : sf.remaining_share! }
       : undefined;
     const ra = simulateWeeks(altTotals, opponents, {
-      weeks, seed: input.seed ?? 1, slots, ...pw,
+      weeks, seed: input.seed ?? 1, slots, ...pw, ...ec,
       ...(sf && opp && altSide ? { progress: progressOf({ ...me, remaining: altSide.remaining, share: altSide.share }) } : {}),
     });
-    recommended = { players: altRes.chosen.map((x) => ({ name: x.entry.name, ...(altRes.slotOf.has(x) ? { slot: altRes.slotOf.get(x) } : {}) })), week_win_pct: Math.round(ra.weekWin * 100) };
-    assumptions.push(`Your lineup is not the best fit for the slots by this model. The recommendation is shown with its win chance; the numbers above use the lineup you gave.`);
+    recommended = { players: altRes.chosen.map((x) => ({ name: x.entry.name, ...(altRes.slotOf.has(x) ? { slot: altRes.slotOf.get(x) } : {}) })), week_win_pct: Math.round(ra.weekWin * 100), ...(ra.each ? { expected_categories_won: r2(ra.each.score) } : {}) };
+    assumptions.push(`Your lineup is not the best fit for the slots by this model. The recommendation is shown with its ${each ? "expected categories won" : "win chance"}; the numbers above use the lineup you gave.`);
   }
   if (sf)
     assumptions.push(
@@ -839,7 +867,7 @@ function runMatchup(
       share_played: Math.round(sharePlayed * 100) / 100, adds_tested: adds,
       categories: classifyCategories({
         categories: [...CATEGORIES], chance: r.categories, me: prog(me), opponent: prog(opp), pool, adds, sharePlayed, scale,
-        simulate: (a, b) => simulateWeeks(a.remaining, [b.remaining], { weeks, seed: input.seed ?? 1, slots, ...pw, progress: { me: a, opponent: b } }).categories,
+        simulate: (a, b) => simulateWeeks(a.remaining, [b.remaining], { weeks, seed: input.seed ?? 1, slots, ...pw, ...ec, progress: { me: a, opponent: b } }).categories,
       }),
     };
   }
@@ -853,10 +881,10 @@ function runMatchup(
       dayTotals: (ps) => weeklyTotals(ps.map((p) => ({ averages: p.entry.averages, games: p.weight, value: p.entry.value, positions: p.positions })), lineupSlots),
       outcome: (remaining, share, n, od) => {
         const s = simulateWeeks(sf ? me.totals : remaining, od && !sf ? [od.remaining] : opponents, {
-          weeks: n, seed: input.seed ?? 1, slots, ...pw,
+          weeks: n, seed: input.seed ?? 1, slots, ...pw, ...ec,
           ...(sf && opp ? { progress: { me: { banked: me.banked!, remaining, share }, opponent: { banked: opp.banked!, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}),
         });
-        return { win: s.weekWin, distribution: s.distribution, categories: s.categories, ties: s.categoryTies };
+        return { win: s.weekWin, distribution: s.distribution, categories: s.categories, ties: s.categoryTies, ...(s.each ? { each: s.each } : {}) };
       },
     };
     daily = runDaily(input, snapshot, m, {
@@ -883,6 +911,7 @@ function runMatchup(
     live_score: liveScore,
     categories: Object.fromEntries(CATEGORIES.map((c) => [c, pct(r.categories[c])])) as Record<Category, number>,
     week_win_pct: pct(r.weekWin),
+    ...(r.each ? { each_category: eachOut(r.each, r.categoryTies, CATEGORIES), each_category_prob: r.each } : {}),
     distribution_pct: r.distribution.map(pct),
     rosters: { you: me.rows, ...(opp ? { opponent: opp.rows } : {}) },
     lineup_source: m.lineup && m.lineup.length > 0 ? "user" : "recommended",
@@ -1042,7 +1071,8 @@ function moveSetup(
   );
   periodsNote(assumptions, scheduled);
   if (useDaily) dailyWording(assumptions, slots, slotList);
-  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}) };
+  const each = formatOf(input.league).each;
+  const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
   const season = seasonSetup(input, snapshot, env, mk);
   horizonWording(assumptions, season);
   return { env, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions };
@@ -1099,8 +1129,14 @@ export function resolveList(
 export const pct1 = (x: number) => Math.round(x * 1000) / 10;
 const catDelta = (d: Record<string, number>): MoveCategoryDelta => Object.fromEntries(Object.keys(d).map((c) => [c, pct1(d[c]!)]));
 const sideOf = (r: TradeResult, punted?: string[]): TradeSide => ({ ...side(r.before, r.after, r.delta, r.categoryDelta, r.emptySlots, r.pointsDelta, punted), ...(r.rosterRule ? { roster_rule: r.rosterRule } : {}) });
+/** Each category's change in expected categories won (win chance plus tie value x tie chance), rounded: they add up to the headline change. */
+export const eachCatDelta = (a: Score, b: Score, tieValue: number): MoveCategoryDelta => {
+  const x = categoryScores(a.categories, a.ties, tieValue), y = categoryScores(b.categories, b.ties, tieValue);
+  return Object.fromEntries(Object.keys(x).map((c) => [c, r2(x[c]! - y[c]!)]));
+};
 const side = (b: Score, a: Score, delta: number, cd: Record<string, number>, empty: string[] = [], pointsDelta?: number, punted?: string[]): TradeSide => ({
-  before_week_win_pct: Math.round(b.weekWin * 100), after_week_win_pct: Math.round(a.weekWin * 100), delta_points: pct1(delta),
+  before_week_win_pct: Math.round(b.weekWin * 100), after_week_win_pct: Math.round(a.weekWin * 100), delta_points: pct1(a.each ? a.weekWin - b.weekWin : delta),
+  ...(a.each && b.each ? { before_expected_categories: r2(b.each.score), after_expected_categories: r2(a.each.score), delta_categories: r2(delta), categories_delta: eachCatDelta(a, b, a.each.tieValue) } : {}),
   ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd) }),
   ...(empty.length ? { empty_slots: empty } : {}),
   ...(punted && b.puntWeekWin !== undefined && a.puntWeekWin !== undefined ? {
@@ -1130,6 +1166,8 @@ export function parsePunt(punt: unknown, codes: readonly string[], pointsLeague 
   if (mapped.length >= codes.length) throw new Error("punt names every category of this league: nothing would be left to win. Punt only the categories you have chosen to give up.");
   return codes.filter((c) => mapped.includes(c));
 }
+/** Each-category leagues (issue #51): a stated punt changes nothing in the ranking; it is a category you expect to lose. */
+export const EACH_PUNT_NOTE = "In this league every category is its own win or loss, so a punted category is one you expect to lose: no separate punt fit is given. Each move's change in every category is listed (`categories_delta`), the punted ones included.";
 const puntNote = (punted: string[]): string =>
   `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
 
@@ -1237,7 +1275,10 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const noPosC = cands.filter((p) => !p.positions).map((p) => p.name);
   if (slotMode && noPosC.length > 0) extra.push(`WARNING: no positions were given for ${noPosC.length} available player(s) (${noPosC.slice(0, 5).join(", ")}${noPosC.length > 5 ? ", ..." : ""}): they can only fill a UTIL slot.`);
   if (plan.moved.length > 0) extra.push(`Assumed moved to your injured list (the league lets their status in, and slots are open): ${plan.moved.join(", ")}. That frees ${plan.moved.length} roster spot(s).`);
-  const punted = parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
+  const each = st.env.eachCategory;
+  // Each-category leagues (issue #51): a punted category is simply one you expect to lose; the per-category changes show the rest.
+  const punted = each ? undefined : parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
+  if (each) parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
   const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}) };
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
@@ -1248,7 +1289,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   let bestUse: WaiverOutput["best_use_of_adds"];
   if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
-    if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, note: "You have no adds left this week. The ranked moves below can wait for next week." };
+    if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
     else {
       // Greedy, measured: apply the best move, re-rank the rest against the changed roster, repeat. The combined roster is re-simulated at the end.
       let cur = roster, left = cands.slice(), spots = plan.openSpots;
@@ -1265,10 +1306,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       }
       const after = scoreRoster(cur, env);
       const pf = picked.length > 0 ? puntOf(after) : undefined;
-      const none = picked.length === 0 ? { note: "No add helps this week: every candidate move lowers or leaves unchanged your weekly win chance." } : {};
+      const none = picked.length === 0 ? { note: `No add helps this week: every candidate move lowers or leaves unchanged your ${each ? "expected categories won" : "weekly win chance"}.` } : {};
       bestUse = {
         adds_left: w.adds_left, moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null, add_games: gamesFirst(p.add) })),
         week_win_pct: winPct(after.weekWin), delta_points: pct1(after.weekWin - base.weekWin),
+        ...(after.each && base.each ? { expected_categories: r2(after.each.score), delta_categories: r2(after.each.score - base.each.score), categories_delta: eachCatDelta(after, base, after.each.tieValue) } : {}),
         ...none,
         ...(picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {}),
         ...(pf ? { punt_fit: pf } : {}),
@@ -1278,9 +1320,16 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const out: WaiverOutput = {
     weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete,
     baseline_week_win_pct: winPct(base.weekWin),
+    ...(base.each ? { baseline_expected_categories: r2(base.each.score) } : {}),
     moves: moves.map((m) => ({
       add: m.add.name, drop: m.drop?.name ?? null, week_win_pct: winPct(m.after.weekWin),
-      delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta),
+      ...(m.after.each
+        ? {
+          delta_points: pct1(m.after.weekWin - base.weekWin), drop_only_points: pct1(m.dropOnly.weekWin - base.weekWin), add_effect_points: pct1(m.after.weekWin - m.dropOnly.weekWin),
+          expected_categories: r2(m.after.each.score), delta_categories: r2(m.delta), drop_only_categories: r2(m.dropOnlyDelta), add_effect_categories: r2(m.addDelta),
+          categories_delta: eachCatDelta(m.after, base, m.after.each.tieValue),
+        }
+        : { delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta) }),
       add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.add.basis ? { add_basis: m.add.basis } : {}), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
       ...(punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after)!, categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}),
     })),
@@ -1290,14 +1339,19 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
-    names, assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
+    names, assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
+  if (each) {
+    out.assumptions = out.assumptions.map(eachWording);
+    for (const n of out.not_ranked) n.explanation = eachWording(n.explanation);
+    if (out.best_use_of_adds?.note) out.best_use_of_adds.note = eachWording(out.best_use_of_adds.note);
+  }
   out.card = buildWaiverCard(out, {
-    categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily),
+    categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily), each: Boolean(each),
     teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
     leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}),
   });
-  const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1) });
+  const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1), each: Boolean(each) });
   if (streaming_card) out.streaming_card = streaming_card;
   return out;
 }
@@ -1319,6 +1373,8 @@ const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
 
 /** Issue #52: how far a near-miss may lower the other team's week win chance, in points. */
 export const NEAR_MISS_POINTS = 2;
+/** The same for each-category leagues (issue #51), in expected categories won a week. */
+export const NEAR_MISS_CATEGORIES = 0.05;
 /** A player tagged OUT with no return date, assumed back next week by the model. */
 const assumedBack = (e: Entry) => Boolean(e.avail?.assumedReturn);
 /** The same players with those of `outs` out until `back` instead of next week. */
@@ -1358,8 +1414,17 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const slotMode = Boolean(st.env.slotList);
   const noPos = [...mine, ...theirs].filter((p) => !p.positions).map((p) => p.name);
   const checkSlots = slotMode && noPos.length === 0;
-  const punted = parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
+  const each = st.env.eachCategory;
+  const punted = each ? undefined : parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
+  if (each) parsePunt(t.punt, st.env.engine?.codes ?? CATEGORIES);
   const extra = { checkSlots, ...(punted ? { punt: punted } : {}) };
+  const eachNotes = (o: TradeOutput): TradeOutput => {
+    if (!each) return o;
+    o.assumptions = o.assumptions.map(eachWording);
+    if (t.punt?.length) o.assumptions.push(EACH_PUNT_NOTE);
+    if (o.explain) o.explain = eachWording(o.explain).replace(`by up to ${NEAR_MISS_POINTS} points`, `by up to ${NEAR_MISS_CATEGORIES} categories`);
+    return o;
+  };
   // The headline: the rest of the season (#39) when there is one, else the next weeks. `nearEnv`: the next weeks.
   const nearEnv = { ...st.env, ...extra };
   const env = st.season ? { ...st.season.env, ...extra } : nearEnv;
@@ -1373,7 +1438,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const daily = env.rosterSpots !== undefined && env.weeks.some((w) => w.daily);
   const monthBack = addDays(ctx.asOf, OUT_A_MONTH_DAYS);
   const cardContext = (extraCtx: Partial<TradeCardContext> = {}): TradeCardContext => ({
-    categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily, nearWeeks: st.weeksUsed.length,
+    categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily, nearWeeks: st.weeksUsed.length, each: Boolean(each),
     leftOut: leftOutWarnings([names]).map((w) => w.replace(/^WARNING: /, "")), ...extraCtx,
   });
   if (t.search) {
@@ -1383,7 +1448,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const shared = theirs.filter((p) => myAll.has(p.id));
     const top = t.top ?? 5;
     const stats = {} as SearchStats;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: NEAR_MISS_POINTS / 100 });
+    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100 });
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
@@ -1412,7 +1477,9 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
         const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
         return { give: o.give.name, get: o.get.name, you: sideOf(o.mine, punted), other_team: sideOf(o.theirs), ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}) };
       });
-      searched.assumptions.push(`Near-misses (\`near_misses\`) help you but lower the other team's week win chance by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
+      searched.assumptions.push(each
+        ? `Near-misses (\`near_misses\`) help you but lower the other team's expected categories won by up to ${NEAR_MISS_CATEGORIES} categories a week, so they are not offers; they are listed apart and the offers' order is unchanged.`
+        : `Near-misses (\`near_misses\`) help you but lower the other team's week win chance by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
     }
     const outsListed = [...new Set((searched.offers ?? []).flatMap((x) => x.if_out_a_month?.players ?? []))];
     if (outsListed.length) {
@@ -1420,6 +1487,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
       searched.assumptions.push(outNote(outsListed, nextMonday(ctx.asOf), monthBack, "each offer's `if_out_a_month`"));
     }
     searched.players_basis = playersBasis([input.roster, t.other_roster], snapshot, st.estimated);
+    eachNotes(searched);
     searched.card = buildTradeCard(searched, cardContext());
     return searched;
   }
@@ -1459,6 +1527,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   }
   if (veto) out.veto_note = veto;
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
+  eachNotes(out);
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
   return out;
 }
