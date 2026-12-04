@@ -6,13 +6,15 @@ import {
   asOfOf, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, resolveList, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
-  playersBasis,
+  playersBasis, testPool,
 } from "./analyze";
+import { anyStatusOps, classifyWith, DEFAULT_TEST_ADDS, type AnyStatusSide, type CategoryStatus } from "./catstatus";
+import { resolveAvailability } from "./pool";
 import { addDays, gamesWithAvailability } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
-import { PERIOD_LUCK_NOTE } from "./period";
+import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
@@ -20,7 +22,7 @@ import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
-import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf } from "./matchup";
+import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, luckScale, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
 import { resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
 import type { Band } from "./types";
@@ -67,6 +69,11 @@ export interface AnyMatchupOutput {
   /** Exact win chance (0 to 1), for programs. */
   week_win_prob: number;
   week_tie_prob: number;
+  /**
+   * Category leagues with a real opponent (issues #47, #54): each category decided, in play or swing, as in the nine-category
+   * path, with the rule for each custom stat in docs/category-status.md. Absent in points leagues.
+   */
+  category_status?: { share_played: number; adds_tested: number; categories: CategoryStatus[] };
   /** The numbers an inline visual shows (see card.ts). */
   card: import("./card").MatchupCard;
   /** Daily-lock leagues (with `matchup.daily`): the daily lineup card, each player on each day left (see card-lineup.ts); `--lineup-card-html <file>` renders it. */
@@ -226,7 +233,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   if (input.waiver || input.trade) {
     // A points league has no categories to punt (issue #38): refuse a stated punt in plain words.
     for (const m of [input.waiver, input.trade]) parsePunt(m?.punt, codes, Boolean(weights));
-    if (input.waiver) out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon));
+    if (input.waiver) out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories);
     if (input.trade) out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
   }
   out.warnings = leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]);
@@ -413,6 +420,28 @@ function runAnyMatchup(
   const availabilityApplied = [...me.res.rows, ...(opp?.res.rows ?? [])].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
+  // Decided / in play / swing (issues #47, #54): category leagues with a real opponent. Same simulated weeks as `categories`.
+  let categoryStatus: AnyMatchupOutput["category_status"];
+  if (opp && !weights) {
+    const prog = (x: typeof me): AnyStatusSide => (sf ? { banked: bank(x.banked!), remaining: x.remaining, share: x.share } : { banked: ZERO_BASE(), remaining: x.totals, share: 1 });
+    const avail = resolveAvailability(input.availability, snapshot.players);
+    const faLeft = (team?: string) => (sf?.games_left ? leftFor(team) : sf ? gamesFor(team) * sf.remaining_share! : gamesFor(team));
+    const adds = input.league.lineup_lock === "weekly" ? 0 : Math.min(m.daily?.stream?.adds_left ?? DEFAULT_TEST_ADDS, DEFAULT_TEST_ADDS);
+    const free = adds > 0 ? testPool(estimated, { teams, roster_spots }, [...me.res.rows, ...opp.res.rows].map((x) => x.entry.id), avail, snapshot, m.daily?.stream?.candidates) : [];
+    // A stat the data has for no free agent cannot be tested: it stays in play.
+    const has = (k: BaseKey) => !OPTIONAL_FIELD[k] || free.some((e) => (e.averages as unknown as Record<string, number | undefined>)[OPTIONAL_FIELD[k]!] !== undefined);
+    const untested = new Set(free.length ? codes.filter((c) => !neededStats([c]).every(has)) : []);
+    const pool = free.map((e) => anyTotals([{ base: e.base!, games: faLeft(e.team), value: e.value }], 1));
+    const scale = luckScale(slots) * (mp.long ? periodLuck(mp.period.weeks) : 1);
+    const sharePlayed = sf ? Math.max(0, Math.min(1 - me.share, 1 - opp.share)) : 0;
+    categoryStatus = {
+      share_played: Math.round(sharePlayed * 100) / 100, adds_tested: adds,
+      categories: classifyWith({
+        categories: codes, chance: r.categories, me: prog(me), opponent: prog(opp), pool, adds, sharePlayed, scale,
+        simulate: (a, b) => simulateAny(a.remaining, [b.remaining], codes, { ...simOpts, progress: { me: a, opponent: b } }).categories,
+      }, anyStatusOps(untested)),
+    };
+  }
   let daily: AnyMatchupOutput["daily"];
   if (m.daily) {
     if (m.daily.from && m.daily.from > weekStart && !sf) throw new Error("matchup.daily.from is later than the week's start: give matchup.so_far with the stats already banked");
@@ -427,6 +456,7 @@ function runAnyMatchup(
       },
     };
     daily = runDaily(input, snapshot, m, {
+      ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),
       me: me.res, weekStart, ...(mp.long ? { weekEnd: mp.period.end } : {}), lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin,
       ...(sf?.games_left ? { gamesLeft: leftFor } : {}), ...(sf ? { live: { you: sf.you, opponent: sf.opponent } } : {}),
     });
@@ -453,6 +483,7 @@ function runAnyMatchup(
     availability_applied: availabilityApplied,
     ...(daily ? { daily } : {}),
     week_win_prob: r.weekWin, week_tie_prob: r.weekTie,
+    ...(categoryStatus ? { category_status: categoryStatus } : {}),
     names, assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
   };
@@ -464,7 +495,7 @@ function runAnyMatchup(
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
     : undefined;
   const streaming_card = daily
-    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0 })
+    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}) })
     : undefined;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }

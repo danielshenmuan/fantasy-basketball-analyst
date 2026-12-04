@@ -1,5 +1,7 @@
 import { WEEKLY_LUCK, WEEKLY_LUCK_PCT, type SideProgress, type WeeklyTotals } from "./matchup";
 import type { Category } from "./types";
+import { baseOf, categoryParts, categoryValue, isLowerCategory, neededStats, plusAny, ratioKeys, type AnyTotals, type BaseKey, type BaseTotals } from "./anycat";
+import { BASE_LUCK_SHARE } from "./lucktable";
 
 /**
  * Decided / in play / swing (issue #47): can anything still change a category this matchup? Labelled by a reachability test, not
@@ -26,7 +28,8 @@ export const DEFAULT_TEST_ADDS = 3;
 
 export type CategoryState = "decided" | "in_play" | "swing";
 export interface CategoryStatus {
-  category: Category;
+  /** The category code (the standard nine, or any code of a custom list, issue #54). */
+  category: string;
   status: CategoryState;
   /** Decided categories: who has it. */
   decided_for?: "you" | "opponent";
@@ -138,31 +141,67 @@ export interface ClassifyInput {
   simulate: (me: SideProgress, opponent: SideProgress) => Record<string, number>;
 }
 
+/**
+ * How a category list's stats are read for the test (issue #54): the live gap, the best pickups for one stat, a side with
+ * pickups added, and the out-of-reach bound. `S`: one side's progress; `T`: a free agent's expected totals over his games left.
+ * `untestable`: a category the test cannot rank free agents for; it stays in play (never guessed decided or swing).
+ */
+export interface StatusOps<S, T> {
+  gap: (c: string, me: S, opponent: S) => number;
+  bestAdds: (c: string, side: S, pool: T[], k: number) => T[];
+  withAdds: (s: S, adds: T[]) => S;
+  outOfReach: (c: string, behind: S, ahead: S, scale: number) => boolean;
+  untestable?: (c: string) => boolean;
+}
+export interface ClassifyWith<S, T> {
+  categories: string[];
+  chance: Record<string, number>;
+  me: S; opponent: S;
+  pool: T[];
+  adds: number;
+  sharePlayed: number;
+  scale: number;
+  simulate: (me: S, opponent: S) => Record<string, number>;
+}
+
+/** The standard nine (matchup.ts totals). */
+const NINE_OPS: StatusOps<SideProgress, WeeklyTotals> = {
+  gap: (c, me, opp) => liveGap(c as Category, me.banked, opp.banked),
+  bestAdds: (c, side, pool, k) => bestAdds(c as Category, side, pool, k),
+  withAdds,
+  outOfReach: (c, behind, ahead, scale) => outOfReach(c as Category, behind, ahead, scale),
+};
+
 /** Decided / in play / swing for each category (see the file comment). */
 export function classifyCategories(o: ClassifyInput): CategoryStatus[] {
-  const banked = (s: SideProgress) => s.banked;
+  return classifyWith(o as ClassifyWith<SideProgress, WeeklyTotals>, NINE_OPS);
+}
+
+/** The same test for any category list, given how its stats are read (issue #54). */
+export function classifyWith<S, T>(o: ClassifyWith<S, T>, ops: StatusOps<S, T>): CategoryStatus[] {
   return o.categories.map((c): CategoryStatus => {
     const p = o.chance[c] ?? 0;
-    const gap = liveGap(c, banked(o.me), banked(o.opponent));
+    const gap = ops.gap(c, o.me, o.opponent);
+    if (ops.untestable?.(c)) return { category: c as Category, win_pct: Math.round(p * 100), gap, status: "in_play" };
     const behindIsMe = p < 0.5;
     // The side behind makes its best pickups for this stat.
     const behind = behindIsMe ? o.me : o.opponent, ahead = behindIsMe ? o.opponent : o.me;
-    const adds = bestAdds(c, behind, o.pool, o.adds);
+    const adds = ops.bestAdds(c, behind, o.pool, o.adds);
     let reach: number | undefined;
     if (adds.length > 0) {
-      const moved = withAdds(behind, adds);
+      const moved = ops.withAdds(behind, adds);
       reach = o.simulate(behindIsMe ? moved : o.me, behindIsMe ? o.opponent : moved)[c] ?? p;
     }
-    const base = { category: c, win_pct: Math.round(p * 100), ...(reach !== undefined ? { reach_pct: Math.round(reach * 100) } : {}), gap };
+    const base = { category: c as Category, win_pct: Math.round(p * 100), ...(reach !== undefined ? { reach_pct: Math.round(reach * 100) } : {}), gap };
     // Behind's chance after the best move, from its own side.
     const behindChance = behindIsMe ? (reach ?? p) : 1 - (reach ?? p);
-    if (outOfReach(c, withAdds(behind, adds), ahead, o.scale)) return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "out_of_reach" };
+    if (ops.outOfReach(c, ops.withAdds(behind, adds), ahead, o.scale)) return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "out_of_reach" };
     if (o.sharePlayed >= DECIDED_MIN_SHARE_PLAYED && behindChance < DECIDED_CUTOFF)
       return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "reach_test" };
     // Swing: close, and your best pickups move it by SWING_MOVE_POINTS or more.
     if (p >= SWING_LOW && p <= SWING_HIGH) {
-      const mine = behindIsMe ? adds : bestAdds(c, o.me, o.pool, o.adds);
-      const mineReach = behindIsMe ? reach : mine.length > 0 ? (o.simulate(withAdds(o.me, mine), o.opponent)[c] ?? p) : undefined;
+      const mine = behindIsMe ? adds : ops.bestAdds(c, o.me, o.pool, o.adds);
+      const mineReach = behindIsMe ? reach : mine.length > 0 ? (o.simulate(ops.withAdds(o.me, mine), o.opponent)[c] ?? p) : undefined;
       if (mineReach !== undefined && (mineReach - p) * 100 >= SWING_MOVE_POINTS) return { ...base, status: "swing" };
     }
     return { ...base, status: "in_play" };
@@ -177,11 +216,12 @@ export const liveOf = (s: CategoryStatus[]) => s.filter((x) => x.status !== "dec
  * What a pickup can actually move (issue #47): his expected totals over `games` in each category given (FG% / FT%: his
  * percentage, with his attempts as FGA / FTA). One decimal.
  */
-export function expectedOver(a: import("./types").SeasonAverages, games: number, cats: Category[]): Record<string, number> {
+export function expectedOver(a: import("./types").SeasonAverages, games: number, cats: string[]): Record<string, number> {
   const r1 = (x: number) => Math.round(x * 10) / 10;
   const out: Record<string, number> = {};
   for (const c of cats) {
-    const k = KEY[c];
+    const k = KEY[c as Category];
+    if (k === undefined) { Object.assign(out, expectedOverAny(a, games, c)); continue; }
     if (k === "fg") { const fga = a.fga * games, fgm = (a.fgm ?? a.fga * a.fg_pct) * games; out["FG%"] = r1(fga > 0 ? (fgm / fga) * 100 : 0); out.FGA = r1(fga); }
     else if (k === "ft") { const fta = a.fta * games, ftm = (a.ftm ?? a.fta * a.ft_pct) * games; out["FT%"] = r1(fta > 0 ? (ftm / fta) * 100 : 0); out.FTA = r1(fta); }
     else out[c] = r1(({ pts: a.pts, reb: a.reb, ast: a.ast, stl: a.stl, blk: a.blk, fg3m: a.fg3m, tov: a.turnovers } as const)[k] * games);
@@ -211,9 +251,108 @@ export function pickCategories(d: Record<string, number> | undefined, order: str
 
 /** "AST down 9", "FG% up 2.1 pts", "TO down 3" (fewer turnovers is ahead), from the live gap. */
 export function gapText(category: string, gap: number): string {
-  const pct = category === "FG%" || category === "FT%";
-  const ahead = category === "TO" ? gap < 0 : gap > 0;
+  const pct = category.endsWith("%");
+  // Fewer is ahead for turnovers and fouls (custom lists, issue #54).
+  const ahead = category === "TO" || category === "PF" ? gap < 0 : gap > 0;
   const n = Math.abs(gap);
   if (n === 0) return `${category} level`;
-  return `${category} ${ahead ? "up" : "down"} ${pct ? `${n.toFixed(1)} pts` : Number.isInteger(n) ? n : n.toFixed(1)}`;
+  // A/T is a ratio: two decimals.
+  return `${category} ${ahead ? "up" : "down"} ${pct ? `${n.toFixed(1)} pts` : Number.isInteger(n) ? n : n.toFixed(category === "A/T" ? 2 : 1)}`;
+}
+
+// ---- custom category lists (issue #54) ----------------------------------------------------------------------------------
+
+/**
+ * One side in a custom-list matchup: base totals banked, the expected base totals over the games left (with each game's
+ * double- and triple-double chance), and the share of its lineup games left.
+ */
+export interface AnyStatusSide { banked: BaseTotals; remaining: AnyTotals; share: number }
+
+const isPctCode = (c: string) => c.endsWith("%");
+const valueOn = (c: string, banked: BaseTotals, rem: BaseTotals) => {
+  const a = categoryParts(c, banked), b = categoryParts(c, rem);
+  return a.den === undefined ? a.num + b.num : a.den + b.den! > 0 ? (a.num + b.num) / (a.den + b.den!) : 0;
+};
+
+/**
+ * How the test reads a custom category list. Every stat uses the rule measured for the standard nine that is closest to it
+ * (docs/category-status.md, "Custom category lists"):
+ * - a counting stat where more wins (OREB, DREB, FGM, 3PA, MIN, DD, TD, ...): the counting rule, best pickups by expected total;
+ * - a ratio (3P%, A/T, and FG% / FT%): the FG% / FT% rule, best pickups by how much they raise the side's final ratio;
+ * - a stat where fewer wins (TO, PF): the TO rule, no pickup (a pickup only adds to it), the current chance.
+ * Out of reach: four standard deviations of the simulation's own luck on each base stat of the category, every one pushed the
+ * same way (looser than the nine-category bound, so fewer categories are called out of reach). Double- and triple-doubles: the
+ * side behind cannot reach even if every game left is one.
+ * `untested`: categories whose base stats the data has for no free agent; they stay in play.
+ */
+export function anyStatusOps(untested: Set<string> = new Set()): StatusOps<AnyStatusSide, AnyTotals> {
+  return {
+    gap: (c, me, opp) => {
+      const x = categoryValue(c, me.banked), y = categoryValue(c, opp.banked);
+      if (isPctCode(c)) return Math.round((x - y) * 1000) / 10;
+      if (ratioKeys(c)) return Math.round((x - y) * 100) / 100;
+      return Math.round((x - y) * 10) / 10;
+    },
+    bestAdds: (c, side, pool, k) => {
+      if (k <= 0 || pool.length === 0 || isLowerCategory(c)) return [];
+      if (!ratioKeys(c)) return [...pool].sort((a, b) => categoryValue(c, b.t) - categoryValue(c, a.t)).slice(0, k).filter((x) => categoryValue(c, x.t) > 0);
+      const a0 = categoryParts(c, side.banked), r0 = categoryParts(c, side.remaining.t);
+      let M = a0.num + r0.num, A = a0.den! + r0.den!;
+      const left = pool.slice(), out: AnyTotals[] = [];
+      for (let i = 0; i < k; i++) {
+        let best = -1, bestV = A > 0 ? M / A : 0;
+        left.forEach((x, j) => { const q = categoryParts(c, x.t); const v = A + q.den! > 0 ? (M + q.num) / (A + q.den!) : 0; if (v > bestV + 1e-12) { bestV = v; best = j; } });
+        if (best < 0) break;
+        const x = left.splice(best, 1)[0]!, q = categoryParts(c, x.t);
+        out.push(x); M += q.num; A += q.den!;
+      }
+      return out;
+    },
+    withAdds: (s, adds) => (adds.length === 0 ? s : { ...s, remaining: adds.reduce(plusAny, s.remaining) }),
+    outOfReach: (c, behind, ahead, scale) => {
+      const z = OUT_OF_REACH_SD, lower = isLowerCategory(c);
+      const rel = (s: AnyStatusSide) => (s.share > 0 ? scale / Math.sqrt(s.share) : 0);
+      if (c === "DD" || c === "TD") {
+        const k = c === "DD" ? "dd" : "td";
+        const games = (s: AnyStatusSide) => (k === "dd" ? s.remaining.ddGames : s.remaining.tdGames).filter((p) => p > 0).length;
+        return behind.banked[k] + games(behind) < ahead.banked[k];
+      }
+      // Each base stat moved by z of its own luck, `up` for the side that needs more.
+      const moved = (s: AnyStatusSide, up: boolean, keys: BaseKey[]): BaseTotals => {
+        const t = { ...s.remaining.t };
+        for (const key of keys) {
+          const sh = (BASE_LUCK_SHARE as Record<string, number>)[key];
+          if (sh !== undefined) t[key] = t[key] * Math.max(0, 1 + (up ? 1 : -1) * z * sh * rel(s));
+        }
+        return t;
+      };
+      const rk = ratioKeys(c);
+      if (rk) {
+        // A ratio is highest with its numerator up and its denominator down.
+        const bound = (s: AnyStatusSide, up: boolean) => {
+          const t = { ...moved(s, up, [rk.num]) }, d = moved(s, !up, [rk.den]);
+          t[rk.den] = d[rk.den];
+          return valueOn(c, s.banked, t);
+        };
+        return bound(behind, true) < bound(ahead, false);
+      }
+      const keys = neededStats([c]);
+      const bound = (s: AnyStatusSide, up: boolean) => valueOn(c, s.banked, moved(s, up, keys));
+      return lower ? bound(behind, false) > bound(ahead, true) : bound(behind, true) < bound(ahead, false);
+    },
+    untestable: (c) => untested.has(c),
+  };
+}
+
+/** expectedOver for a code outside the standard nine: a ratio as its value (a percentage: with its attempts), else the total. */
+function expectedOverAny(a: import("./types").SeasonAverages, games: number, c: string): Record<string, number> {
+  const r1 = (x: number) => Math.round(x * 10) / 10;
+  const b = baseOf(a, []);
+  const p = categoryParts(c, b);
+  if (p.den === undefined) return { [c]: r1(p.num * games) };
+  const v = p.den > 0 ? p.num / p.den : 0;
+  if (!isPctCode(c)) return { [c]: Math.round(v * 100) / 100 };
+  const rk = ratioKeys(c)!;
+  const attempts = ({ fga: "FGA", fta: "FTA", fg3a: "3PA" } as Record<string, string>)[rk.den] ?? rk.den;
+  return { [c]: r1(v * 100), [attempts]: r1(p.den * games) };
 }

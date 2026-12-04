@@ -1,6 +1,6 @@
 # Decided, in play, swing: when can nothing still change a category?
 
-Issue #47. A pickup answer should talk only about categories a pickup can still change, and say once which ones it cannot. Code: `engine/src/catstatus.ts`; output: `matchup.category_status` (a real opponent only). Back-test: `engine/scripts/category-status-backtest.ts`. This page sets the two thresholds from real 2025-26 outcomes; nothing else in the engine was tuned.
+Issues #47 and #54. A pickup answer should talk only about categories a pickup can still change, and say once which ones it cannot. Code: `engine/src/catstatus.ts`; output: `matchup.category_status` (a real opponent only). Back-test: `engine/scripts/category-status-backtest.ts`. This page sets the two thresholds from real 2025-26 outcomes; nothing else in the engine was tuned.
 
 ## The labels
 
@@ -82,7 +82,22 @@ Run it again: `bun scripts/category-status-backtest.ts games.csv` (from `engine/
 - Rosters of 13 all playing, and free agents taken from the next 250 by value: a real league's free-agent pool and bench decisions differ.
 - Missed games (injuries, rest) are in the outcome but not in the quote, as in the product.
 - Three pickups at most were measured. With more adds left the test still uses three.
-- The standard nine categories only, for now: a custom category list has no `category_status` yet (points leagues have no categories).
+- Measured on the standard nine only. Custom lists reuse those rules (next section); points leagues have no categories.
+
+## Custom category lists (issue #54)
+
+A custom list (`league.categories`, one-win or each-category) gets `matchup.category_status` with the same guard (35% of the period played), the same cutoff (1%), the same swing rule and the same free agents. No custom stat has its own back-test. Each one uses the measured rule closest to it:
+
+| Custom stat | Rule reused | Best pickups for the side behind | Out of reach |
+|---|---|---|---|
+| Counting, more wins: FGM, FGA, FTM, FTA, 3PA, OREB, DREB, MIN (and PTS, REB, AST, STL, BLK, 3PM) | counting categories (PTS, REB, ...) | highest expected total over their games left | 4 SD of luck on each base stat, all pushed the same way |
+| DD, TD | counting categories | highest expected count (rate x games left) | only if every game left being one is still short |
+| Ratio: 3P%, A/T (and FG%, FT%) | FG% / FT% | the ones that raise the side's final ratio most | numerator up and denominator down by 4 SD each |
+| Fewer wins: PF (and TO) | TO | none (a pickup only adds to it) | 4 SD, as counting |
+
+The out-of-reach bounds move each base stat on its own instead of by their measured correlation, so they are looser than the nine-category bound: fewer categories are called out of reach, never more. The 4 SD rule itself had no flips in the back-test.
+
+A category whose base stats the data has for no free agent cannot be tested: it is left in play, with no `reach_pct`. Gaps: counting stats in their own units, percentages in percentage points, A/T in two decimals.
 
 ## The free-agent pool (issue #48)
 
