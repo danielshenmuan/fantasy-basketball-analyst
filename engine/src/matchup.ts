@@ -87,6 +87,8 @@ export interface MatchupResult {
   weeks: number;
   /** Share of simulated weeks in which the first team wins each category. */
   categories: CategoryWins;
+  /** Share of simulated weeks in which a category ends level (counted for neither side): rare once luck is on. */
+  categoryTies: CategoryWins;
   /** Share of simulated weeks in which the first team wins 5 or more of 9. */
   weekWin: number;
   /** distribution[k] = share of weeks the first team wins exactly k categories (k = 0..9). */
@@ -175,7 +177,7 @@ export function simulateWeeks(me: WeeklyTotals, opponents: WeeklyTotals[], opts:
   const rand = mulberry32(opts.seed ?? 1);
   const g = gaussian(rand);
   const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
-  const wins = Array<number>(9).fill(0);
+  const wins = Array<number>(9).fill(0), ties = Array<number>(9).fill(0);
   const dist = Array<number>(10).fill(0);
   let weekWins = 0, puntWins = 0;
   const punted = CAT_ORDER.map((c) => Boolean(opts.punt?.includes(c)));
@@ -188,15 +190,17 @@ export function simulateWeeks(me: WeeklyTotals, opponents: WeeklyTotals[], opts:
     for (let i = 0; i < 7; i++) {
       const isTO = i === 6; // lower turnovers wins
       if (isTO ? a.cnt[i]! < b.cnt[i]! : a.cnt[i]! > b.cnt[i]!) { wins[i]!++; won++; if (punted[i]) wonPunt++; }
+      else if (a.cnt[i] === b.cnt[i]) ties[i]!++;
     }
-    if (a.fg > b.fg) { wins[7]!++; won++; if (punted[7]) wonPunt++; }
-    if (a.ft > b.ft) { wins[8]!++; won++; if (punted[8]) wonPunt++; }
+    if (a.fg > b.fg) { wins[7]!++; won++; if (punted[7]) wonPunt++; } else if (a.fg === b.fg) ties[7]!++;
+    if (a.ft > b.ft) { wins[8]!++; won++; if (punted[8]) wonPunt++; } else if (a.ft === b.ft) ties[8]!++;
     dist[won]!++;
     if (won >= 5) weekWins++;
     if (won - wonPunt >= 5) puntWins++;
   }
   const categories = Object.fromEntries(CAT_ORDER.map((c, i) => [c, wins[i]! / weeks])) as CategoryWins;
-  return { weeks, categories, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...(opts.punt ? { puntWeekWin: puntWins / weeks } : {}) };
+  const categoryTies = Object.fromEntries(CAT_ORDER.map((c, i) => [c, ties[i]! / weeks])) as CategoryWins;
+  return { weeks, categories, categoryTies, weekWin: weekWins / weeks, distribution: dist.map((x) => x / weeks), ...(opts.punt ? { puntWeekWin: puntWins / weeks } : {}) };
 }
 
 /** A week's dates and the days each team plays (weight 1), for opponents fielded day by day in a daily-lock league (#40). */

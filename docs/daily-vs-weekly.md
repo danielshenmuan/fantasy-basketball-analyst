@@ -76,3 +76,34 @@ Now, when `league.lineup_lock` is `"daily"`, trade evaluation, trade search, wai
 | ESPN #22 | top waiver: Zubac for Jones | 8.7 | 10.2 |
 
 Over 36 measured numbers (these plus the partner side of each 2-for-1 and the whole 1-for-2 package), 12 change sign and 24 move by more than 2 points. A bench player thrown into a trade was worth 0 in 5 of 6 weekly cases and is worth -0.7 to +4.7 daily (negative when his games fall on days your starters already fill and he displaces a bench player who played on idle days). Candidates left out as bench-only dropped from 8-22 of 30 to 0.
+
+## The daily number checked against the weekly one (issue #46, 2026-12-04)
+
+Reported on one live two-week matchup (NBA Cup period, 2026-11-30 to 12-13, same rosters and live score): the daily number was below the weekly one, a one-game swap moved it +16 against +6 weekly, and a re-run one day later moved it 24% to 32%. Reproduced exactly on an anonymised copy (`engine/test/fixtures/issue46-live.json`, test `engine/test/daily-consistency.test.ts`).
+
+**The check.** `compare_with_weekly.weekly_lineups_week_win_pct` runs the daily simulation with each side held to the weekly model's lineup (no bench starts). It must give the weekly number; then the whole gap is the bench games, split in `gap_points` (`your_bench`, then `opponent_bench`). `consistent` is false (and a warning is added) when the two are more than 3 points apart.
+
+**Root cause: games already in the live score were counted again.** With a live score, the weekly model uses each team's `so_far.games_left`; the daily model modelled every scheduled game from `as_of`. When `as_of`'s early games were already in the live score, they were counted twice. Now a team's games in the days modelled are its last `games_left` (`daily.inputs.games_left.source`: `so_far.games_left`). Nothing changes without a live score's `games_left`, nor when it matches the schedule.
+
+**The rest is real.** Below the weekly number, and +16 for a swap, are what fielding both sides day by day gives in this period: few games are left, so nearly every rostered player counts, and the opponent's bench adds more than yours. The category changes now come with every streaming move and plan step (`categories_delta_points`).
+
+The issue's case (as of Dec 4; Dec 3 = the run a day earlier, same live score):
+
+| Roster | Weekly | Daily before | Daily after | Held to weekly lineups | Your bench | Opponent bench |
+|---|---|---|---|---|---|---|
+| No move | 39% | 32% | 32% | 38% (-1.3) | +21.2 (+7 games) | -26.6 (+8 games) |
+| Swap a streamer in (a center) | 45% | 48% | 48% | 44% | +33.1 | -29.0 |
+| Swap in a guard | 42% | 45% | 45% | 41% | +28.0 | -23.9 |
+| No move, as of Dec 3 | 32% | **24%** | **28%** | 30% (before the fix: 26%, inconsistent) | +24.0 | -25.9 |
+
+The -1.3 held to the weekly lineups is one player out with no return date: the weekly model spreads his missed games evenly over the period, the daily model puts them on the days. The streamer swap gains in AST (+14 points), 3PM (+7), PTS (+6) and BLK (+5): the player it replaces counted on most days. From Dec 3 to Dec 4 one game per side left `games_left` (a POR and a UTA game) while the live score was not updated: the weekly number moved 32% to 39% and the daily one 28% to 32%. `daily.inputs` now echoes `as_of`, the games left per side and the live score, so a re-run can say what changed.
+
+**Back-test, `engine/scripts/daily-vs-weekly.ts` (60 random pairs from the 150 best players, week of 2026-11-30, 1,500 simulated weeks).** Before the start of the week the fix changes nothing and the check holds exactly. With a live score (`--live`: as of Thursday, Monday-Thursday banked, games left from Friday, so Thursday's games are in the live score):
+
+| Week of 2026-11-30, 10 starters / positions + slots | Inconsistent pairs | Mean abs (held - weekly) | Mean daily (both) | Mean abs gap daily - weekly |
+|---|---|---|---|---|
+| Fresh week | 0 / 0 of 60 | 0.0 / 0.0 | 51.3% / 52.1% (weekly 51.4% / 52.6%) | 6.5 / 7.4 |
+| Live score, before the fix | 36 / 35 of 60 | 10.0 / 10.2 (largest 44 / 48) | 51.0% / 51.0% (weekly 49.2% / 49.3%) | 12.9 / 13.3 |
+| Live score, after the fix | 0 / 0 of 60 | 0.0 / 0.0 | 49.6% / 49.6% | 5.5 / 5.5 |
+
+Before the fix Thursday's games were counted twice (each side's games left 9.2 instead of 7.3), the bench's share grew with them (+3.2 instead of +2.3 games), and the daily number was off the weekly one by 13 points on average for reasons other than the bench. The calibration table above (`engine/scripts/daily-backtest.ts`) quotes fresh weeks before they start: re-run, unchanged. The streaming plan back-test (`docs/streaming-plan.md`) also starts each week fresh, so it is unchanged.

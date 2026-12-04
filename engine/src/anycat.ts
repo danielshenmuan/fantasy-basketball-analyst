@@ -319,6 +319,8 @@ export interface AnyResult {
   weeks: number;
   /** Share of simulated weeks in which you win each category outright. */
   categories: Record<string, number>;
+  /** Share of simulated weeks in which a category ends level (counted for neither side). */
+  categoryTies: Record<string, number>;
   /** Share of weeks you win more categories than the opponent, tie it, or lose it. */
   weekWin: number; weekTie: number; weekLoss: number;
   /** distribution[k] = share of weeks you win exactly k categories. */
@@ -336,7 +338,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
   const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
   const needDD = codes.includes("DD"), needTD = codes.includes("TD");
   const defs = codes.map((c) => compileDef(defOf(c)));
-  const wins = Array<number>(codes.length).fill(0);
+  const wins = Array<number>(codes.length).fill(0), ties = Array<number>(codes.length).fill(0);
   const dist = Array<number>(codes.length + 1).fill(0);
   let win = 0, tie = 0, puntWin = 0;
   const punted = codes.map((c) => Boolean(opts.punt?.includes(c)));
@@ -351,7 +353,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
       const d = defs[i]!;
       const x = valueC(d, a), y = valueC(d, b);
       const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
-      if (better) { wins[i]!++; won++; } else if (worse) lost++;
+      if (better) { wins[i]!++; won++; } else if (worse) lost++; else ties[i]!++;
       if (punted[i]) pLost++; else if (better) pWon++; else if (worse) pLost++;
     }
     dist[won]!++;
@@ -361,6 +363,7 @@ export function simulateAny(me: AnyTotals, opponents: AnyTotals[], codes: string
   return {
     weeks,
     categories: Object.fromEntries(codes.map((c, i) => [c, wins[i]! / weeks])),
+    categoryTies: Object.fromEntries(codes.map((c, i) => [c, ties[i]! / weeks])),
     weekWin: win / weeks, weekTie: tie / weeks, weekLoss: (weeks - win - tie) / weeks,
     distribution: dist.map((x) => x / weeks),
     ...(opts.punt ? { puntWeekWin: puntWin / weeks } : {}),

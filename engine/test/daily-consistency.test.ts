@@ -1,0 +1,133 @@
+import { describe, expect, test } from "bun:test";
+import fx from "./fixtures/issue46-live.json";
+import { analyzeLeague, type MatchupOutput, type Snapshot } from "../src";
+import { CONSISTENCY_POINTS } from "../src/daily";
+
+/**
+ * Issue #46: the week win chance with daily lineups vs the weekly model, on a live two-week matchup (2026-11-30 to 12-13, the
+ * NBA Cup period), names anonymised. Same rosters, same live score, as of 2026-12-04. The issue's table:
+ *
+ *   | Roster                                   | Weekly | Daily |
+ *   | No move                                  | 39%    | 32%   |
+ *   | Swap a streamer in (a center, +1 game)   | 45%    | 48%   |
+ *   | Swap in a guard (+1 game)                | 42%    | 45%   |
+ *
+ * The daily numbers are right: with both sides fielded day by day nearly every rostered player counts in this period (few games),
+ * and the opponent's bench adds more than yours. The bug was elsewhere: the daily model ignored `so_far.games_left` and counted
+ * games already in the live score a second time (the as-of-Dec-3 run).
+ */
+const snapshot = fx.snapshot as unknown as Snapshot;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const run = (k: keyof typeof fx.requests, change?: (r: any) => void) => {
+  const r = JSON.parse(JSON.stringify(fx.requests[k]));
+  r.schedule_days = fx.schedule_days;
+  change?.(r);
+  return (analyzeLeague(r, snapshot) as { matchup: MatchupOutput }).matchup;
+};
+
+describe("issue #46: the table, reproduced", () => {
+  const rows = (["no_move", "streamer_swap", "guard_swap"] as const).map((k) => run(k));
+  test("weekly and daily week win chances", () => {
+    expect(rows.map((m) => m.week_win_pct)).toEqual([39, 45, 42]);
+    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([32, 48, 45]);
+  });
+  test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
+    for (const m of rows) {
+      const c = m.daily!.compare_with_weekly;
+      expect(Math.abs(c.weekly_lineups_week_win_pct - c.weekly_week_win_pct)).toBeLessThanOrEqual(CONSISTENCY_POINTS);
+      expect(c.consistent).toBe(true);
+      // The steps add up: weekly + (same lineups) + your bench + his bench = daily, within rounding.
+      const sum = c.weekly_week_win_pct + c.gap_points.weekly_lineups + c.gap_points.your_bench + c.gap_points.opponent_bench!;
+      expect(Math.abs(sum - c.daily_week_win_pct)).toBeLessThanOrEqual(1.5);
+    }
+  });
+  test("no move: below the weekly number because the opponent's bench adds more than yours", () => {
+    const c = rows[0]!.daily!.compare_with_weekly;
+    expect(c.your_games.from_bench).toBe(7);
+    expect(c.opponent_games!.from_bench).toBe(8);
+    expect(c.gap_points.your_bench).toBeGreaterThan(15);
+    expect(c.gap_points.opponent_bench!).toBeLessThan(-c.gap_points.your_bench);
+  });
+  test("a swap moves the daily number by what it does to the categories, from the same simulated weeks", () => {
+    const [a, b] = [rows[0]!.daily!, rows[1]!.daily!];
+    const moved = Object.keys(a.categories_pct!).filter((k) => b.categories_pct![k]! - a.categories_pct![k]! >= 3);
+    expect(moved.length).toBeGreaterThanOrEqual(4);
+    expect(b.baseline_week_win_pct - a.baseline_week_win_pct).toBeGreaterThan(10);
+  });
+});
+
+describe("issue #46: one simulation behind the headline, the category rows and the final score", () => {
+  const d = run("no_move").daily!;
+  test("per-category win and tie chances", () => {
+    expect(Object.keys(d.categories_pct!).sort()).toEqual(["3PM", "AST", "BLK", "FG%", "FT%", "PTS", "REB", "STL", "TO"]);
+    expect(Object.keys(d.categories_tie_pct!).sort()).toEqual(Object.keys(d.categories_pct!).sort());
+    for (const k of Object.keys(d.categories_pct!)) expect(d.categories_pct![k]! + d.categories_tie_pct![k]!).toBeLessThanOrEqual(100);
+  });
+  test("the categories won on average match the final-score distribution (same weeks)", () => {
+    const fromCats = Object.values(d.categories_pct!).reduce((s, x) => s + x, 0) / 100;
+    const fromDist = d.likely_final.categories!.distribution_pct.reduce((s, x, k) => s + x * k, 0) / 100;
+    expect(Math.abs(fromCats - fromDist)).toBeLessThan(0.15);
+  });
+  test("the matchup card's category rows are the daily ones", () => {
+    const m = run("no_move");
+    expect(m.card.categories!.map((x) => [x.name, x.win_pct])).toEqual(m.card.categories!.map((x) => [x.name, d.categories_pct![x.name]!]));
+  });
+  test("a league with a whole-number category reports its ties", () => {
+    const m = run("no_move", (r) => { r.league.categories = ["PTS", "REB", "AST", "STL", "BLK", "3PM", "TO", "FG%", "FT%", "DD"]; });
+    expect(m.daily!.categories_tie_pct!.DD!).toBeGreaterThan(0);
+  });
+});
+
+describe("issue #46: games already in the live score are not counted again", () => {
+  // As of Dec 3, with the live score taken after the early Dec 3 games: MIA, WAS, CHI and CLE have played (their games_left
+  // leaves the Dec 3 game out), POR and UTA have not.
+  const m = run("dec3");
+  const d = m.daily!;
+  test("the daily model uses so_far.games_left, like the weekly model", () => {
+    expect(d.inputs.games_left.source).toBe("so_far.games_left");
+    const played = new Set(["MIA", "WAS", "CHI", "CLE"]);
+    const teamOf = new Map(m.rosters.you.map((r) => [r.name, r.team]));
+    const i = d.lineup_grid.dates.indexOf("2026-12-03");
+    for (const p of d.lineup_grid.players) if (played.has(teamOf.get(p.name)!)) expect(p.cells[i]!.state).toBe("no_game");
+  });
+  test("consistent with the weekly number (before the fix: 26% held to the weekly lineups vs 32% weekly, headline 24%)", () => {
+    const c = d.compare_with_weekly;
+    expect(c.weekly_week_win_pct).toBe(32);
+    expect(c.consistent).toBe(true);
+    expect(d.baseline_week_win_pct).toBe(28);
+  });
+  test("the inputs echo says what differs from the Dec 4 run: the day, the games left, the live score", () => {
+    const e = run("no_move").daily!.inputs;
+    expect([d.inputs.as_of, e.as_of]).toEqual(["2026-12-03", "2026-12-04"]);
+    expect([d.inputs.games_left.you, e.games_left.you]).toEqual([35.8, 34.8]);
+    expect([d.inputs.games_left.opponent, e.games_left.opponent]).toEqual([35, 34]);
+    expect(d.inputs.live_score).toEqual(e.live_score!);
+    expect(e.live_score!.you.pts).toBe(246);
+  });
+});
+
+describe("issue #46: streaming moves and plan steps carry their category changes", () => {
+  const d = run("stream").daily!;
+  test("every move: categories_delta_points from the daily simulation, against the no-move baseline", () => {
+    expect(d.streaming!.moves.length).toBeGreaterThan(0);
+    for (const x of d.streaming!.moves) {
+      expect(Object.keys(x.categories_delta_points!).length).toBe(9);
+      // A move that raises the week win chance raises at least one category.
+      if (x.delta_points > 0) expect(Math.max(...Object.values(x.categories_delta_points!))).toBeGreaterThan(0);
+    }
+  });
+  test("every plan step: the change from the step before", () => {
+    const p = d.stream_plan!;
+    expect(p.steps.length).toBeGreaterThan(0);
+    expect(p.steps[0]!.categories_delta_points).toEqual(d.streaming!.moves[0]!.categories_delta_points!);
+    for (const s of p.steps) expect(Object.keys(s.categories_delta_points!).length).toBe(9);
+  });
+  test("points leagues: the change in expected points instead", () => {
+    const m = run("stream", (r) => {
+      r.league.scoring = { Points: 1, Rebounds: 1.2, Assists: 1.5, Steals: 3, Blocks: 3, Turnovers: -1 };
+      r.matchup.so_far.you.points = 600; r.matchup.so_far.opponent.points = 700;
+      r.matchup.daily.stream.candidates = r.matchup.daily.stream.candidates.slice(0, 3);
+    });
+    for (const x of m.daily!.streaming!.moves) { expect(typeof x.expected_points_delta).toBe("number"); expect(x.categories_delta_points).toBeUndefined(); }
+  });
+});

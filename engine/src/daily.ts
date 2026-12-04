@@ -73,7 +73,11 @@ export interface DailyOutput {
     add_date: string;
     /** The week win chance the streaming changes are measured against (`delta_points` is each move's week win chance minus this, unrounded). */
     baseline_week_win_pct: number;
-    moves: { add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean }[];
+    /**
+     * `categories_delta_points` (category leagues): the change in each category's win chance, in points, from the same simulated
+     * weeks as `week_win_pct` (issue #46). `expected_points_delta` (points leagues): the change in your expected points.
+     */
+    moves: ({ add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean } & MoveEffect)[];
   };
   /**
    * The multi-day streaming plan (issue #44): the streaming spot used day by day within the adds left. Step one is the best single
@@ -96,6 +100,29 @@ export interface DailyOutput {
     /** Games in the days modelled: the weekly model's lineup vs the best lineup each day. */
     your_games: { weekly_lineup: number; daily_lineup: number; from_bench: number };
     opponent_games?: { weekly_lineup: number; daily_lineup: number; from_bench: number };
+    /**
+     * The consistency check (issue #46): this daily simulation with each side held to the weekly model's lineup (no bench starts).
+     * It should equal `weekly_week_win_pct`; then the whole gap is the bench games. `consistent` is false when the two are more than
+     * CONSISTENCY_POINTS apart, i.e. the gap is larger than the games difference can explain.
+     */
+    weekly_lineups_week_win_pct: number;
+    consistent: boolean;
+    /**
+     * The gap, step by step, in unrounded points (one decimal): `your_bench` = your bench starts alone (opponent held to the weekly
+     * lineup), `opponent_bench` = then his bench starts too. weekly_lineups + your_bench + opponent_bench = daily_week_win_pct.
+     */
+    gap_points: { weekly_lineups: number; your_bench: number; opponent_bench?: number };
+  };
+  /**
+   * What this number was computed from (issue #46), so that a re-run whose headline moves can say what changed: the day it was
+   * run for, the first day modelled, the games each lineup plays in the days modelled (the best lineup each day), where the games
+   * left came from (the live score's `games_left`, or the schedule from `from`), and the live score as given.
+   */
+  inputs: {
+    as_of: string;
+    from: string;
+    games_left: { you: number; opponent?: number; source: "so_far.games_left" | "schedule" };
+    live_score?: { you: Record<string, number>; opponent: Record<string, number> };
   };
   /**
    * Only when `set_lineup` or `opponent_set_lineup` was given (issue #37): the week win chance with lineups as set on the site
@@ -117,6 +144,8 @@ export interface DailyOutput {
   lineup_grid: LineupGrid;
   /** Category leagues: whole percent of these simulated weeks you win each category (the card's rows, beside the headline). */
   categories_pct?: Record<string, number>;
+  /** Category leagues: whole percent of the same simulated weeks in which each category ends level (counted as not won). */
+  categories_tie_pct?: Record<string, number>;
   notes: string[];
 }
 
@@ -138,13 +167,19 @@ export interface StreamPlan {
    * added player has a game while he holds the spot. `week_win_pct` and `delta_points`: the week win chance with the plan up to and
    * including this step, and its change from the step before (from no moves for step one).
    */
-  steps: { date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number }[];
+  steps: ({ date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number } & MoveEffect)[];
   /**
    * Every day of the matchup period: who holds the streaming spot (the player step one drops, or null for an open spot, until the
    * first add plays), and how he stands that day. `add`: the name added that day (the day the move is made). Empty with no steps.
    */
   timeline: { date: string; holder: string | null; state: "past" | "counted" | "not_counted" | "no_game"; add?: string }[];
 }
+
+/**
+ * What a streaming move or plan step does beside the week win chance (issue #46), from the same simulated weeks, against the same
+ * reference as its `delta_points`: each category's win chance in points (category leagues), or your expected points (points leagues).
+ */
+export interface MoveEffect { categories_delta_points?: Record<string, number>; expected_points_delta?: number }
 
 /** Where one player stands on one day of the lineup grid. */
 export interface LineupCell {
@@ -193,7 +228,7 @@ export interface DailyEngine<T> {
   outcome(remaining: T, share: number, weeks: number, opponent?: { remaining: T; share: number }): DailyOutcome;
 }
 /** What one simulation of the week gives: the win chance (0 to 1) and either the categories-won distribution or expected points. */
-export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number> }
+export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number>; ties?: Record<string, number> }
 
 function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
   const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -220,6 +255,13 @@ export function runDaily<T>(
     opp?: SideResult;
     /** The weekly model's week win chance for the same inputs (0 to 1). */
     weeklyWin: number;
+    /**
+     * Games each NBA team still plays (`so_far.games_left`), when given: a team's games in the days modelled are its last that many,
+     * as in the weekly model. Without it a game on `from` that is already in the live score would be counted twice (issue #46).
+     */
+    gamesLeft?: (team?: string) => number;
+    /** The live score as given (`so_far.you` / `so_far.opponent`), echoed in `inputs`. */
+    live?: { you: object; opponent: object };
   },
 ): DailyOutput {
   const d = m.daily!;
@@ -232,11 +274,23 @@ export function runDaily<T>(
   for (let x = from < a.weekStart ? a.weekStart : from; x <= weekEnd; x = addDays(x, 1)) days.push(x);
   if (days.length === 0) throw new Error(`matchup.daily.from (${from}) is after the week ends (${weekEnd})`);
 
-  const toRow = (r: SideRow): Row => {
-    const w = gameWeights(snapshot, r.entry.team, a.weekStart, a.gamesFor(r.entry.team), r.av, weekEnd);
-    return { entry: r.entry, positions: r.positions, dates: new Map(w.games.map((g) => [g.date, g.w])), active: r.active };
+  /**
+   * A team's games still to play when the live score's games left are given (issue #46): of its games in the days modelled, the
+   * last `games_left`; the earlier ones are already in the live score. Without games left, every game in the days modelled.
+   */
+  const leftOnly = <G extends { date: string }>(team: string | undefined, games: G[]): G[] => {
+    if (!a.gamesLeft) return games;
+    const ahead = games.filter((g) => g.date >= days[0]!).map((g) => g.date).sort();
+    const gone = new Set(ahead.slice(0, Math.max(0, ahead.length - a.gamesLeft(team))));
+    return gone.size === 0 ? games : games.filter((g) => !gone.has(g.date));
   };
-  const base = a.me.rows.map(toRow);
+  /** `all`: every game of the period, for the whole period's games (the denominator of the share left). */
+  const toRow = (r: SideRow, all = false): Row => {
+    const w = gameWeights(snapshot, r.entry.team, a.weekStart, a.gamesFor(r.entry.team), r.av, weekEnd);
+    return { entry: r.entry, positions: r.positions, dates: new Map((all ? w.games : leftOnly(r.entry.team, w.games)).map((g) => [g.date, g.w])), active: r.active };
+  };
+  const base = a.me.rows.map((r) => toRow(r));
+  const baseAll = a.gamesLeft ? a.me.rows.map((r) => toRow(r, true)) : base;
   const byName = (n: string): number => {
     const h = resolvePlayer(n, snapshot.players);
     if (h.status !== "matched") throw new Error(`daily: "${n}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}`);
@@ -270,12 +324,13 @@ export function runDaily<T>(
     return { tot, games };
   };
   // A real opponent roster is fielded day by day too, like your side. `null`: keep his weekly total (the old, one-sided number).
-  const orows = a.opp ? a.opp.rows.map(toRow) : undefined;
+  const orows = a.opp ? a.opp.rows.map((r) => toRow(r)) : undefined;
+  const orowsAll = a.opp && a.gamesLeft ? a.opp.rows.map((r) => toRow(r, true)) : orows;
   const oppFielded = () => {
     if (!orows) return undefined;
     const od = dayLineups(orows, false);
     let g = 0;
-    for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) g += pickDay(orows, x, false).reduce((u, p) => u + p.player.r.dates.get(x)!, 0);
+    for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) g += pickDay(orowsAll!, x, false).reduce((u, p) => u + p.player.r.dates.get(x)!, 0);
     return { remaining: od.tot, share: g > 0 ? Math.min(1, od.games / g) : 1 };
   };
   const oppDay = oppFielded();
@@ -288,7 +343,7 @@ export function runDaily<T>(
   // Games the lineup plays over the whole week (the denominator of the share left).
   const fullGamesOf = () => {
     let g = 0;
-    for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) g += pickDay(base, x).reduce((s, p) => s + p.player.r.dates.get(x)!, 0);
+    for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) g += pickDay(baseAll, x).reduce((s, p) => s + p.player.r.dates.get(x)!, 0);
     return g;
   };
   const fullGames = fullGamesOf();
@@ -305,6 +360,7 @@ export function runDaily<T>(
   const out: DailyOutput = {
     from: days[0]!, days, label: "week win chance with daily lineups", baseline_week_win_pct: Math.round(baseEval.win * 100), likely_final: {}, share_left: Math.round(baseEval.share * 100) / 100,
     rough: baseEval.share < 1 / 3, lineup_by_day, notes, compare_with_weekly: undefined as never, games_by_day: [], lineup_grid: undefined as never,
+    inputs: undefined as never,
   };
   if (out.rough) notes.push("Less than a third of the lineup's games are left. Luck was measured on whole weeks and scaled down for the part left, so these numbers are rougher.");
 
@@ -335,17 +391,48 @@ export function runDaily<T>(
     const plainEval = evaluate(base, a.weeks, fullGames), plain = plainEval.win;
     // The score beside baseline_week_win_pct comes from this same simulation: the plain roster, as the baseline is.
     out.likely_final = likelyFinal(plainEval.outcome);
-    if (plainEval.outcome.categories && !plainEval.outcome.expected)
+    if (plainEval.outcome.categories && !plainEval.outcome.expected) {
       out.categories_pct = Object.fromEntries(Object.entries(plainEval.outcome.categories).map(([k, v]) => [k, Math.round(v * 100)]));
+      if (plainEval.outcome.ties) out.categories_tie_pct = Object.fromEntries(Object.entries(plainEval.outcome.ties).map(([k, v]) => [k, Math.round(v * 100)]));
+    }
+    // The consistency check (issue #46): the same simulation with each side held to the weekly model's lineup, the games it plays
+    // in the days modelled, and the whole period's games for the share left. Set lineups and forced moves do not apply to it.
+    const savedMy = new Map(mySet), savedOpp = new Map(oppSet);
+    mySet.clear(); oppSet.clear();
+    const held = (chosen: SideRow[], rows: Row[], rowsAll: Row[], mine: boolean) => {
+      const ids = new Set(chosen.map((c) => c.entry.id));
+      const { tot, games: g } = dayLineups(rows.filter((r) => ids.has(r.entry.id)), mine);
+      const own = rowsAll.filter((r) => ids.has(r.entry.id));
+      let full = 0;
+      for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) full += pickDay(own, x, mine).reduce((u, p) => u + p.player.r.dates.get(x)!, 0);
+      return { remaining: tot, share: full > 0 ? Math.min(1, g / full) : 1 };
+    };
+    const mine = held(a.me.chosen, base, baseAll, true);
+    const theirs = a.opp && orows ? held(a.opp.chosen, orows, orowsAll!, false) : undefined;
+    const weeklyLineups = a.engine.outcome(mine.remaining, mine.share, a.weeks, theirs).win;
+    for (const [k, v] of savedMy) mySet.set(k, v);
+    for (const [k, v] of savedOpp) oppSet.set(k, v);
+    // Your bench alone: your side day by day as in the headline, the opponent held to the weekly lineup.
+    const yourBench = theirs ? evaluate(base, a.weeks, fullGames, theirs).win : plain;
+    const r1p = (x: number) => Math.round(x * 1000) / 10;
     const cmp: DailyOutput["compare_with_weekly"] = {
       weekly_week_win_pct: Math.round(a.weeklyWin * 100), daily_week_win_pct: Math.round(plain * 100),
       your_games: games(a.me.chosen, base),
+      weekly_lineups_week_win_pct: Math.round(weeklyLineups * 100),
+      consistent: Math.abs(weeklyLineups - a.weeklyWin) * 100 <= CONSISTENCY_POINTS,
+      gap_points: { weekly_lineups: r1p(weeklyLineups - a.weeklyWin), your_bench: r1p(yourBench - weeklyLineups), ...(theirs ? { opponent_bench: r1p(plain - yourBench) } : {}) },
     };
     if (a.opp && orows) {
       const og = games(a.opp.chosen, orows, false);
       cmp.opponent_games = og;
       cmp.you_only_daily_week_win_pct = Math.round(evaluate(base, a.weeks, fullGames, null).win * 100);
     }
+    if (!cmp.consistent) notes.push(`WARNING: with both sides held to the weekly model's lineups the daily simulation gives ${cmp.weekly_lineups_week_win_pct}%, not the weekly ${cmp.weekly_week_win_pct}%: part of the gap is not explained by bench games. Check the games left and the live score (see inputs).`);
+    out.inputs = {
+      as_of: a.asOf, from: days[0]!,
+      games_left: { you: round1(dayLineups(base).games), ...(orows ? { opponent: round1(dayLineups(orows, false).games) } : {}), source: a.gamesLeft ? "so_far.games_left" : "schedule" },
+      ...(a.live ? { live_score: { you: liveOf(a.live.you), opponent: liveOf(a.live.opponent) } } : {}),
+    };
     const all: string[] = [];
     for (let x = a.weekStart; x <= weekEnd; x = addDays(x, 1)) all.push(x);
     out.games_by_day = all.map((date) => ({ date, you: pickDay(base, date).length, ...(orows ? { opponent: pickDay(orows, date, false).length } : {}) }));
@@ -426,7 +513,8 @@ export function runDaily<T>(
   if (d.stream) {
     const s = d.stream;
     if (!Array.isArray(s.candidates) || s.candidates.length === 0) throw new Error("daily.stream.candidates must list at least one available player");
-    const ref = starts.size === 0 && benches.size === 0 ? baseEval.win : evaluate(base, a.weeks, fullGames).win;
+    const refOutcome = starts.size === 0 && benches.size === 0 ? baseEval.outcome : evaluate(base, a.weeks, fullGames).outcome;
+    const ref = refOutcome.win;
     // A pickup is made now: it cannot play on days before as_of (nor before the days modelled).
     const firstAdd = a.asOf > days[0]! ? a.asOf : days[0]!;
     const effective = s.adds_effective ?? input.league.adds_effective ?? "same_day";
@@ -448,9 +536,9 @@ export function runDaily<T>(
       if (h.status !== "matched") { notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`); continue; }
       const e = a.estimated.get(h.player.id);
       if (!e || base.some((r) => r.entry.id === e.id)) continue;
-      const w = gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd);
-      const row: Row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.games.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
-      pool.push({ entry: e, positions: row.positions, games: w.games.map((g) => g.date) });
+      const w = leftOnly(e.team, gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd).games);
+      const row: Row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
+      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date) });
       if (row.dates.size === 0) continue;
       let best: { drop: Row | null; win: number } | null = null;
       for (const drop of drops) {
@@ -463,20 +551,20 @@ export function runDaily<T>(
     found.sort((x, y) => y.win - x.win);
     const top = found.slice(0, s.top ?? 5).map((f) => {
       const rows = withAdd(f.drop, f.c);
-      const win = evaluate(rows, a.weeks, fullGames).win;
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win, f, rows };
+      const o = evaluate(rows, a.weeks, fullGames).outcome;
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, outcome: o, f, rows };
     }).sort((x, y) => y.win - x.win);
     out.streaming = {
       ...(s.adds_left !== undefined ? { adds_left: s.adds_left } : {}),
       add_date: firstAdd, baseline_week_win_pct: Math.round(ref * 100),
       moves: top.map((f) => ({
         add: f.add, drop: f.drop, days_played: f.days_played, week_win_pct: Math.round(f.win * 100),
-        delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0,
+        delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
       })),
     };
     out.stream_plan = streamPlan({
-      ref, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks,
-      evaluate: (rows, n) => evaluate(rows, n, fullGames).win, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
+      ref, refOutcome, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks,
+      evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
     });
     notes.push("A streamer is added now and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.");
     if (s.adds_left === 0) notes.push("You have no adds left this week: these are shown for information only.");
@@ -484,10 +572,26 @@ export function runDaily<T>(
   return out;
 }
 
+/**
+ * Issue #46: with both sides held to the weekly model's lineups the daily simulation must give the weekly number; more than this
+ * many points apart means the daily-vs-weekly gap is not explained by the bench games (`compare_with_weekly.consistent`).
+ */
+export const CONSISTENCY_POINTS = 3;
+
+/** A move's effect beside its week win chance (issue #46): `o` minus `ref`, from the same simulated weeks. */
+function effectOf(o: DailyOutcome, ref: DailyOutcome): MoveEffect {
+  if (o.expected && ref.expected) return { expected_points_delta: Math.round((o.expected.you - ref.expected.you) * 10) / 10 };
+  if (!o.categories || !ref.categories) return {};
+  return { categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])) };
+}
+
+/** The numbers of a live score as given, for the `inputs` echo. */
+const liveOf = (x: object): Record<string, number> => Object.fromEntries(Object.entries(x).filter(([, v]) => typeof v === "number"));
+
 /** Partial plans kept at each step (issue #44): 1 is the step-by-step plan the owner approved (option A). */
 export const PLAN_BEAM = 1;
 
-interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string; win: number; used: Set<number>; steps: StreamPlan["steps"]; spans: { name: string; start: string; addDay: string }[] }
+interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string; win: number; outcome: DailyOutcome; used: Set<number>; steps: StreamPlan["steps"]; spans: { name: string; start: string; addDay: string }[] }
 
 /**
  * The multi-day streaming plan (issue #44), step by step: step one is the best single add; then, while adds are left, the best
@@ -495,10 +599,11 @@ interface PlanState { rows: Row[]; streamer: Row; start: string; addDay: string;
  * simulated weeks, the quick size first, the chosen one at full size). A step that does not raise the week win chance ends it.
  */
 function streamPlan(p: {
-  ref: number; top?: { add: string; drop: string | null; days_played: string[]; win: number; f: { c: Row; drop: Row | null }; rows: Row[] };
+  ref: number; refOutcome: DailyOutcome;
+  top?: { add: string; drop: string | null; days_played: string[]; win: number; outcome: DailyOutcome; f: { c: Row; drop: Row | null }; rows: Row[] };
   addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
   pool: { entry: Entry; positions?: string[]; games: string[] }[]; quick: number; weeks: number;
-  evaluate: (rows: Row[], weeks: number) => number; pickDay: (rows: Row[], date: string) => Row[];
+  evaluate: (rows: Row[], weeks: number) => DailyOutcome; pickDay: (rows: Row[], date: string) => Row[];
 }): StreamPlan {
   const r1 = (x: number) => Math.round(x * 1000) / 10;
   const single = p.top ? p.top.win : p.ref;
@@ -511,9 +616,9 @@ function streamPlan(p: {
   if (!p.top || limit < 1 || !(p.top.win > p.ref)) return plan;
   const nextDay = p.effective === "next_day";
   const first: PlanState = {
-    rows: p.top.rows, streamer: p.top.f.c, start: p.playStart, addDay: p.firstAdd, win: p.top.win,
+    rows: p.top.rows, streamer: p.top.f.c, start: p.playStart, addDay: p.firstAdd, win: p.top.win, outcome: p.top.outcome,
     used: new Set([p.top.f.c.entry.id]),
-    steps: [{ date: p.firstAdd, add: p.top.add, drop: p.top.drop, days_played: p.top.days_played, week_win_pct: Math.round(p.top.win * 100), delta_points: r1(p.top.win - p.ref) }],
+    steps: [{ date: p.firstAdd, add: p.top.add, drop: p.top.drop, days_played: p.top.days_played, week_win_pct: Math.round(p.top.win * 100), delta_points: r1(p.top.win - p.ref), ...effectOf(p.top.outcome, p.refOutcome) }],
     spans: [{ name: p.top.add, start: p.playStart, addDay: p.firstAdd }],
   };
   const swaps = (st: PlanState) => {
@@ -530,7 +635,7 @@ function streamPlan(p: {
         if (dates.size === 0) continue;
         const row: Row = { entry: c.entry, positions: c.positions, dates, active: true };
         const rows = rest.concat(row);
-        out.push({ rows, c: row, start, day, win: p.evaluate(rows, p.quick) });
+        out.push({ rows, c: row, start, day, win: p.evaluate(rows, p.quick).win });
       }
     }
     return out;
@@ -542,12 +647,12 @@ function streamPlan(p: {
       if (st.steps.length >= limit) continue;
       const cand = swaps(st).sort((x, y) => y.win - x.win).slice(0, PLAN_BEAM);
       for (const c of cand) {
-        const win = p.evaluate(c.rows, p.weeks);
+        const outcome = p.evaluate(c.rows, p.weeks), win = outcome.win;
         if (!(win > st.win)) continue; // no harmful (or idle) step: this branch of the plan ends
         const prev = st.spans[st.spans.length - 1]!;
         next.push({
-          rows: c.rows, streamer: c.c, start: c.start, addDay: c.day, win, used: new Set([...st.used, c.c.entry.id]),
-          steps: [...st.steps, { date: c.day, add: c.c.entry.name, drop: prev.name, days_played: [...c.c.dates.keys()].sort(), week_win_pct: Math.round(win * 100), delta_points: r1(win - st.win) }],
+          rows: c.rows, streamer: c.c, start: c.start, addDay: c.day, win, outcome, used: new Set([...st.used, c.c.entry.id]),
+          steps: [...st.steps, { date: c.day, add: c.c.entry.name, drop: prev.name, days_played: [...c.c.dates.keys()].sort(), week_win_pct: Math.round(win * 100), delta_points: r1(win - st.win), ...effectOf(outcome, st.outcome) }],
           spans: [...st.spans, { name: c.c.entry.name, start: c.start, addDay: c.day }],
         });
       }

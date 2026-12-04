@@ -759,10 +759,13 @@ function runMatchup(
           weeks: n, seed: input.seed ?? 1, slots, ...pw,
           ...(sf && opp ? { progress: { me: { banked: me.banked!, remaining, share }, opponent: { banked: opp.banked!, remaining: od ? od.remaining : opp.remaining, share: od ? od.share : opp.share } } } : {}),
         });
-        return { win: s.weekWin, distribution: s.distribution, categories: s.categories };
+        return { win: s.weekWin, distribution: s.distribution, categories: s.categories, ties: s.categoryTies };
       },
     };
-    daily = runDaily(input, snapshot, m, { me: me.res, weekStart, ...(mp.long ? { weekEnd: mp.period.end } : {}), lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin });
+    daily = runDaily(input, snapshot, m, {
+      me: me.res, weekStart, ...(mp.long ? { weekEnd: mp.period.end } : {}), lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin,
+      ...(sf?.games_left ? { gamesLeft: leftFor } : {}), ...(sf ? { live: { you: sf.you, opponent: sf.opponent } } : {}),
+    });
   }
   if (mp.long) assumptions.push(PERIOD_LUCK_NOTE(mp.period));
   assumptions.push(
