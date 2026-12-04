@@ -10,3 +10,9 @@ Season-long strength of a roster, category by category, against simulated league
 ## Effect of the change (150 simulated-draft rosters, 13 slots, flat 3.4 games, typical opponents)
 
 Correlation between team-check percentile and matchup win chance per category, before -> after: FT% 0.39 -> 0.98, FG% 0.96 -> 0.98; PTS, REB, AST, STL, BLK, 3PM, TO unchanged (0.98 to 1.00, bands and percentiles identical). Bands changed: FT% 94 of 150, FG% 17 of 150. "Weak" categories whose matchup win chance was 50% or more: 73 of 754 before, 0 of 680 after. Reproduce with `engine/scripts/band-vs-matchup.ts` (header has the command).
+
+## Player FG% and FT% from made and attempted shots (issue #59, 2026-12-04)
+
+The data file's `fg_pct` / `ft_pct` were the mean of each game's percentage, with games without an attempt counted as 0 (92% of free-throw entries off by more than 3 points). The team's own rate was already made / attempted, but each player's value, and so the simulated leagues' drafts and the league baseline, used the file's percentage: a player who rarely shoots free throws looked like a poor free-throw shooter. Every player percentage is now made / attempted (`engine/src/shooting.ts`); the file's percentage is only the fallback for data without made shots. The engine gives the same output on the file as it was and on the corrected one.
+
+Same check, 100 simulated-draft rosters on the snapshot of 2026-12-04, before -> after: correlation between percentile and matchup win chance unchanged in every category (FG% 0.93 -> 0.93, FT% 0.99 -> 0.99, the others 0.97 to 0.99, within 0.01). The simulated leagues now draft by the corrected values, so percentiles move: bands changed for FT% in 51 of 100 rosters (mean percentile change 10 points), 3PM 29, PTS 24, TO 23, REB 21, AST 12, STL 6, FG% 4, BLK 2. "Weak" categories whose matchup win chance was 50% or more: 6 of 503 before, 6 of 519 after.

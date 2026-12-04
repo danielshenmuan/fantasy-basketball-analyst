@@ -19,6 +19,11 @@ import { CONSISTENCY_POINTS } from "../src/daily";
  * Issue #45 changed the numbers: players are now valued on current form, and the streamer swapped in is the 12.9-minute
  * backup who was valued as a 28-minute starter (Vucevic in the issue). He no longer enters the weekly lineup, so the weekly
  * number no longer moves with that swap; the daily model still credits him on the days your starters are off.
+ *
+ * Issue #59 changed them again: player values use made / attempted for FG% and FT%. The file's ft_pct had him at 21% (mean of
+ * per-game percentages, games without a free throw counted as 0) against 89% made / attempted, so with his real FT% he enters
+ * the recommended weekly lineup in place of a guard (AST 48% -> 24%): weekly 28 -> 18. In the guard swap the new guard
+ * (86% / 100% made / attempted, 25% / 22% in the file) takes a lineup spot: 28 -> 32. The daily numbers move by a point.
  */
 const snapshot = fx.snapshot as unknown as Snapshot;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -38,8 +43,9 @@ describe("issue #46: the table, reproduced", () => {
   test("weekly and daily week win chances", () => {
     // On the three-season values of the issue: weekly 39 / 45 / 42, daily 32 / 48 / 45. On current form (#45):
     // 29 before issue #56: an injured player's games left were his share of the team's (2.88 for Player 143), now his real ones (2.4).
-    expect(rows.map((m) => m.week_win_pct)).toEqual([28, 28, 28]);
-    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([21, 27, 33]);
+    // With made / attempted FG% and FT% (#59; before it, 28 / 28 / 28 and 21 / 27 / 33):
+    expect(rows.map((m) => m.week_win_pct)).toEqual([28, 18, 32]);
+    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([21, 28, 32]);
   });
   test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
     for (const m of rows) {

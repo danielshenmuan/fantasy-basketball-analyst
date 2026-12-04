@@ -2,6 +2,7 @@ export * from "./types";
 export { ENGINE_VERSION, DEFAULT_TO_WEIGHT, categoryZ, fantasyValue } from "./fantasyValue";
 export { buildBaseline, blendBaselines, blendWeight, BLEND_K } from "./baseline";
 export { estimateForm, splitsFor, FORM_WEIGHTS, PAST_SEASON, ROLE_CHANGE_MPG, type Horizon, type PlayerBasis, type RoleChange, type SnapshotRecent } from "./recent";
+export { shootingPct } from "./shooting";
 export { estimateAverages, RECENCY_WEIGHTS, GAMES_CAP, CURRENT_MIN_GAMES, CONFIDENCE_MIN, seasonLabel } from "./history";
 export { simulateBenchmark, DEFAULT_PICK_WEIGHTS, type Benchmark, type SimPlayer, type SimOptions } from "./simulate";
 export {

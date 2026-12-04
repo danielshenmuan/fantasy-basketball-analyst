@@ -62,10 +62,13 @@ export interface PlayerBasis {
 }
 export type FormEstimate = Estimate & { basis?: PlayerBasis };
 
-/** Per-minute stats; fg_pct / ft_pct are blended as rates directly; dd_rate / td_rate scale with minutes, capped at 1. */
+/**
+ * Per-minute stats; dd_rate / td_rate scale with minutes, capped at 1. fg_pct / ft_pct are not blended as rates: they are
+ * the blended made / blended attempted (issue #59), from the parts that have made shots (every current file).
+ */
 const COUNTING = ["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate"] as const;
 const REQUIRED = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta"]);
-const PCT = ["fg_pct", "ft_pct"] as const;
+const PCT = [["fg_pct", "fgm", "fga"], ["ft_pct", "ftm", "fta"]] as const;
 
 interface Piece { part: Part | "past"; g: number; mpg: number; avg: SeasonAverages; wMin: number; wRate: number }
 
@@ -143,9 +146,18 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
     const rate = sum((x) => (x.avg as unknown as Record<string, number>)[f]!, (x) => x.wRate, has) / minDen;
     out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
   }
-  for (const f of PCT) {
-    const den = sum(() => 1, (x) => x.wRate);
-    out[f] = den > 0 ? sum((x) => x.avg[f], (x) => x.wRate) / den : 0;
+  for (const [f, made, att] of PCT) {
+    const num = (x: Piece) => (x.avg as unknown as Record<string, number | undefined>)[made];
+    const hasMade = (x: Piece) => typeof num(x) === "number" && Number.isFinite(num(x));
+    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
+      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
+      out[f] = den > 0 ? sum((x) => num(x)!, (x) => x.wRate, hasMade) / den : 0;
+      continue;
+    }
+    // Older files without made shots: the written percentages, weighted by attempts.
+    const hasPct = (x: Piece) => Number.isFinite(x.avg[f]);
+    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
+    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
   }
   out.min = minutes;
   const averages = out as unknown as SeasonAverages;

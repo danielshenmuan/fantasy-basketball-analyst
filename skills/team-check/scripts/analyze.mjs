@@ -3315,6 +3315,19 @@ function resolveSide(list, label, side, ctx) {
   return { names, rows, chosen, recommended, slotOf, playerRows };
 }
 
+// src/shooting.ts
+function shootingPct(a, kind) {
+  const made = kind === "fg" ? a.fgm : a.ftm;
+  const att = kind === "fg" ? a.fga : a.fta;
+  if (typeof made === "number" && Number.isFinite(made) && Number.isFinite(att))
+    return att > 0 ? made / att : null;
+  const pct = kind === "fg" ? a.fg_pct : a.ft_pct;
+  return typeof pct === "number" && Number.isFinite(pct) && Number.isFinite(att) && att > 0 ? pct : null;
+}
+function withShootingPct(a) {
+  return { ...a, fg_pct: shootingPct(a, "fg") ?? 0, ft_pct: shootingPct(a, "ft") ?? 0 };
+}
+
 // src/baseline.ts
 function std(xs, mean) {
   return Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / xs.length);
@@ -3327,7 +3340,10 @@ function buildBaseline(players, poolSize) {
   const col = (f) => pool.map(f);
   const pts = col((p) => p.averages.pts), reb = col((p) => p.averages.reb), ast = col((p) => p.averages.ast);
   const stl = col((p) => p.averages.stl), blk = col((p) => p.averages.blk), fg3m = col((p) => p.averages.fg3m);
-  const fgp = col((p) => p.averages.fg_pct), ftp = col((p) => p.averages.ft_pct), tov = col((p) => p.averages.turnovers);
+  const tov = col((p) => p.averages.turnovers);
+  const pctOf = (kind) => pool.map((p) => shootingPct(p.averages, kind)).filter((x) => x !== null);
+  const fgp = pctOf("fg"), ftp = pctOf("ft");
+  const mean = (xs) => xs.length ? avg2(xs) : 0;
   const m = {
     m_pts: avg2(pts),
     m_reb: avg2(reb),
@@ -3335,12 +3351,12 @@ function buildBaseline(players, poolSize) {
     m_stl: avg2(stl),
     m_blk: avg2(blk),
     m_fg3m: avg2(fg3m),
-    m_fg_pct: avg2(fgp),
-    m_ft_pct: avg2(ftp),
+    m_fg_pct: mean(fgp),
+    m_ft_pct: mean(ftp),
     m_tov: avg2(tov)
   };
-  const fgImpact = pool.map((p) => (p.averages.fg_pct - m.m_fg_pct) * p.averages.fga);
-  const ftImpact = pool.map((p) => (p.averages.ft_pct - m.m_ft_pct) * p.averages.fta);
+  const fgImpact = pool.map((p) => ((shootingPct(p.averages, "fg") ?? m.m_fg_pct) - m.m_fg_pct) * p.averages.fga);
+  const ftImpact = pool.map((p) => ((shootingPct(p.averages, "ft") ?? m.m_ft_pct) - m.m_ft_pct) * p.averages.fta);
   return {
     means: m,
     stds: {
@@ -3397,6 +3413,7 @@ function estimateAverages(h, reference, opts = {}) {
   const acc = Object.fromEntries(FIELDS.map((f) => [f, 0]));
   let wSum = 0;
   const made = Object.fromEntries(MADE.map((f) => [f, { acc: 0, w: 0 }]));
+  const shots = { fgm: 0, fga: 0, ftm: 0, fta: 0, fg: false, ft: false };
   const used = [];
   recency.forEach((r, back) => {
     const label = seasonLabel(ref - back);
@@ -3413,6 +3430,16 @@ function estimateAverages(h, reference, opts = {}) {
         made[f].w += w;
       }
     }
+    if (typeof s.averages.fgm === "number") {
+      shots.fgm += w * s.averages.fgm;
+      shots.fga += w * s.averages.fga;
+      shots.fg = true;
+    }
+    if (typeof s.averages.ftm === "number") {
+      shots.ftm += w * s.averages.ftm;
+      shots.fta += w * s.averages.fta;
+      shots.ft = true;
+    }
     wSum += w;
     used.push(label);
   });
@@ -3421,7 +3448,7 @@ function estimateAverages(h, reference, opts = {}) {
     if (cur && cur.gp >= CURRENT_MIN_GAMES) {
       const games = Math.min(cur.gp, cap2);
       const confidence2 = games >= CONFIDENCE_MIN.high ? "high" : games >= CONFIDENCE_MIN.medium ? "medium" : "low";
-      return { averages: { ...cur.averages }, confidence: confidence2, effectiveGames: games, seasonsUsed: [cur.season], currentSeasonOnly: true };
+      return { averages: withShootingPct(cur.averages), confidence: confidence2, effectiveGames: games, seasonsUsed: [cur.season], currentSeasonOnly: true };
     }
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
@@ -3429,6 +3456,10 @@ function estimateAverages(h, reference, opts = {}) {
   for (const f of MADE)
     if (made[f].w > 0)
       averages[f] = made[f].acc / made[f].w;
+  if (shots.fg)
+    averages.fg_pct = shots.fga > 0 ? shots.fgm / shots.fga : 0;
+  if (shots.ft)
+    averages.ft_pct = shots.fta > 0 ? shots.ftm / shots.fta : 0;
   const confidence = wSum >= CONFIDENCE_MIN.high ? "high" : wSum >= CONFIDENCE_MIN.medium ? "medium" : "low";
   return { averages, confidence, effectiveGames: wSum, seasonsUsed: used };
 }
@@ -3444,7 +3475,7 @@ var ROLE_CHANGE_MPG = 10;
 var ROLE_CHANGE_MIN_GAMES = { last7: 2, last15: 4, last30: 99, season: 5 };
 var COUNTING = ["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate"];
 var REQUIRED = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta"]);
-var PCT = ["fg_pct", "ft_pct"];
+var PCT = [["fg_pct", "fgm", "fga"], ["ft_pct", "ftm", "fta"]];
 var r1 = (x) => Math.round(x * 10) / 10;
 function splitsFor(recent, current) {
   if (!recent || typeof recent !== "object" || recent.season !== current || typeof recent.windows !== "object" || !recent.windows)
@@ -3510,9 +3541,17 @@ function estimateForm(p, o) {
     const rate = sum((x) => x.avg[f], (x) => x.wRate, has) / minDen;
     out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
   }
-  for (const f of PCT) {
-    const den = sum(() => 1, (x) => x.wRate);
-    out[f] = den > 0 ? sum((x) => x.avg[f], (x) => x.wRate) / den : 0;
+  for (const [f, made, att] of PCT) {
+    const num2 = (x) => x.avg[made];
+    const hasMade = (x) => typeof num2(x) === "number" && Number.isFinite(num2(x));
+    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
+      const den2 = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
+      out[f] = den2 > 0 ? sum((x) => num2(x), (x) => x.wRate, hasMade) / den2 : 0;
+      continue;
+    }
+    const hasPct = (x) => Number.isFinite(x.avg[f]);
+    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
+    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
   }
   out.min = minutes;
   const averages = out;
@@ -4771,6 +4810,7 @@ function safeDivide(num2, den) {
 }
 function categoryZ(a, b) {
   const { means: m, stds: s } = b;
+  const fgp = shootingPct(a, "fg") ?? m.m_fg_pct, ftp = shootingPct(a, "ft") ?? m.m_ft_pct;
   return {
     PTS: safeDivide(a.pts - m.m_pts, s.s_pts),
     REB: safeDivide(a.reb - m.m_reb, s.s_reb),
@@ -4778,8 +4818,8 @@ function categoryZ(a, b) {
     STL: safeDivide(a.stl - m.m_stl, s.s_stl),
     BLK: safeDivide(a.blk - m.m_blk, s.s_blk),
     "3PM": safeDivide(a.fg3m - m.m_fg3m, s.s_fg3m),
-    "FG%": safeDivide((a.fg_pct - m.m_fg_pct) * a.fga, s.s_fg_imp),
-    "FT%": safeDivide((a.ft_pct - m.m_ft_pct) * a.fta, s.s_ft_imp),
+    "FG%": safeDivide((fgp - m.m_fg_pct) * a.fga, s.s_fg_imp),
+    "FT%": safeDivide((ftp - m.m_ft_pct) * a.fta, s.s_ft_imp),
     TO: -safeDivide(a.turnovers - m.m_tov, s.s_tov)
   };
 }

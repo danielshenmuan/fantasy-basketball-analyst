@@ -1,4 +1,5 @@
 import type { Confidence, Estimate, PlayerHistory, SeasonAverages } from "./types";
+import { withShootingPct } from "./shooting";
 
 /**
  * Weight of a season by how long ago it was: 0 seasons back = 1.0, 1 back = 0.6, 2 back = 0.3.
@@ -43,6 +44,8 @@ export function estimateAverages(
   const acc = Object.fromEntries(FIELDS.map((f) => [f, 0])) as Record<keyof SeasonAverages, number>;
   let wSum = 0;
   const made = Object.fromEntries(MADE.map((f) => [f, { acc: 0, w: 0 }])) as Record<(typeof MADE)[number], { acc: number; w: number }>;
+  // FG% / FT% (issue #59): blended made / blended attempted over the seasons that have made shots.
+  const shots = { fgm: 0, fga: 0, ftm: 0, fta: 0, fg: false, ft: false };
   const used: string[] = [];
   recency.forEach((r, back) => {
     const label = seasonLabel(ref - back);
@@ -54,6 +57,8 @@ export function estimateAverages(
       const v = f === "min" ? (s.mpg > 0 ? s.mpg : undefined) : s.averages[f];
       if (typeof v === "number") { made[f].acc += w * v; made[f].w += w; }
     }
+    if (typeof s.averages.fgm === "number") { shots.fgm += w * s.averages.fgm; shots.fga += w * s.averages.fga; shots.fg = true; }
+    if (typeof s.averages.ftm === "number") { shots.ftm += w * s.averages.ftm; shots.fta += w * s.averages.fta; shots.ft = true; }
     wSum += w;
     used.push(label);
   });
@@ -63,12 +68,14 @@ export function estimateAverages(
     if (cur && cur.gp >= CURRENT_MIN_GAMES) {
       const games = Math.min(cur.gp, cap);
       const confidence: Confidence = games >= CONFIDENCE_MIN.high ? "high" : games >= CONFIDENCE_MIN.medium ? "medium" : "low";
-      return { averages: { ...cur.averages }, confidence, effectiveGames: games, seasonsUsed: [cur.season], currentSeasonOnly: true };
+      return { averages: withShootingPct(cur.averages), confidence, effectiveGames: games, seasonsUsed: [cur.season], currentSeasonOnly: true };
     }
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
   const averages = Object.fromEntries(FIELDS.map((f) => [f, acc[f] / wSum])) as unknown as SeasonAverages;
   for (const f of MADE) if (made[f].w > 0) averages[f] = made[f].acc / made[f].w;
+  if (shots.fg) averages.fg_pct = shots.fga > 0 ? shots.fgm / shots.fga : 0;
+  if (shots.ft) averages.ft_pct = shots.fta > 0 ? shots.ftm / shots.fta : 0;
   const confidence: Confidence = wSum >= CONFIDENCE_MIN.high ? "high" : wSum >= CONFIDENCE_MIN.medium ? "medium" : "low";
   return { averages, confidence, effectiveGames: wSum, seasonsUsed: used };
 }

@@ -19,8 +19,10 @@ export interface SeasonAverages {
   fta: number;
   /**
    * Average made field goals and made free throws per game (snapshot additions, optional so older files still load).
-   * A team's FG% / FT% is made / attempted; fg_pct / ft_pct (mean of per-game percentages) understate players with
-   * games without attempts. Used by the matchup simulation.
+   * A team's FG% / FT% is made / attempted, and so is every player percentage the engine uses (shooting.ts, issue #59).
+   * fg_pct / ft_pct are only the fallback for files without made shots: files up to 2026-12-04 wrote them as the mean of
+   * per-game percentages, which understates players with games without attempts; later files write made / attempted,
+   * or null with no attempts.
    */
   fgm?: number;
   ftm?: number;

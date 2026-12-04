@@ -1,4 +1,5 @@
 import type { LeagueBaselines, PlayerSeason } from "./types";
+import { shootingPct } from "./shooting";
 
 /** Population standard deviation. */
 function std(xs: number[], mean: number): number {
@@ -13,6 +14,8 @@ const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
  *
  * `poolSize` should be tied to the league: teams x roster spots (for example 14 x 13 = 182).
  * Equal weights, population std, per-game averages, exactly the method used to validate this in pandas.
+ * FG% / FT% are each player's made / attempted (issue #59); a player with no attempt is left out of that mean, and his
+ * "impact" is 0.
  */
 export function buildBaseline(players: PlayerSeason[], poolSize: number): LeagueBaselines {
   const pool = [...players].sort((a, b) => b.gp * b.mpg - a.gp * a.mpg).slice(0, poolSize);
@@ -20,13 +23,16 @@ export function buildBaseline(players: PlayerSeason[], poolSize: number): League
   const col = (f: (p: PlayerSeason) => number) => pool.map(f);
   const pts = col((p) => p.averages.pts), reb = col((p) => p.averages.reb), ast = col((p) => p.averages.ast);
   const stl = col((p) => p.averages.stl), blk = col((p) => p.averages.blk), fg3m = col((p) => p.averages.fg3m);
-  const fgp = col((p) => p.averages.fg_pct), ftp = col((p) => p.averages.ft_pct), tov = col((p) => p.averages.turnovers);
+  const tov = col((p) => p.averages.turnovers);
+  const pctOf = (kind: "fg" | "ft") => pool.map((p) => shootingPct(p.averages, kind)).filter((x): x is number => x !== null);
+  const fgp = pctOf("fg"), ftp = pctOf("ft");
+  const mean = (xs: number[]) => (xs.length ? avg(xs) : 0);
   const m = {
     m_pts: avg(pts), m_reb: avg(reb), m_ast: avg(ast), m_stl: avg(stl), m_blk: avg(blk), m_fg3m: avg(fg3m),
-    m_fg_pct: avg(fgp), m_ft_pct: avg(ftp), m_tov: avg(tov),
+    m_fg_pct: mean(fgp), m_ft_pct: mean(ftp), m_tov: avg(tov),
   };
-  const fgImpact = pool.map((p) => (p.averages.fg_pct - m.m_fg_pct) * p.averages.fga);
-  const ftImpact = pool.map((p) => (p.averages.ft_pct - m.m_ft_pct) * p.averages.fta);
+  const fgImpact = pool.map((p) => ((shootingPct(p.averages, "fg") ?? m.m_fg_pct) - m.m_fg_pct) * p.averages.fga);
+  const ftImpact = pool.map((p) => ((shootingPct(p.averages, "ft") ?? m.m_ft_pct) - m.m_ft_pct) * p.averages.fta);
   return {
     means: m,
     stds: {
