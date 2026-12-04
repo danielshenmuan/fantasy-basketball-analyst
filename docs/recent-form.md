@@ -13,7 +13,7 @@ Minutes and per-minute production are blended separately, each a games-weighted 
     minutes = Σ a_k · games_k · mpg_k / Σ a_k · games_k
     rate    = Σ b_k · games_k · stat_k / Σ b_k · games_k · mpg_k        estimate = rate × minutes
 
-The windows overlap (the last 7 days are inside the last 15 and the season), so a game in the last 7 days counts with a_last7 + a_last15 + a_season. Weighting by games is the shrinkage toward the season: a window with one or two games moves the estimate little. FG% and FT% come from made and attempted counts scaled the same way.
+The windows overlap (the last 7 days are inside the last 15 and the season), so a game in the last 7 days counts with a_last7 + a_last15 + a_season. Weighting by games is the shrinkage toward the season: a window with one or two games moves the estimate little. FG% and FT% are the blended made over the blended attempted (issue #59), never a blend of percentages.
 
 | | minutes `a` (per game) | per-minute rates `b` (per game) |
 |---|---|---|
@@ -26,7 +26,9 @@ Effective weight of one game in the pickup minutes: 17 if it was in the last 7 d
 
 **Confidence**: high with 30+ games this season; medium with 15+ games, or fewer games backed by last season; low otherwise (last season only, or a few games and no completed season). A player with no completed season needs 5 games this season, as before.
 
-**Role change** (`role_change: {from_mpg, to_mpg, window, vs}`): with 30+ games this season, the last 7 days (2+ games) or last 15 days (4+ games) against the season to date; before that, those windows and the season to date (5+ games) against last season. Flagged when the minutes moved by **10 MPG** or more; the most recent window that moved is reported. The new minutes feed the projection: the flag only says so.
+**Few games this season** (issue #60): once teams have played 5 games (the most games any player has this season), a player with fewer than 5 is valued mostly on last season: one game this season weighs 1 per part against 0.5 x up to 40 for last season, so with 1 game last season carries over 95% of the weight behind his per-minute production. His confidence is **low** and `basis.few_games` is set, with `season_mpg` (his minutes this season). Before teams reach 5 games every player is in that position, and nothing changes. The weights do not change: this is a flag, not a new valuation. Trades use it: a received player like that is flagged on the trade or offer (`low_confidence`), and the offer search lists his swap apart in `near_misses` (`reason` `low_confidence`) instead of as an offer, unless the request sets `include_low_confidence`. The flag names the projection when it is 10 MPG or more away from his minutes this season ("1 game this season (13 min, projected 27.7): value is mostly last season's"). Kevin Porter Jr. on 2026-12-04 (1 game, 13 min; 38 games at 33.2 min in 2025-26) was the issue's headline offer for Brandon Miller; his swap is now listed apart with that line.
+
+**Role change** (`role_change: {from_mpg, to_mpg, window, vs}`): with 30+ games this season, the last 7 days (2+ games) or last 15 days (4+ games) against the season to date; before that, those windows and the season to date (**2+ games**, 5+ before #60; see the threshold table) against last season. Flagged when the minutes moved by **10 MPG** or more; the most recent window that moved is reported. The new minutes feed the projection: the flag only says so.
 
 Each player's `basis` in the output names the parts used (`"last7+last15+season+2025-26"`), the games in each, the projected MPG, the confidence and any role change.
 
@@ -79,6 +81,16 @@ Share of flagged player-weeks whose next-week minutes were nearer the new level 
 | season to date (5+ games) vs last season | 0.757 | 0.769 | 0.788 | 0.804 | **0.814** | 0.827 | 0.852 |
 
 Rule: the smallest change at which every comparison holds at least two times in three, at that size and above: **10 MPG** (at 9 the last-7-days comparison holds 63%).
+
+Season to date against last season with fewer games (issue #60, same back-test; rows re-run on 2026-12-04, the 5+ row reproduces the table above):
+
+| games this season | change ≥ 6 | 8 | **10** | 12 | 14 | player-weeks at 10 |
+|---|---|---|---|---|---|---|
+| 1 | 0.588 | 0.552 | **0.542** | 0.611 | 0.571 | 24 |
+| 2 to 4 | 0.660 | 0.700 | **0.802** | 0.808 | 0.818 | 91 |
+| 5+ | 0.757 | 0.788 | **0.814** | 0.852 | 0.892 | 291 |
+
+With 2 to 4 games a change of 10 MPG or more holds 80% of the time, as with 5+, so the season-to-date comparison now needs **2 games**. With 1 game it holds about half the time (24 cases), so one game is never flagged; the few-games note gives the minutes and the projection instead.
 
 ## With today's data
 

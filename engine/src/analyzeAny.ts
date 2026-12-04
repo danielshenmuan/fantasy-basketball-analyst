@@ -20,7 +20,7 @@ import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
-import { estimateForm, formNote, splitsFor, type Horizon, type PlayerBasis } from "./recent";
+import { estimateForm, formNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
 import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, luckScale, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
@@ -130,9 +130,9 @@ function mixBaseline(a: Baseline, b: Baseline, w: number): Baseline {
 /** Everyone in the data valued on current form for `horizon`, as in the nine-category path, with a ranking value for this league's categories. */
 function estimateAll(snapshot: Snapshot, reference: string, current: string, valueOf: (b: PlayerBase) => number, horizon: Horizon): Map<number, Entry> {
   const out = new Map<number, Entry>();
-  const recent = splitsFor(snapshot.recent, current);
+  const recent = splitsFor(snapshot.recent, current), seasonGames = seasonGamesOf(snapshot.players, current);
   for (const p of snapshot.players) {
-    const e = estimateForm(p, { reference, current, horizon, recent });
+    const e = estimateForm(p, { reference, current, horizon, recent, seasonGames });
     if (!e.averages) continue;
     const base = baseOf(e.averages, []);
     out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: valueOf(base), confidence: e.confidence, effectiveGames: e.effectiveGames, base, ...(e.basis ? { basis: e.basis } : {}) });

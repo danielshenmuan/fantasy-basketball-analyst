@@ -324,12 +324,13 @@ for (const horizon of ["week", "ros"] as const) {
   const mpg = (a: Agg) => (a.g ? a.sum[MIN]! / a.g : NaN);
   const rows: Record<string, unknown>[] = [];
   // l7 / l15: the window against the season to date (or last season while the season is young);
-  // s: a young season (5+ games, under ENOUGH) against last season.
-  for (const [win, minG] of [["l7", 2], ["l15", 4], ["s", 5]] as const) {
+  // s: a young season (5+ games, under ENOUGH) against last season. Issue #60: also 1 to 4 games this season against last season
+  // (games = "1-4"), to see whether the flag holds for a player back with one or two games.
+  for (const [win, minG, maxG] of [["l7", 2, 999], ["l15", 4, 999], ["s", 5, 999], ["s", 1, 4], ["s", 1, 1], ["s", 2, 4]] as const) {
     for (const T of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14]) {
       let n = 0, persist = 0, nPrev = 0, persistPrev = 0;
       for (const s of xs) {
-        if (s.w[win].g < minG) continue;
+        if (s.w[win].g < minG || s.w[win].g > maxG) continue;
         const to = mpg(s.w[win]), next = s.tgt[MIN]!;
         if (win !== "s" && s.w.s.g >= ENOUGH) { // compare with the season to date
           const from = mpg(s.w.s);
@@ -341,7 +342,7 @@ for (const horizon of ["week", "ros"] as const) {
           nPrev++; if (Math.abs(next - to) < Math.abs(next - from)) persistPrev++;
         }
       }
-      rows.push({ window: win, threshold: T, n, persist: n ? +(persist / n).toFixed(3) : null, nVsLastSeason: nPrev, persistVsLastSeason: nPrev ? +(persistPrev / nPrev).toFixed(3) : null });
+      rows.push({ window: win, games: maxG < 999 ? `${minG}-${maxG}` : `${minG}+`, threshold: T, n, persist: n ? +(persist / n).toFixed(3) : null, nVsLastSeason: nPrev, persistVsLastSeason: nPrev ? +(persistPrev / nPrev).toFixed(3) : null });
     }
   }
   report.roleChange = rows;

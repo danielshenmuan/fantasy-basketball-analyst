@@ -41,6 +41,8 @@ Share of offers flagged (percent) by each pair of thresholds:
 
 **Chosen: ratio >= 4 and gap >= 80**, which flags the most extreme tenth of the engine's own offers (9.7%). It keeps the cases that plainly look uneven: 40th for 160th (ratio 4, gap 120, the example in the issue) and a top-5 player for the 85th (ratio 17, gap 80). A stricter pair such as ratio >= 4 and gap >= 120 (5%) would miss the second; a looser one flags offers in the body of the distribution (ratio >= 3 already reaches the 75th-percentile gap). This is a choice about where "looks lopsided" starts, informed by the distribution, not a measured veto threshold.
 
+Re-measured on 2026-12-04 (same script and snapshot): with the engine before #59 the chosen pair flags 10.5% of 1,185 offers; with player FG% / FT% from made and attempted shots (#59) 12.0% of 1,193; with swaps for a player with few games this season held out of the offers (#60) 10.9% of 1,153 (90th-percentile ratio 4.9, gap 137). Still about the most extreme tenth, so the thresholds stay.
+
 Percent rostered could not be measured the same way (the data has no host rostered figures). Its threshold, **50 points**, is set by hand: about the difference between a player on nearly every roster and one on fewer than half, the plain-sight version of the same gap. It is the least grounded part of the rule and is labelled as such.
 
 ## Output

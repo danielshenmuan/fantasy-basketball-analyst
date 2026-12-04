@@ -33,7 +33,24 @@ export const FORM_WEIGHTS: Record<Horizon, { minutes: Record<Part, number>; rate
 export const PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 } as const;
 /** A minutes change this large holds into the next week at least two times in three, in every comparison (measured). */
 export const ROLE_CHANGE_MPG = 10;
-export const ROLE_CHANGE_MIN_GAMES: Record<WindowKey | "season", number> = { last7: 2, last15: 4, last30: 99, season: 5 };
+/**
+ * Games needed in a window for the flag. Season to date against last season: 2 (issue #60, measured: with 2 to 4 games a change of
+ * 10+ MPG held into the next week 80% of the time, 91 player-weeks; with 1 game 54%, 24, so one game is never flagged).
+ */
+export const ROLE_CHANGE_MIN_GAMES: Record<WindowKey | "season", number> = { last7: 2, last15: 4, last30: 99, season: 2 };
+/**
+ * Issue #60: once teams have played this many games, a player with fewer this season is valued mostly on last season (one game
+ * weighs 1 against up to 20 for last season): his confidence is "low", `basis.few_games` is set and trades flag him
+ * (`lowConfidenceNote`). Before that (the season's first games) every player is in the same position and nothing changes.
+ */
+export const LOW_CONFIDENCE_GAMES = 5;
+
+/** Games the season in progress has had so far: the most games any player in the file has played in it. */
+export function seasonGamesOf(players: { seasons: SeasonLine[] }[], current: string): number {
+  let m = 0;
+  for (const p of players) for (const s of p.seasons) if (s.season === current && s.gp > m) m = s.gp;
+  return m;
+}
 
 export interface RecentWindow { gp: number; mpg: number; averages: SeasonAverages }
 /** Top-level `recent` of the snapshot: which windows the file has and the dates they cover. */
@@ -59,6 +76,12 @@ export interface PlayerBasis {
   mpg: number;
   confidence: Confidence;
   role_change?: RoleChange;
+  /**
+   * Issue #60: the season is under way (LOW_CONFIDENCE_GAMES team games) and he has fewer games than that, so his value rests
+   * mostly on last season. `season_mpg`: his minutes per game this season (when he has played).
+   */
+  few_games?: true;
+  season_mpg?: number;
 }
 export type FormEstimate = Estimate & { basis?: PlayerBasis };
 
@@ -100,7 +123,7 @@ export function validWindow(w: RecentWindow | undefined): w is RecentWindow {
  * so the season to date stands in for them and `basis` says so).
  */
 export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Partial<Record<WindowKey, RecentWindow>> },
-  o: { reference: string; current: string; horizon: Horizon; recent: SnapshotRecent | null }): FormEstimate {
+  o: { reference: string; current: string; horizon: Horizon; recent: SnapshotRecent | null; /** Games of the season so far (seasonGamesOf); issue #60. */ seasonGames?: number }): FormEstimate {
   const W = FORM_WEIGHTS[o.horizon];
   const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
   const gS = cur?.gp ?? 0;
@@ -163,13 +186,15 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
   const averages = out as unknown as SeasonAverages;
 
   const effectiveGames = gS + (past && gS > 0 ? PAST_SEASON.weight * Math.min(past.gp, PAST_SEASON.gamesCap) : past ? Math.min(past.gp, PAST_SEASON.gamesCap) : 0);
-  const confidence: Confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || (gS > 0 && past) ? "medium" : "low";
+  const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
+  const confidence: Confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || (gS > 0 && past && !few) ? "medium" : "low";
   const parts = [
     ...WINDOW_KEYS.filter((k) => pieces.some((x) => x.part === k && (x.wMin > 0 || x.wRate > 0))),
     ...(gS > 0 ? ["season"] : []),
     ...(past ? [past.season] : []),
   ];
   const basis: PlayerBasis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
+  if (few) { basis.few_games = true; if (cur) basis.season_mpg = r1(cur.mpg); }
   const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
   if (rc) basis.role_change = rc;
   const seasonsUsed = [...(gS > 0 ? [o.current] : []), ...(past ? [past.season] : [])];
@@ -195,6 +220,19 @@ export function roleChange(p: { recent?: Partial<Record<WindowKey, RecentWindow>
     if (Math.abs(c.mpg - from) >= ROLE_CHANGE_MPG) return { from_mpg: r1(from), to_mpg: r1(c.mpg), window: c.window, vs: young ? "last_season" : "season" };
   }
   return undefined;
+}
+
+/**
+ * Issue #60: why a player's value is uncertain, for a trade: "1 game this season (13 min, projected 27.7): value is mostly last
+ * season's". Undefined unless `few_games`. The projection is named when it is ROLE_CHANGE_MPG or more away from his minutes this
+ * season: the role may have changed (with 2+ games `role_change` says so), but there are too few games to value it.
+ */
+export function lowConfidenceNote(b: PlayerBasis | undefined): string | undefined {
+  if (!b?.few_games) return undefined;
+  const g = b.games.season;
+  if (g === 0 || b.season_mpg === undefined) return "no game this season: value is last season's";
+  const far = Math.abs(b.mpg - b.season_mpg) >= ROLE_CHANGE_MPG ? `, projected ${b.mpg}` : "";
+  return `${g} game${g === 1 ? "" : "s"} this season (${b.season_mpg} min${g === 1 ? "" : " a game"}${far}): value is mostly last season's`;
 }
 
 /** One line for the assumptions: what players are valued on, for this horizon and this data file. */

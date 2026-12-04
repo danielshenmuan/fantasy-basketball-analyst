@@ -3,7 +3,7 @@ import { baseOf, categoryCode, isLowerCategory, parseCategories, ratioKeys, STAN
 import { addDays, availabilityFromHost, DEFAULT_RAMP, nextMonday, OUT_A_MONTH_DAYS, type Availability } from "./availability";
 import { asFraction } from "./banked";
 import { seasonLabel, startYear } from "./history";
-import { estimateForm, formNote, splitsFor, type SnapshotRecent } from "./recent";
+import { estimateForm, formNote, seasonGamesOf, splitsFor, type SnapshotRecent } from "./recent";
 import type { Entry } from "./moves";
 import { looker, vetoNote } from "./veto";
 import { buildRotoTradeCard, buildRotoWaiverCard } from "./card-roto";
@@ -96,8 +96,8 @@ const COMPONENT: Record<BaseKey, string> = {
  * and the head-to-head team check. Replaces the three-season estimate blended with this season by games / (games + 30),
  * which the same back-test scored worse (docs/recent-form.md).
  */
-export function roto_projectAverages(p: SnapshotPlayer, reference: string, current: string, recent: SnapshotRecent | null = null): { averages: SeasonAverages; confidence: Entry["confidence"]; effectiveGames: number; basis?: Entry["basis"] } | null {
-  const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent });
+export function roto_projectAverages(p: SnapshotPlayer, reference: string, current: string, recent: SnapshotRecent | null = null, seasonGames?: number): { averages: SeasonAverages; confidence: Entry["confidence"]; effectiveGames: number; basis?: Entry["basis"] } | null {
+  const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent, seasonGames });
   if (!e.averages) return null;
   return { averages: e.averages, confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) };
 }
@@ -166,9 +166,9 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
   for (const p of snapshot.players) gpOf.set(p.id, p.seasons.find((s) => s.season === current)?.gp ?? 0);
 
   const estimated = new Map<number, Entry>();
-  const recent = splitsFor(snapshot.recent, current);
+  const recent = splitsFor(snapshot.recent, current), seasonGames = seasonGamesOf(snapshot.players, current);
   for (const p of snapshot.players) {
-    const e = roto_projectAverages(p, reference, current, recent);
+    const e = roto_projectAverages(p, reference, current, recent, seasonGames);
     if (!e) continue;
     estimated.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: 0, confidence: e.confidence, effectiveGames: e.effectiveGames, base: baseOf(e.averages, []), ...(e.basis ? { basis: e.basis } : {}) });
   }

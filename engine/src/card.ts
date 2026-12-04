@@ -505,6 +505,10 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     const flagged = (o.offers ?? []).slice(0, 5).flatMap((x) => (x.veto_note ? [x.veto_note] : []));
     for (const v of flagged) notes.push(`${v.you_give.name} (${lookOf(v.you_give)}) → ${v.you_get.name} (${lookOf(v.you_get)}) may look lopsided to your league${v.rank_source === "engine" ? ", by this model's player value rank" : ""}.`);
     if (flagged.length) notes.push(reviewLine(flagged[0]!.trade_review, true));
+    // Issue #60: a player with few games this season, in a listed offer (include_low_confidence) or held out of the offers.
+    for (const x of (o.offers ?? []).slice(0, 5)) for (const l of x.low_confidence ?? []) notes.push(`${l}.`);
+    const held = (o.near_misses ?? []).filter((x) => x.reason === "low_confidence");
+    for (const x of held) notes.push(`Not offered: ${x.give} → ${x.get} (${x.low_confidence?.[0]?.replace(/^[^:]+: /, "") ?? "few games this season"}).`);
     return {
       kind: "trade", mode: "search", ...unit, header: { format }, offers,
       offer_labels: { headline: headLabel, ...(hasNext ? { next: nearLabel } : {}) },
@@ -529,6 +533,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   if (you.punt_fit) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
   if (o.other_team) card.other_team = { delta_points: D(o.other_team) };
   if (o.veto_note) notes.push(o.veto_note.text);
+  for (const l of o.low_confidence ?? []) notes.push(`${l}.`);
   if (you.empty_slots?.length) notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);
   if (c.points) {
     if (you.expected_week_points_delta !== undefined) card.expected_points = { you_delta: you.expected_week_points_delta, margin_delta: you.expected_week_points_delta };

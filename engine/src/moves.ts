@@ -336,13 +336,16 @@ export interface Offer { give: Entry; get: Entry; mine: TradeResult; theirs: Tra
  * it knows nothing about what the other owner values.
  */
 export function searchTrades(
-  mine: Entry[], theirs: Entry[], env: MoveEnv, opts: { top?: number; minTheirDelta?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number } = {},
+  mine: Entry[], theirs: Entry[], env: MoveEnv,
+  opts: { top?: number; minTheirDelta?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean } = {},
 ): Offer[] {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const baseMine = objective(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
   const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
   const near: typeof found = [];
+  // Issue #60: swaps for a player held out (low confidence) are never offers; the best few are listed apart.
+  const heldOut: typeof found = [];
   let pairs = 0, slotBlocked = 0, helpYou = 0;
   for (const give of mine)
     for (const get of theirs) {
@@ -355,7 +358,7 @@ export function searchTrades(
       if (dm <= 0) continue;
       helpYou++;
       const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
-      if (dt >= minTheirs) found.push({ give, get, dm, dt });
+      if (dt >= minTheirs) (opts.holdOut?.(get) ? heldOut : found).push({ give, get, dm, dt });
       else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss) near.push({ give, get, dm, dt });
     }
   found.sort((a, b) => b.dm - a.dm);
@@ -367,6 +370,13 @@ export function searchTrades(
   if (opts.stats) {
     const st = opts.stats;
     Object.assign(st, { pairs, slotBlocked, helpYou, helpBoth: found.length, rescored: Math.min(found.length, top * 2), held: kept.length, nearMisses: [] });
+    if (opts.holdOut) {
+      // The best swap for each player held out (one line per player), at most 3 players.
+      heldOut.sort((a, b) => b.dm - a.dm);
+      const room = Math.min(3, top);
+      const best = heldOut.filter((x, i) => heldOut.findIndex((y) => y.get.id === x.get.id) === i).slice(0, room * 2);
+      st.heldOut = full(best).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
+    }
     // Issue #52: when the list is short, the best swaps that help you but cost them a little, re-scored at full length. Never offers.
     if (opts.nearMiss !== undefined && offers.length < top) {
       near.sort((a, b) => b.dm - a.dm);
@@ -393,4 +403,6 @@ export interface SearchStats {
   held: number;
   /** Swaps that help you but lower the other team's week win chance a little. Not offers. */
   nearMisses: Offer[];
+  /** Issue #60: swaps that help both but bring you a player held out (low confidence): the best for each such player, best for you first, at most 3. Not offers. */
+  heldOut?: Offer[];
 }

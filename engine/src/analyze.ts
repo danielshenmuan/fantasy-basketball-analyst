@@ -8,7 +8,7 @@ import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
-import { estimateForm, formNote, splitsFor, type Horizon, type PlayerBasis } from "./recent";
+import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type SearchStats, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
@@ -184,6 +184,11 @@ export interface TradeInput extends MoveCommon {
    */
   horizon?: "season" | "weeks";
   top?: number;
+  /**
+   * Search (issue #60): also list as offers the swaps that bring you a low-confidence player (few games this season, value
+   * mostly last season's). Default false: those swaps are listed apart in `near_misses` with the reason.
+   */
+  include_low_confidence?: boolean;
 }
 export interface MoveCategoryDelta { [category: string]: number }
 export interface WaiverOutput {
@@ -290,11 +295,22 @@ export interface TradeOutput {
   you?: TradeSide;
   other_team?: TradeSide;
   offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote;
-    /** Issue #52: the offer moves a player tagged OUT with no return date. The same offer scored with him out a month. */ if_out_a_month?: { players: string[]; you: TradeSide; other_team: TradeSide } }[];
+    /** Issue #52: the offer moves a player tagged OUT with no return date. The same offer scored with him out a month. */ if_out_a_month?: { players: string[]; you: TradeSide; other_team: TradeSide };
+    /** Issue #60: the player you get is low confidence: "Name: 1 game this season (13 min): value is mostly last season's". Only with `include_low_confidence`. */
+    low_confidence?: string[] }[];
   /** Search (issue #52): how many one-for-one swaps were scored, and why the list is as long as it is. Plain words, to relay. */
   explain?: string;
-  /** Search (issue #52), when fewer offers than asked for: swaps that help you but lower the other team's week win chance by up to `NEAR_MISS_POINTS`. Not offers: listed apart, never mixed into `offers`. */
-  near_misses?: { give: string; get: string; you: TradeSide; other_team: TradeSide; next_weeks?: { you: TradeSide; other_team: TradeSide } }[];
+  /**
+   * Search, never mixed into `offers`. Issue #60 (listed first, `reason` "low_confidence"): the best swap for each player with few games this
+   * season that helps both sides, at most 3. Issue #52, when fewer offers than asked for: swaps that help you but lower the other team's
+   * week win chance by up to `NEAR_MISS_POINTS`.
+   */
+  near_misses?: { give: string; get: string; you: TradeSide; other_team: TradeSide; next_weeks?: { you: TradeSide; other_team: TradeSide };
+    /**
+     * Issue #60: "low_confidence": the swap helps both sides but brings you a player with few games this season (`low_confidence`
+     * says why), so it is not an offer unless `include_low_confidence` is set. Absent: it lowers the other team's week win chance a little.
+     */
+    reason?: "low_confidence"; low_confidence?: string[] }[];
   /**
    * Issue #52: players in the trade tagged OUT with no return date. The headline assumes each is back next week (`back_next_week`);
    * `if_out_a_month` (evaluate) or each offer's `if_out_a_month` (search) scores the same trade with them back on `out_a_month`.
@@ -307,6 +323,8 @@ export interface TradeOutput {
   card?: import("./card").TradeCard;
   /** Evaluate (issue #50): present when the two sides look lopsided by rank and percent rostered. Information only: no number depends on it. */
   veto_note?: VetoNote;
+  /** Evaluate (issue #60): players you would get whose value rests mostly on last season, each "Name: why". */
+  low_confidence?: string[];
   /** Every player named in the request: what he is valued on for the rest of the season (issue #45). */
   players_basis?: Record<string, PlayerBasis>;
 }
@@ -607,12 +625,13 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots });
 
   const names: NameResult[] = [];
+  const seasonGames = seasonGamesOf(snapshot.players, currentSeason);
   const roster: RosterPlayer[] = input.roster.map((r) => {
     const m = resolvePlayer(r.name, snapshot.players);
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason) });
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames });
       return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     if (m.status === "ambiguous") {
@@ -959,9 +978,9 @@ export function testPool(
 /** Everyone in the snapshot valued on current form for `horizon` (issue #45), with a ranking value. */
 function estimatePlayers(snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, horizon: Horizon): Map<number, Entry> {
   const out = new Map<number, Entry>();
-  const recent = splitsFor(snapshot.recent, currentSeason);
+  const recent = splitsFor(snapshot.recent, currentSeason), seasonGames = seasonGamesOf(snapshot.players, currentSeason);
   for (const p of snapshot.players) {
-    const e = estimateForm(p, { reference, current: currentSeason, horizon, recent });
+    const e = estimateForm(p, { reference, current: currentSeason, horizon, recent, seasonGames });
     if (!e.averages) continue;
     const z = categoryZ(e.averages, baseline);
     out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: CATEGORIES.reduce((t, c) => t + z[c], 0), confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) });
@@ -1387,6 +1406,10 @@ const outAMonth = (outs: Entry[], back: string) => {
 const outNote = (names: string[], next: string, month: string, where: string) =>
   `${names.join(", ")} ${names.length === 1 ? "is" : "are"} tagged OUT with no return date. The headline numbers assume ${names.length === 1 ? "him" : "them"} back next week (${next}); ${where} scores the same trade with ${names.length === 1 ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`;
 
+/** Issue #60: "Name: why" for each low-confidence player in `list`. */
+const lowConfidence = (list: Entry[]): string[] => list.flatMap((e) => { const n = lowConfidenceNote(e.basis); return n ? [`${e.name}: ${n}`] : []; });
+const isLowConfidence = (e: Entry) => e.basis?.few_games === true;
+
 /** Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. */
 export function searchExplain(s: SearchStats, listed: number, top: number): string {
   const one = (k: number) => k === 1;
@@ -1397,6 +1420,8 @@ export function searchExplain(s: SearchStats, listed: number, top: number): stri
   parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's week win chance by up to ${NEAR_MISS_POINTS} points: listed apart in \`near_misses\`, not as offers.`);
+  const h = s.heldOut?.length ?? 0;
+  if (h) parts.push(`${h} swap${one(h) ? "" : "s"} that help${one(h) ? "s" : ""} both sides would bring you a player with few games this season, valued mostly on last season: listed apart in \`near_misses\`, not as offers.`);
   return parts.join(" ");
 }
 
@@ -1450,7 +1475,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const shared = theirs.filter((p) => myAll.has(p.id));
     const top = t.top ?? 5;
     const stats = {} as SearchStats;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100 });
+    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100, ...(t.include_low_confidence ? {} : { holdOut: isLowConfidence }) });
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
@@ -1469,16 +1494,23 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
             const L = outAMonth(outs, monthBack);
             return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(evaluateTrade(L(mine), L([o.give]), L([o.get]), env), punted), other_team: sideOf(evaluateTrade(L(theirs), L([o.get]), L([o.give]), env)) } };
           })(),
+          ...(lowConfidence([o.get]).length ? { low_confidence: lowConfidence([o.get]) } : {}),
         };
       }),
       explain: searchExplain(stats, offers.length, top),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
     };
+    const listApart = (o: (typeof stats.nearMisses)[number]) => {
+      const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
+      return { give: o.give.name, get: o.get.name, you: sideOf(o.mine, punted), other_team: sideOf(o.theirs), ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}) };
+    };
+    if (stats.heldOut?.length) {
+      // Issue #60: listed first, since they help both sides; the reason says why they are not offers.
+      searched.near_misses = stats.heldOut.map((o) => ({ ...listApart(o), reason: "low_confidence" as const, low_confidence: lowConfidence([o.get]) }));
+      searched.assumptions.push("Swaps that would bring you a player with few games this season (fewer than 5; his value rests mostly on last season) are not offers: they are listed apart in `near_misses` with `reason` \"low_confidence\". Set `include_low_confidence` to list them as offers.");
+    }
     if (stats.nearMisses.length) {
-      searched.near_misses = stats.nearMisses.map((o) => {
-        const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
-        return { give: o.give.name, get: o.get.name, you: sideOf(o.mine, punted), other_team: sideOf(o.theirs), ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}) };
-      });
+      searched.near_misses = [...(searched.near_misses ?? []), ...stats.nearMisses.map(listApart)];
       searched.assumptions.push(each
         ? `Near-misses (\`near_misses\`) help you but lower the other team's expected categories won by up to ${NEAR_MISS_CATEGORIES} categories a week, so they are not offers; they are listed apart and the offers' order is unchanged.`
         : `Near-misses (\`near_misses\`) help you but lower the other team's week win chance by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
@@ -1528,6 +1560,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     out.assumptions.push(outNote(outNames, outs[0]!.avail!.returnDate!, monthBack, "`out_no_date.if_out_a_month`"));
   }
   if (veto) out.veto_note = veto;
+  if (lowConfidence(get).length) out.low_confidence = lowConfidence(get);
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
   eachNotes(out);
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));

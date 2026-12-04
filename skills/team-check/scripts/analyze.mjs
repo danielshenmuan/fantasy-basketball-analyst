@@ -1167,6 +1167,12 @@ function buildTradeCard(o, c) {
       notes.push(`${v.you_give.name} (${lookOf(v.you_give)}) → ${v.you_get.name} (${lookOf(v.you_get)}) may look lopsided to your league${v.rank_source === "engine" ? ", by this model's player value rank" : ""}.`);
     if (flagged.length)
       notes.push(reviewLine(flagged[0].trade_review, true));
+    for (const x of (o.offers ?? []).slice(0, 5))
+      for (const l of x.low_confidence ?? [])
+        notes.push(`${l}.`);
+    const held = (o.near_misses ?? []).filter((x) => x.reason === "low_confidence");
+    for (const x of held)
+      notes.push(`Not offered: ${x.give} → ${x.get} (${x.low_confidence?.[0]?.replace(/^[^:]+: /, "") ?? "few games this season"}).`);
     return {
       kind: "trade",
       mode: "search",
@@ -1201,6 +1207,8 @@ function buildTradeCard(o, c) {
     card.other_team = { delta_points: D(o.other_team) };
   if (o.veto_note)
     notes.push(o.veto_note.text);
+  for (const l of o.low_confidence ?? [])
+    notes.push(`${l}.`);
   if (you.empty_slots?.length)
     notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);
   if (c.points) {
@@ -3472,7 +3480,16 @@ var FORM_WEIGHTS = {
 };
 var PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 };
 var ROLE_CHANGE_MPG = 10;
-var ROLE_CHANGE_MIN_GAMES = { last7: 2, last15: 4, last30: 99, season: 5 };
+var ROLE_CHANGE_MIN_GAMES = { last7: 2, last15: 4, last30: 99, season: 2 };
+var LOW_CONFIDENCE_GAMES = 5;
+function seasonGamesOf(players, current) {
+  let m = 0;
+  for (const p of players)
+    for (const s of p.seasons)
+      if (s.season === current && s.gp > m)
+        m = s.gp;
+  return m;
+}
 var COUNTING = ["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate"];
 var REQUIRED = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta"]);
 var PCT = [["fg_pct", "fgm", "fga"], ["ft_pct", "ftm", "fta"]];
@@ -3556,13 +3573,19 @@ function estimateForm(p, o) {
   out.min = minutes;
   const averages = out;
   const effectiveGames = gS + (past && gS > 0 ? PAST_SEASON.weight * Math.min(past.gp, PAST_SEASON.gamesCap) : past ? Math.min(past.gp, PAST_SEASON.gamesCap) : 0);
-  const confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && past ? "medium" : "low";
+  const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
+  const confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && past && !few ? "medium" : "low";
   const parts = [
     ...WINDOW_KEYS.filter((k) => pieces.some((x) => x.part === k && (x.wMin > 0 || x.wRate > 0))),
     ...gS > 0 ? ["season"] : [],
     ...past ? [past.season] : []
   ];
   const basis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
+  if (few) {
+    basis.few_games = true;
+    if (cur)
+      basis.season_mpg = r1(cur.mpg);
+  }
   const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
   if (rc)
     basis.role_change = rc;
@@ -3592,6 +3615,15 @@ function roleChange(p, cur, last, recent) {
       return { from_mpg: r1(from), to_mpg: r1(c.mpg), window: c.window, vs: young ? "last_season" : "season" };
   }
   return;
+}
+function lowConfidenceNote(b) {
+  if (!b?.few_games)
+    return;
+  const g = b.games.season;
+  if (g === 0 || b.season_mpg === undefined)
+    return "no game this season: value is last season's";
+  const far = Math.abs(b.mpg - b.season_mpg) >= ROLE_CHANGE_MPG ? `, projected ${b.mpg}` : "";
+  return `${g} game${g === 1 ? "" : "s"} this season (${b.season_mpg} min${g === 1 ? "" : " a game"}${far}): value is mostly last season's`;
 }
 function formNote(horizon, recent) {
   const W = FORM_WEIGHTS[horizon];
@@ -3660,9 +3692,9 @@ function mixBaseline(a, b, w) {
 }
 function estimateAll(snapshot, reference, current, valueOf, horizon) {
   const out = new Map;
-  const recent = splitsFor(snapshot.recent, current);
+  const recent = splitsFor(snapshot.recent, current), seasonGames = seasonGamesOf(snapshot.players, current);
   for (const p of snapshot.players) {
-    const e = estimateForm(p, { reference, current, horizon, recent });
+    const e = estimateForm(p, { reference, current, horizon, recent, seasonGames });
     if (!e.averages)
       continue;
     const base = baseOf(e.averages, []);
@@ -4466,8 +4498,8 @@ var COMPONENT = {
   dd: "DD",
   td: "TD"
 };
-function roto_projectAverages(p, reference, current, recent = null) {
-  const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent });
+function roto_projectAverages(p, reference, current, recent = null, seasonGames) {
+  const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent, seasonGames });
   if (!e.averages)
     return null;
   return { averages: e.averages, confidence: e.confidence, effectiveGames: e.effectiveGames, ...e.basis ? { basis: e.basis } : {} };
@@ -4549,9 +4581,9 @@ function analyzeRoto(input, snapshotIn) {
   for (const p of snapshot.players)
     gpOf.set(p.id, p.seasons.find((s) => s.season === current)?.gp ?? 0);
   const estimated = new Map;
-  const recent = splitsFor(snapshot.recent, current);
+  const recent = splitsFor(snapshot.recent, current), seasonGames = seasonGamesOf(snapshot.players, current);
   for (const p of snapshot.players) {
-    const e = roto_projectAverages(p, reference, current, recent);
+    const e = roto_projectAverages(p, reference, current, recent, seasonGames);
     if (!e)
       continue;
     estimated.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: 0, confidence: e.confidence, effectiveGames: e.effectiveGames, base: baseOf(e.averages, []), ...e.basis ? { basis: e.basis } : {} });
@@ -4825,6 +4857,7 @@ function categoryZ(a, b) {
 }
 
 // src/assess.ts
+var sentence = (s) => `${s[0].toUpperCase()}${s.slice(1)}.`;
 function roleNote(rc) {
   const where = rc.window === "season" ? "this season" : `the ${rc.window === "last7" ? "last 7" : rc.window === "last15" ? "last 15" : "last 30"} days`;
   return `Role ${rc.to_mpg < rc.from_mpg ? "shrank" : "grew"}: ${rc.to_mpg} minutes a game in ${where}, against ${rc.from_mpg} ${rc.vs === "season" ? "for the season" : "last season"}; valued on the new minutes.`;
@@ -4876,6 +4909,8 @@ function assessTeam(roster, baseline, benchmark, opts) {
       note = "No NBA data (rookie or no recent games): counted as an average rostered player.";
     else if (x.est.currentSeasonOnly)
       note = `No completed NBA seasons: judged on this season only (${x.est.effectiveGames.toFixed(0)} games, ${x.est.seasonsUsed[0]}). Small sample, treat with care.`;
+    else if (x.est.basis?.few_games)
+      note = sentence(lowConfidenceNote(x.est.basis));
     else if (x.est.confidence === "low")
       note = `Small sample (${x.est.effectiveGames.toFixed(0)} effective games): treat with care.`;
     else if (x.est.basis?.role_change)
@@ -5149,6 +5184,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
   const baseMine = objective(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
   const found = [];
   const near = [];
+  const heldOut = [];
   let pairs = 0, slotBlocked = 0, helpYou = 0;
   for (const give of mine)
     for (const get of theirs) {
@@ -5166,7 +5202,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
       helpYou++;
       const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
       if (dt >= minTheirs)
-        found.push({ give, get, dm, dt });
+        ((opts.holdOut?.(get)) ? heldOut : found).push({ give, get, dm, dt });
       else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss)
         near.push({ give, get, dm, dt });
     }
@@ -5178,6 +5214,12 @@ function searchTrades(mine, theirs, env, opts = {}) {
   if (opts.stats) {
     const st = opts.stats;
     Object.assign(st, { pairs, slotBlocked, helpYou, helpBoth: found.length, rescored: Math.min(found.length, top * 2), held: kept.length, nearMisses: [] });
+    if (opts.holdOut) {
+      heldOut.sort((a, b) => b.dm - a.dm);
+      const room = Math.min(3, top);
+      const best = heldOut.filter((x, i) => heldOut.findIndex((y) => y.get.id === x.get.id) === i).slice(0, room * 2);
+      st.heldOut = full(best).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
+    }
     if (opts.nearMiss !== undefined && offers.length < top) {
       near.sort((a, b) => b.dm - a.dm);
       const room = Math.min(3, top - offers.length);
@@ -5758,12 +5800,13 @@ function analyze(input, snapshotIn) {
   const lineupSlots = lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots).slots;
   const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots });
   const names = [];
+  const seasonGames = seasonGamesOf(snapshot.players, currentSeason);
   const roster = input.roster.map((r) => {
     const m = resolvePlayer(r.name, snapshot.players);
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason) });
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames });
       return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     if (m.status === "ambiguous") {
@@ -6122,9 +6165,9 @@ function testPool(estimated, league, rostered, avail, snapshot, extra) {
 }
 function estimatePlayers(snapshot, reference, currentSeason, baseline, horizon) {
   const out = new Map;
-  const recent = splitsFor(snapshot.recent, currentSeason);
+  const recent = splitsFor(snapshot.recent, currentSeason), seasonGames = seasonGamesOf(snapshot.players, currentSeason);
   for (const p of snapshot.players) {
-    const e = estimateForm(p, { reference, current: currentSeason, horizon, recent });
+    const e = estimateForm(p, { reference, current: currentSeason, horizon, recent, seasonGames });
     if (!e.averages)
       continue;
     const z = categoryZ(e.averages, baseline);
@@ -6519,6 +6562,11 @@ var outAMonth = (outs, back) => {
   return (list) => list.map((e) => ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: back } } : e);
 };
 var outNote = (names, next, month, where) => `${names.join(", ")} ${names.length === 1 ? "is" : "are"} tagged OUT with no return date. The headline numbers assume ${names.length === 1 ? "him" : "them"} back next week (${next}); ${where} scores the same trade with ${names.length === 1 ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`;
+var lowConfidence = (list) => list.flatMap((e) => {
+  const n = lowConfidenceNote(e.basis);
+  return n ? [`${e.name}: ${n}`] : [];
+});
+var isLowConfidence = (e) => e.basis?.few_games === true;
 function searchExplain(s, listed, top) {
   const one2 = (k2) => k2 === 1;
   const parts = [`${s.pairs} one-for-one swap${one2(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
@@ -6532,6 +6580,9 @@ function searchExplain(s, listed, top) {
   const k = s.nearMisses.length;
   if (k)
     parts.push(`${k} near-miss${one2(k) ? " helps" : "es help"} you but ${one2(k) ? "lowers" : "lower"} the other team's week win chance by up to ${NEAR_MISS_POINTS} points: listed apart in \`near_misses\`, not as offers.`);
+  const h = s.heldOut?.length ?? 0;
+  if (h)
+    parts.push(`${h} swap${one2(h) ? "" : "s"} that help${one2(h) ? "s" : ""} both sides would bring you a player with few games this season, valued mostly on last season: listed apart in \`near_misses\`, not as offers.`);
   return parts.join(" ");
 }
 function runTrade(input, snapshot, reference, currentSeason, baseline) {
@@ -6594,7 +6645,7 @@ function tradeWith(input, snapshot, st) {
     const shared = theirs.filter((p) => myAll.has(p.id));
     const top = t.top ?? 5;
     const stats = {};
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100 });
+    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100, ...t.include_low_confidence ? {} : { holdOut: isLowConfidence } });
     const look2 = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched = {
@@ -6615,17 +6666,23 @@ function tradeWith(input, snapshot, st) {
               return {};
             const L = outAMonth(outs2, monthBack);
             return { if_out_a_month: { players: outs2.map((p) => p.name), you: sideOf(evaluateTrade(L(mine), L([o.give]), L([o.get]), env), punted), other_team: sideOf(evaluateTrade(L(theirs), L([o.get]), L([o.give]), env)) } };
-          })()
+          })(),
+          ...lowConfidence([o.get]).length ? { low_confidence: lowConfidence([o.get]) } : {}
         };
       }),
       explain: searchExplain(stats, offers.length, top),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...punted ? [puntNote(punted)] : []]
     };
+    const listApart = (o) => {
+      const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
+      return { give: o.give.name, get: o.get.name, you: sideOf(o.mine, punted), other_team: sideOf(o.theirs), ...nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {} };
+    };
+    if (stats.heldOut?.length) {
+      searched.near_misses = stats.heldOut.map((o) => ({ ...listApart(o), reason: "low_confidence", low_confidence: lowConfidence([o.get]) }));
+      searched.assumptions.push('Swaps that would bring you a player with few games this season (fewer than 5; his value rests mostly on last season) are not offers: they are listed apart in `near_misses` with `reason` "low_confidence". Set `include_low_confidence` to list them as offers.');
+    }
     if (stats.nearMisses.length) {
-      searched.near_misses = stats.nearMisses.map((o) => {
-        const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
-        return { give: o.give.name, get: o.get.name, you: sideOf(o.mine, punted), other_team: sideOf(o.theirs), ...nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {} };
-      });
+      searched.near_misses = [...searched.near_misses ?? [], ...stats.nearMisses.map(listApart)];
       searched.assumptions.push(each ? `Near-misses (\`near_misses\`) help you but lower the other team's expected categories won by up to ${NEAR_MISS_CATEGORIES} categories a week, so they are not offers; they are listed apart and the offers' order is unchanged.` : `Near-misses (\`near_misses\`) help you but lower the other team's week win chance by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
     }
     const outsListed = [...new Set((searched.offers ?? []).flatMap((x) => x.if_out_a_month?.players ?? []))];
@@ -6680,6 +6737,8 @@ function tradeWith(input, snapshot, st) {
   }
   if (veto)
     out.veto_note = veto;
+  if (lowConfidence(get).length)
+    out.low_confidence = lowConfidence(get);
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
   eachNotes(out);
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
