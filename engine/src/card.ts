@@ -7,6 +7,7 @@ import type { AnalyzeOutput, TradeOutput, TradeSide } from "./analyze";
 import type { AnyAnalyzeOutput } from "./analyzeAny";
 import type { RotoOutput } from "./analyzeRoto";
 import { CATEGORIES, type Band } from "./types";
+import { reviewLine, type VetoPlayer } from "./veto";
 
 /**
  * The matchup card: exactly the numbers an inline visual shows, all taken from the engine's own output (never retyped by the
@@ -440,6 +441,9 @@ function rosterRuleLine(you?: TradeSide, them?: TradeSide): string | undefined {
   return parts.length ? `Roster spots: ${parts.join("; ")}.` : undefined;
 }
 
+/** A player in a veto-risk note line: "ranked 27th and 95% rostered". */
+const lookOf = (p: VetoPlayer) => [...(p.rank !== undefined ? [`ranked ${ordinal(p.rank)}`] : []), ...(p.pct_rostered !== undefined ? [`${p.pct_rostered}% rostered`] : [])].join(" and ");
+
 /** Builds the trade card from the engine's own trade output. */
 export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
@@ -453,6 +457,10 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
       ...(x.next_weeks ? { next_delta_points: x.next_weeks.you.delta_points } : {}),
     }));
     const hasNext = offers.some((x) => x.next_delta_points !== undefined);
+    // Issue #50: the veto-risk note beside an offer, as a note line. The offers and their order are the engine's.
+    const flagged = (o.offers ?? []).slice(0, 5).flatMap((x) => (x.veto_note ? [x.veto_note] : []));
+    for (const v of flagged) notes.push(`${v.you_give.name} (${lookOf(v.you_give)}) → ${v.you_get.name} (${lookOf(v.you_get)}) may look lopsided to your league${v.rank_source === "engine" ? ", by this model's player value rank" : ""}.`);
+    if (flagged.length) notes.push(reviewLine(flagged[0]!.trade_review, true));
     return {
       kind: "trade", mode: "search", header: { format }, offers,
       offer_labels: { headline: headLabel, ...(hasNext ? { next: nearLabel } : {}) },
@@ -471,6 +479,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   if (ny) card.next = { label: nearLabel, delta_points: ny.delta_points, before_pct: ny.before_week_win_pct, after_pct: ny.after_week_win_pct };
   if (you.punt_fit) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
   if (o.other_team) card.other_team = { delta_points: o.other_team.delta_points };
+  if (o.veto_note) notes.push(o.veto_note.text);
   if (you.empty_slots?.length) notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);
   if (c.points) {
     if (you.expected_week_points_delta !== undefined) card.expected_points = { you_delta: you.expected_week_points_delta, margin_delta: you.expected_week_points_delta };

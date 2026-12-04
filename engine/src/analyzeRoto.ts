@@ -4,6 +4,7 @@ import { availabilityFromHost, DEFAULT_RAMP, type Availability } from "./availab
 import { asFraction } from "./banked";
 import { estimateAverages, seasonLabel, startYear } from "./history";
 import type { Entry } from "./moves";
+import { looker, vetoNote } from "./veto";
 import { buildRotoTradeCard, buildRotoWaiverCard } from "./card-roto";
 import { expectedShare, prepareRoto, rotoPoints, ROTO_CURRENT_K, type RotoPlayer, type RotoResult, type RotoTeam, type RotoBanked } from "./roto";
 import { gameDays, historyOf, type Snapshot, type SnapshotPlayer } from "./snapshot";
@@ -69,7 +70,7 @@ export interface RotoOutput {
   team_card?: import("./card").TeamCheckCard;
   /** The roto standings card: every team's expected finish from `team_check.table` (see card-standings.ts); `--standings-card-html <file>` renders it. */
   standings_card?: import("./card-standings").RotoStandingsCard;
-  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number }; /** The numbers the roto trade card shows (see card-roto.ts); `--trade-card-html <file>` renders it. */ card?: import("./card-roto").RotoTradeCard };
+  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number }; /** Issue #50: present when the two sides look lopsided by rank and percent rostered. Information only. */ veto_note?: import("./veto").VetoNote; /** The numbers the roto trade card shows (see card-roto.ts); `--trade-card-html <file>` renders it. */ card?: import("./card-roto").RotoTradeCard };
 }
 
 const band = (frac: number): Band => (frac >= 0.85 ? "elite" : frac >= 0.6 ? "strong" : frac >= 0.4 ? "neutral" : "weak");
@@ -336,6 +337,9 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
       },
       partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) },
     };
+    const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
+    const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
+    if (veto) out.trade.veto_note = veto;
   }
 
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];

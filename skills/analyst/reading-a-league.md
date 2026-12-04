@@ -33,13 +33,14 @@ A saved league card replaces the settings read. Re-read settings only in `setup`
 
 Ask for the league name or URL only if the card does not give the id. With the user signed in, open these in Chrome or the built-in browser and read the page text:
 
-- **Settings:** `/nba/<league-id>/settings`. Scoring type, the category list (copy names exactly), roster positions (starters, bench, IL), weekly add limit, waiver type, trade deadline, playoffs, tie-break. A points league lists a stat weight for each stat.
+- **Settings:** `/nba/<league-id>/settings`. Scoring type, the category list (copy names exactly), roster positions (starters, bench, IL), weekly add limit, waiver type, trade deadline, trade review ("League Votes", "Commissioner" or "None": save as `trade_review` `league_vote`, `commissioner` or `none`), playoffs, tie-break. A points league lists a stat weight for each stat.
 - **Your roster:** `/nba/<league-id>/<your-team-id>`. The league home page links to your team. IL players are in the IL slots.
 - **This week's matchup and opponent:** `/nba/<league-id>/matchup`. It names the opponent and shows each category side by side with the stats banked so far. For percentage categories read the made and attempted numbers (for example 48/114) when the page shows them; Yahoo's matchup page shows only FG% and FT%: read those and pass them as `fg_pct` and `ft_pct`; the matchup then labels the live score estimated and gives the measured error (see the matchup skill).
 - **Opponent roster:** the opponent's team link on the matchup page, `/nba/<league-id>/<opponent-team-id>`.
 - **Matchup period dates:** the week header on the matchup page gives the date range (for example "Week 7: Nov 30 - Dec 13"). A range longer than 7 days is a two-week period (NBA Cup knockout or All-Star week): pass its last day as `matchup.period_end` (see the matchup skill).
 - **Free agents:** `/nba/<league-id>/players` with the status filter on **Available** and the list sorted by percent rostered (or rank). Read the first page or two; stop at 60 names. Note which sort you used.
 - **Trade partner roster:** any team's page, the same way.
+- **Rank and percent rostered (trades only):** the roster pages show each player's overall rank and "% Rost" columns (use the current-season rank view when there is a choice). For a trade, send them as `rank` and `pct_rostered` on each player; they feed only the note on how the deal may look to the league. Leave them out if the page does not show them.
 
 Yahoo shows the week's day-by-day totals on the matchup page; use the weekly totals row.
 
@@ -89,11 +90,12 @@ Percentages and a few others (field goal %, free throw %, 3-point %, minutes, as
 - **Category league** (`H2H_CATEGORY` or `H2H_MOST_CATEGORIES`): the scored items are the categories. Put their names in `league.categories` in the order ESPN lists them. `isReverseItem: true` means lower is better (turnovers); the engine already knows turnovers and personal fouls are reverse categories.
 - **Points league** (`H2H_POINTS`): each item's `points` is the weight. Put them in `league.scoring`, for example `{"Points":1,"Rebounds":1.2,"Assists":1.5,"Turnovers":-1}`. Items with `pointsOverrides` for specific lineup slots are rare; if any exist, say the weights are approximate. Ejections, flagrant fouls, technical fouls and quadruple-doubles are not tracked: keep them in `league.scoring`; the script marks them `NOT SCORED` and you tell the user.
 - Roster size: `settings.rosterSettings.lineupSlotCounts` maps a lineup slot id to a count. Starters are the slots that are not the bench or the injured reserve; check the sum against what the league's settings page says before trusting it, because the bench and IR ids were not verified here.
-- Also read `settings.scheduleSettings` (matchup length, playoff teams and weeks), `settings.acquisitionSettings.acquisitionLimit` (weekly adds), `settings.tradeSettings.deadlineDate`.
+- Also read `settings.scheduleSettings` (matchup length, playoff teams and weeks), `settings.acquisitionSettings.acquisitionLimit` (weekly adds), `settings.tradeSettings.deadlineDate`, and the trade review from the league's settings page text ("Trade Review" or the veto votes setting): save `trade_review` as `league_vote`, `commissioner` or `none`. The `tradeSettings` field names for it were not verified here: read the page text, or ask.
 
 **Your roster and any team's roster (`view=mRoster`)**
 - `teams[]` has one team per entry; `teams[i].roster.entries[]` are its players. Name: `playerPoolEntry.player.fullName`; injury: `playerPoolEntry.player.injuryStatus`; slot: `lineupSlotId`.
 - Find the user's team: `settings` with `view=mTeam` lists each team's `id`, name and `primaryOwner`; the user's is the one whose owner matches the signed-in user (compare with the team name the user gave, or ask which team is theirs if it is unclear).
+- For a trade, percent rostered is `playerPoolEntry.player.ownership.percentOwned` and the overall rank is in `playerPoolEntry.ratings` (the season entry's `totalRanking`), when present: send them as `pct_rostered` and `rank`. These fields were not verified here: if they are missing or look wrong, leave them out (the trade note then uses the engine's own player value rank).
 - A player in the injured-reserve lineup slot is IL. If you cannot tell which slot id is IR, use `injuryStatus` as a hint only and ask the user which players are in their IL slots.
 
 **This week's opponent and banked stats (`view=mMatchup&view=mMatchupScore`)**

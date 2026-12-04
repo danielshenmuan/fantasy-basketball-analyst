@@ -45,7 +45,8 @@ describe("trade card: nine categories", () => {
   test("no method notes and no Fantasy Value, in the object or the HTML", () => {
     const all = (JSON.stringify(c) + renderTradeCard(c)).toLowerCase();
     for (const w of FOOTER) expect(all).not.toContain(w);
-    expect(c.notes).toEqual([]);
+    // The only note this trade can carry is the veto-risk note (issue #50), a warning on how the deal looks.
+    expect(c.notes).toEqual(o.veto_note ? [o.veto_note.text] : []);
   });
   test("the near-term mode has no beside number and labels the headline with its weeks", () => {
     const n = run(league, { ...one, horizon: "weeks" }).card!;
@@ -154,6 +155,6 @@ describe("renderTradeCard", () => {
   test("buildTradeCard keeps the left-out names as notes", () => {
     const o = run(league, { ...one, get: [ref(lateBench[3]!), { name: "Nobody Atall" }] });
     expect(o.card!.notes.some((n) => n.includes("Nobody Atall"))).toBe(true);
-    expect(buildTradeCard(o, { categoryOrder: [...CATEGORIES], points: false, daily: false, nearWeeks: 2 }).notes).toEqual([]);
+    expect(buildTradeCard(o, { categoryOrder: [...CATEGORIES], points: false, daily: false, nearWeeks: 2 }).notes).toEqual(o.veto_note ? [o.veto_note.text] : []);
   });
 });

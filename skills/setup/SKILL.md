@@ -52,6 +52,7 @@ Read the whole settings page, not just the roster size. Write down what is there
 - Playoffs: how many teams, which week they start, how many weeks they last
 - Tiebreakers (for a tied category and for the standings)
 - Waiver type and the trade deadline
+- **Trade review**: how the league reviews trades, from the trade settings (Yahoo: "Trade Review" says League Votes, Commissioner or None; ESPN: "Trade Review" / veto votes). Save it as `trade_review`: `league_vote`, `commissioner` or `none`. The trade skill uses it only for its note on how a deal may look to the league.
 
 **Your roster**
 - Every player, with IL players marked
@@ -89,7 +90,7 @@ Slots: PG SG G SF PF F C C UTIL UTIL   IL accepts: OUT
 Lineup: daily   Weekly adds: 4   Matchup: 1 week (two weeks: 2026-11-30 to 2026-12-13 NBA Cup; the All-Star period as read)
 Playoffs: 8 teams, from week 21, 3 weeks
 Tiebreakers: category tie = no win for either side
-Waivers: priority   Trade deadline: Feb 20
+Waivers: priority   Trade deadline: Feb 20   Trade review: league vote
 Stated strategy: none
 Card date: 2026-11-23
 ```
@@ -124,11 +125,12 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
   "tiebreakers": "...",
   "waivers": "priority",
   "trade_deadline": "2027-02-20",
+  "trade_review": "league_vote",
   "strategy": null,
   "updated_at": "2026-11-23"
 }
 ```
 
-`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `adds_effective` is when a free agent added today can play: `same_day` (Yahoo and ESPN free agents; the default) or `next_day` (read it from the league's transaction settings; send it as `league.adds_effective`). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
+`slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `adds_effective` is when a free agent added today can play: `same_day` (Yahoo and ESPN free agents; the default) or `next_day` (read it from the league's transaction settings; send it as `league.adds_effective`). `trade_review` is `league_vote`, `commissioner` or `none` (send it as `league.trade_review` with every trade request; an older card without it: leave it out, and the trade note shows as a general caution). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
 
 Finish by telling the user what was saved, that they can now ask for a team check any time, and where the card is.

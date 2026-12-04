@@ -69,7 +69,7 @@ export function buildRotoTradeCard(o: RotoOutput, give: string[], get: string[])
     ...(y.punt_fit ? { punt: { punted: y.punt_fit.punted, before: y.punt_fit.expected_points_before, after: y.punt_fit.expected_points_after, delta_expected_points: y.punt_fit.delta_expected_points } } : {}),
     partner_delta_expected_points: t.partner_side.delta_expected_points,
     categories: o.categories_used.filter((k) => k in y.categories_delta).map((k) => ({ name: k, delta: y.categories_delta[k]! })),
-    notes: notesOf(o),
+    notes: [...notesOf(o), ...(t.veto_note ? [t.veto_note.text] : [])],
   };
 }
 

@@ -19,6 +19,7 @@ import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability } fr
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
+import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
@@ -37,6 +38,9 @@ export interface PlayerRef {
   injury?: string;
   /** Day he is expected back (YYYY-MM-DD), when the host shows one. */
   return_date?: string;
+  /** Trades (issue #50): the host's overall rank for him and his percent rostered (0-100), read with the rosters. Only the veto-risk note uses them. */
+  rank?: number;
+  pct_rostered?: number;
 }
 /** Something the user assumes for one player in the matchup: out, or back on a day. The output labels it the user's assumption. */
 export interface Scenario {
@@ -77,7 +81,9 @@ export interface AnalyzeInput {
      * Matchup periods longer than a week (issue #43), from the league card: the NBA Cup knockout and All-Star weeks, when the host
      * merges two NBA weeks into one matchup. Weeks not listed are ordinary Monday-to-Sunday weeks.
      */
-    matchup_periods?: MatchupPeriod[] };
+    matchup_periods?: MatchupPeriod[];
+    /** How the league reviews trades, from the settings page (issue #50): the veto-risk note shows only for "league_vote" or "commissioner"; absent, as a general caution. */
+    trade_review?: TradeReview };
   roster: PlayerRef[];
   /** The team's name as the league shows it: a label on the team-check card only (no number depends on it). */
   team_name?: string;
@@ -233,11 +239,13 @@ export interface TradeOutput {
   injury_notes: string[];
   you?: TradeSide;
   other_team?: TradeSide;
-  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide } }[];
+  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote }[];
   names: NameResult[];
   assumptions: string[];
   /** The numbers the trade card shows (see card.ts); `--trade-card-html <file>` renders it. */
   card?: import("./card").TradeCard;
+  /** Evaluate (issue #50): present when the two sides look lopsided by rank and percent rostered. Information only: no number depends on it. */
+  veto_note?: VetoNote;
 }
 export interface MatchupInput {
   /** A real opponent's roster. Omitted: typical opponents from simulated drafts. */
@@ -1131,6 +1139,8 @@ export function checkTradeSides(give: { id: number; name: string }[], get: { id:
   if (already.length > 0) throw new Error(`${already.map((p) => p.name).join(", ")} ${already.length === 1 ? "is" : "are"} already on your roster: a trade can only bring in players from another team.`);
 }
 
+const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
+
 function runTrade(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): TradeOutput {
   return tradeWith(input, snapshot, moveSetup(input, input.trade!, snapshot, reference, currentSeason, baseline));
 }
@@ -1170,6 +1180,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const myAll = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
     const shared = theirs.filter((p) => myAll.has(p.id));
     const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top: t.top ?? 5 });
+    const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
       mode: "search", ...base,
@@ -1180,6 +1191,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
           you: sideOf(o.mine, punted),
           other_team: sideOf(o.theirs),
           ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}),
+          ...withVeto(vetoNote([look(o.give)], [look(o.get)], input.league.trade_review)),
         };
       }),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
@@ -1193,6 +1205,8 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   // An IL player is not in `mine` (he counts for nothing), but he can still be given away.
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
+  const look = looker(st.estimated, [t.give, t.get, input.roster, t.other_roster ?? []], snapshot.players);
+  const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
   const you = evaluateTrade(mine, give, get, env);
   const out: TradeOutput = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
@@ -1204,6 +1218,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted) };
     if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = sideOf(nt); }
   }
+  if (veto) out.veto_note = veto;
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
   return out;
 }

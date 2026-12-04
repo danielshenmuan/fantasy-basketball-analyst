@@ -734,6 +734,84 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP) {
   return { av: { outFrom: asOf, returnDate: next, ...ramp ? { ramp } : {}, assumedReturn: true }, flag: "OUT with no return date: counted as out for the rest of this week and back next week (assumption)" };
 }
 
+// src/veto.ts
+var VETO_RANK_RATIO = 4;
+var VETO_RANK_GAP = 80;
+var VETO_ROSTERED_GAP = 50;
+var ord = (n) => {
+  const s = ["th", "st", "nd", "rd"], v = n % 100;
+  return n + (s[(v - 20) % 10] ?? s[v] ?? s[0]);
+};
+function reviewLine(review, several = false) {
+  const it = several ? "such a trade" : "it";
+  return review === "league_vote" ? `Leagues that vote on trades may veto ${it}.` : review === "commissioner" ? `A commissioner who reviews trades may veto ${it}.` : "In leagues that review trades, deals that look this uneven can be vetoed.";
+}
+function rankGap(a, b) {
+  const lo = Math.min(a, b), hi = Math.max(a, b);
+  return { ratio: hi / Math.max(1, lo), gap: hi - lo };
+}
+function vetoNote(give, get, review) {
+  if (review === "none" || give.length === 0 || get.length === 0)
+    return;
+  const all = [...give, ...get];
+  const source = all.every((p) => p.hostRank !== undefined) ? "host" : all.every((p) => p.engineRank !== undefined) ? "engine" : "none";
+  const rankOf = (p) => source === "host" ? p.hostRank : source === "engine" ? p.engineRank : undefined;
+  const key = (p) => rankOf(p) ?? (p.pctRostered !== undefined ? 101 - p.pctRostered : 1e9);
+  const best = (ps) => ps.reduce((b, p) => key(p) < key(b) ? p : b);
+  const g = best(give), r = best(get);
+  const rg = rankOf(g), rr = rankOf(r);
+  const ranks = rg !== undefined && rr !== undefined ? rankGap(rg, rr) : undefined;
+  const rostered = g.pctRostered !== undefined && r.pctRostered !== undefined ? Math.round(Math.abs(g.pctRostered - r.pctRostered)) : undefined;
+  const lopsided = ranks !== undefined && ranks.ratio >= VETO_RANK_RATIO && ranks.gap >= VETO_RANK_GAP || rostered !== undefined && rostered >= VETO_ROSTERED_GAP;
+  if (!lopsided)
+    return;
+  const vp = (p) => ({ name: p.name, ...rankOf(p) !== undefined ? { rank: rankOf(p) } : {}, ...p.pctRostered !== undefined ? { pct_rostered: Math.round(p.pctRostered) } : {} });
+  const basis = give.length === 1 && get.length === 1 ? "one_for_one" : "best_player";
+  const by = source === "engine" ? " (ranks by this model's player value)" : "";
+  const desc = (p) => {
+    const parts = [...rankOf(p) !== undefined ? [`ranked ${ord(rankOf(p))}`] : [], ...p.pctRostered !== undefined ? [`${Math.round(p.pctRostered)}% rostered`] : []];
+    return `${p.name} is ${parts.join(" and ")}`;
+  };
+  const lead = basis === "one_for_one" ? "This" : "Comparing the best player on each side, this";
+  const reviewed = reviewLine(review);
+  const text = `${lead} may look lopsided to your league: ${desc(g)}, ${desc(r)}${by}. ${reviewed}`;
+  return {
+    rank_source: source,
+    basis,
+    you_give: vp(g),
+    you_get: vp(r),
+    ...ranks ? { rank_ratio: Math.round(ranks.ratio * 10) / 10, rank_gap: ranks.gap } : {},
+    ...rostered !== undefined ? { rostered_gap: rostered } : {},
+    trade_review: review ?? "unknown",
+    text
+  };
+}
+function looker(estimated, lists, snapshotPlayers) {
+  const order = estimated ? [...estimated.entries()].sort((a, b) => b[1].value - a[1].value) : [];
+  const engine = new Map(order.map(([id], i) => [id, i + 1]));
+  const host = new Map;
+  for (const list of lists)
+    for (const r of list) {
+      if (r.rank === undefined && r.pct_rostered === undefined)
+        continue;
+      const hit = resolvePlayer(r.name, snapshotPlayers);
+      if (hit.status !== "matched")
+        continue;
+      const h = host.get(hit.player.id) ?? {};
+      host.set(hit.player.id, { rank: h.rank ?? r.rank, pct_rostered: h.pct_rostered ?? r.pct_rostered });
+    }
+  return (e) => {
+    const h = host.get(e.id);
+    return {
+      id: e.id,
+      name: e.name,
+      ...estimated ? { engineRank: engine.get(e.id) ?? order.length + 1 } : {},
+      ...h?.rank !== undefined && h.rank > 0 ? { hostRank: h.rank } : {},
+      ...h?.pct_rostered !== undefined ? { pctRostered: h.pct_rostered } : {}
+    };
+  };
+}
+
 // src/card.ts
 var WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 var weekdayOf = (d) => WEEKDAYS[new Date(d + "T00:00:00Z").getUTCDay()];
@@ -989,6 +1067,7 @@ function rosterRuleLine(you, them) {
   const parts = [...part("you", you?.roster_rule), ...part("they", them?.roster_rule)];
   return parts.length ? `Roster spots: ${parts.join("; ")}.` : undefined;
 }
+var lookOf = (p) => [...p.rank !== undefined ? [`ranked ${ordinal(p.rank)}`] : [], ...p.pct_rostered !== undefined ? [`${p.pct_rostered}% rostered`] : []].join(" and ");
 function buildTradeCard(o, c) {
   const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
   const notes = [...c.leftOut ?? []];
@@ -1004,6 +1083,11 @@ function buildTradeCard(o, c) {
       ...x.next_weeks ? { next_delta_points: x.next_weeks.you.delta_points } : {}
     }));
     const hasNext = offers.some((x) => x.next_delta_points !== undefined);
+    const flagged = (o.offers ?? []).slice(0, 5).flatMap((x) => x.veto_note ? [x.veto_note] : []);
+    for (const v of flagged)
+      notes.push(`${v.you_give.name} (${lookOf(v.you_give)}) → ${v.you_get.name} (${lookOf(v.you_get)}) may look lopsided to your league${v.rank_source === "engine" ? ", by this model's player value rank" : ""}.`);
+    if (flagged.length)
+      notes.push(reviewLine(flagged[0].trade_review, true));
     return {
       kind: "trade",
       mode: "search",
@@ -1029,6 +1113,8 @@ function buildTradeCard(o, c) {
     card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
   if (o.other_team)
     card.other_team = { delta_points: o.other_team.delta_points };
+  if (o.veto_note)
+    notes.push(o.veto_note.text);
   if (you.empty_slots?.length)
     notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);
   if (c.points) {
@@ -3086,7 +3172,7 @@ function buildRotoTradeCard(o, give, get) {
     ...y.punt_fit ? { punt: { punted: y.punt_fit.punted, before: y.punt_fit.expected_points_before, after: y.punt_fit.expected_points_after, delta_expected_points: y.punt_fit.delta_expected_points } } : {},
     partner_delta_expected_points: t.partner_side.delta_expected_points,
     categories: o.categories_used.filter((k) => (k in y.categories_delta)).map((k) => ({ name: k, delta: y.categories_delta[k] })),
-    notes: notesOf(o)
+    notes: [...notesOf(o), ...t.veto_note ? [t.veto_note.text] : []]
   };
 }
 function topCategories2(d, order, skip = []) {
@@ -3743,6 +3829,10 @@ function analyzeRoto(input, snapshotIn) {
       },
       partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) }
     };
+    const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
+    const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
+    if (veto)
+      out.trade.veto_note = veto;
   }
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
   if (out.waiver)
@@ -5010,7 +5100,7 @@ function runWaiver(input, snapshot, reference, currentSeason, baseline) {
     throw new Error("waiver.candidates has more than 60 players; send the best available");
   return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline));
 }
-var ord = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
+var ord2 = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
 var MODEL_LIMIT = "This model counts a bench player as sitting all week; it does not model days when starters are off, so any value he would give on those days is not counted.";
 var DAILY_LIMIT = "In this daily league there is no fixed starter/bench line: each day the players placed in the counted slots count, and he is credited on every day he would be placed in one.";
 function explainUnranked(u, roster, slots, daily = false) {
@@ -5026,7 +5116,7 @@ function explainUnranked(u, roster, slots, daily = false) {
   const rank = 1 + roster.filter((p) => p.value > u.add.value).length;
   const r = { ...base, rank_if_added: rank, roster_size_with_add: size };
   if (daily) {
-    const by = `He would rank ${ord(rank)} of ${size} on your roster by production.`;
+    const by = `He would rank ${ord2(rank)} of ${size} on your roster by production.`;
     if (u.reason === "bench-only")
       return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
     if (u.drop === null)
@@ -5034,13 +5124,13 @@ function explainUnranked(u, roster, slots, daily = false) {
     return { ...r, would_replace: u.drop.name, explanation: `${by} Swapping him for ${u.drop.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
   }
   if (u.reason === "bench-only") {
-    return { ...r, explanation: `He would rank ${ord(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
+    return { ...r, explanation: `He would rank ${ord2(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
   if (u.drop === null)
     return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but in this model he does not improve your weekly win chance. ${MODEL_LIMIT}` };
   const drop = u.drop;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
-  return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
+  return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord2(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord2(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
 }
 function planIL(input, ilOpenGiven) {
   const { roster_spots, il_slots, il_eligible_statuses } = input.league;
@@ -5174,6 +5264,7 @@ function checkTradeSides(give, get, myIds) {
   if (already.length > 0)
     throw new Error(`${already.map((p) => p.name).join(", ")} ${already.length === 1 ? "is" : "are"} already on your roster: a trade can only bring in players from another team.`);
 }
+var withVeto = (v) => v ? { veto_note: v } : {};
 function runTrade(input, snapshot, reference, currentSeason, baseline) {
   return tradeWith(input, snapshot, moveSetup(input, input.trade, snapshot, reference, currentSeason, baseline));
 }
@@ -5218,6 +5309,7 @@ function tradeWith(input, snapshot, st) {
     const myAll = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
     const shared = theirs.filter((p) => myAll.has(p.id));
     const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top: t.top ?? 5 });
+    const look2 = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched = {
       mode: "search",
@@ -5229,7 +5321,8 @@ function tradeWith(input, snapshot, st) {
           get: o.get.name,
           you: sideOf(o.mine, punted),
           other_team: sideOf(o.theirs),
-          ...nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {}
+          ...nm && nt ? { next_weeks: { you: sideOf(nm, punted), other_team: sideOf(nt) } } : {},
+          ...withVeto(vetoNote([look2(o.give)], [look2(o.get)], input.league.trade_review))
         };
       }),
       assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...punted ? [puntNote(punted)] : []]
@@ -5243,6 +5336,8 @@ function tradeWith(input, snapshot, st) {
   const get = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
+  const look = looker(st.estimated, [t.give, t.get, input.roster, t.other_roster ?? []], snapshot.players);
+  const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
   const you = evaluateTrade(mine, give, get, env);
   const out = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...punted ? [puntNote(punted)] : []] };
   if (theirs.length > 0) {
@@ -5257,6 +5352,8 @@ function tradeWith(input, snapshot, st) {
       out.next_weeks.other_team = sideOf(nt);
     }
   }
+  if (veto)
+    out.veto_note = veto;
   out.card = buildTradeCard(out, cardContext({ give: give.map((p) => p.name), get: get.map((p) => p.name) }));
   return out;
 }
