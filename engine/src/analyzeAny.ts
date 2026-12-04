@@ -22,6 +22,7 @@ import { resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
+import { prepareSoFar, type SoFarSide } from "./sofar";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
 import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, luckScale, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
@@ -46,6 +47,8 @@ export interface AnyMatchupOutput {
   so_far_counted: boolean;
   /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0). */
   live_score: LiveScore;
+  /** Issue #63: what was missing, unknown or did not add up in `so_far` (each also in `warnings`). Say these before the numbers. */
+  so_far_notes?: string[];
   /** The league's categories, as codes. */
   categories_used: string[];
   /** Whole percent of simulated weeks you win each category outright. */
@@ -240,7 +243,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     if (input.waiver) out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories);
     if (input.trade) out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
   }
-  out.warnings = leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]);
+  out.warnings = [...leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]), ...(out.matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)];
   return out;
 }
 
@@ -303,7 +306,6 @@ function runAnyMatchup(
   const sfIn = m.so_far as unknown as SoFar | undefined;
   const need = weights ? [] : neededStats(codes);
   const needShots = { fg: need.includes("fgm") || need.includes("fga"), ft: need.includes("ftm") || need.includes("fta") };
-  const needOther = need.filter((k) => !["fgm", "fga", "ftm", "fta"].includes(k));
   // The matchup period (issue #43): an ordinary week, or two NBA weeks merged by the host.
   const mp = matchupPeriod(input, snapshot, m.week_start ?? thisMonday, (m.week_start ?? thisMonday) === thisMonday ? wk0 : undefined);
   if (sfIn) {
@@ -316,10 +318,16 @@ function runAnyMatchup(
       for (const k of ["fgm", "fga", "ftm", "fta"] as const) if (side?.[k] !== undefined && !(typeof side[k] === "number" && side[k]! >= 0)) throw new Error(`matchup.so_far: ${k} must be a number of 0 or more`);
   }
   // The live score: exact (counts), estimated (only FG% / FT%) or fresh-week (not usable: the whole week is simulated from 0-0).
-  const otherOk = sfIn ? [sfIn.you, sfIn.opponent].every((side) => needOther.every((k) => typeof side?.[k] === "number" && side[k]! >= 0) && (!weights || typeof side?.points === "number")) : false;
-  const liveScore: LiveScore = sfIn && otherOk ? liveScoreOf([sfIn.you, sfIn.opponent], needShots) : "fresh-week";
-  const sf = liveScore === "fresh-week" ? undefined : sfIn;
+  // Issue #63: what the host shows is taken as given (`reb` as a total, `pts` as a check); a missing stat counts from 0 and is
+  // named, an unknown key is named. The live score is dropped only when a side gives nothing usable.
+  const prep = sfIn ? prepareSoFar(sfIn.you as SoFarSide, sfIn.opponent as SoFarSide, need, codes) : undefined;
+  const soFarNotes = prep?.notes ?? [];
+  const sfReady: SoFar | undefined = sfIn && prep && !prep.unusable ? { ...sfIn, you: prep.you as SoFar["you"], opponent: prep.opponent as SoFar["opponent"] } : undefined;
+  const shotsKnown = { fg: needShots.fg && !prep?.shotsMissing.includes("fg"), ft: needShots.ft && !prep?.shotsMissing.includes("ft") };
+  const liveScore: LiveScore = sfReady ? (prep!.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown)) : "fresh-week";
+  const sf = sfReady;
   if (sfIn && !sf) assumptions.push(FRESH_WEEK_NOTE);
+  for (const n of soFarNotes) assumptions.push(`WARNING: ${n}`);
   const weekStart = mp.weekStart;
   const week = mp.week;
   const pw = mp.long ? { periodWeeks: mp.period.weeks } : {};
@@ -419,7 +427,7 @@ function runAnyMatchup(
     assumptions.push(sf.games_left
       ? `The ${mp.long ? "matchup period" : "week"} is under way: stats already banked are kept, and the games still to play (your lineup has ${Math.round(me.share * 100)}% of its ${mp.long ? "period" : "week"} left, theirs ${Math.round(opp!.share * 100)}%) are simulated from each player's own team games left. Games in progress or already counted by the league site must not be in the games left.`
       : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share! * 100)}% of each team's games are simulated. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`);
-  if (liveScore === "estimated") {
+  if (liveScore === "estimated" && sf && liveScoreOf([sf.you, sf.opponent], shotsKnown) === "estimated") {
     const madeCount = neededStats(codes.filter((c) => c !== "FG%" && c !== "FT%")).some((k) => k === "fgm" || k === "ftm");
     assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}${madeCount ? " Points and made-shot categories in this league are counted from those estimated made shots, so they are rougher than the other banked stats." : ""}`);
   }
@@ -481,7 +489,7 @@ function runAnyMatchup(
     games_source: week ? "schedule" : "assumed",
     schedule_incomplete: tbd > 0,
     opponent: m.opponent && m.opponent.length > 0 ? "roster" : "typical",
-    lineup_slots: slots, weeks, so_far_counted: Boolean(sf), live_score: liveScore,
+    lineup_slots: slots, weeks, so_far_counted: Boolean(sf), live_score: liveScore, ...(soFarNotes.length ? { so_far_notes: soFarNotes } : {}),
     categories_used: codes,
     categories: weights ? {} : Object.fromEntries(codes.map((c) => [c, pct(r.categories[c]!)])),
     ...(pr ? { expected_points: { you: Math.round(pr.expectedMe * 10) / 10, opponent: Math.round(pr.expectedOpponent * 10) / 10, margin: Math.round((pr.expectedMe - pr.expectedOpponent) * 10) / 10 } } : {}),
