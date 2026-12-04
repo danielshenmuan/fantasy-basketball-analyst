@@ -44,6 +44,41 @@ Follow `../analyst/reading-a-league.md`: read, in one pass and without asking fo
 
 ## 4. Hand off
 
-Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt or draft help. When any result has `schedule_incomplete: true`, say so first, before any trade, waiver, matchup or outlook number: the NBA schedule still has games with a team to be announced, so some game counts may be low. State the benchmark before any percentile (`percentile_basis`), and call the daily-lineup number the "week win chance with daily lineups".
+Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt or draft help.
+
+**A pickup question in a daily-lineup league** (`lineup: daily` on the card, "who should I pick up", "stream a spot", "how do I use my adds this week") with a known opponent this week: run the `matchup` skill with `matchup.daily.stream` (free agents only, `adds_left`), not the plain waiver ranking. Its streaming plan is the day-by-day answer for this week. Use `waiver` when the question is about the next few weeks or the rest of the season, or in a weekly-lock or roto league.
+
+## 5. Cards first, without being asked
+
+When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude desktop app), **always** add the card flag for each skill you run, then show each card from its file **exactly as written**, before any text. Do not wait for the user to ask for a visual. Elsewhere (a terminal, ChatGPT, a file that cannot be shown) skip the cards; the text answer is complete on its own.
+
+| Skill run | Flags (cards shown in this order) |
+|---|---|
+| `team-check` | `--team-card-html`; roto: also `--standings-card-html` |
+| `matchup` | `--card-html`; who to start each day: also `--lineup-card-html` |
+| pickup in a daily-lineup league (`matchup` with `daily.stream`) | `--card-html`, then `--streaming-card-html` |
+| `waiver` | `--waiver-card-html`; with `adds_left`, not roto: also `--streaming-card-html` |
+| `trade` | `--trade-card-html` |
+| `outlook` | `--outlook-card-html` |
+| `setup` (its first team check) | `--team-card-html` |
+
+## 6. How to answer
+
+**One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON (`assumptions`, `basis`, notes), not in the reply.
+
+- **Length**: the cards, then the headline (one line), the facts that decide it, the measured moves, and at most 2-3 notes. No closing summary, no recap of the method.
+- **Explain like a fantasy player.** Lead with what decides the week: the categories still in play and how close they are. Say once, in one line, which categories are already decided ("REB and STL are settled: no move changes them"), and never give a number for a category that cannot change. When the result classifies categories as decided, in play or swing (the category status added in issue #47), use that status; until a result carries it, call a category decided only when its win chance is under 5% or over 95%.
+- **Category lists show the percentage only.** No column or tag of words beside it ("Yours", "Likely lost", "Toss-up"); the card's bars already show it. "Toss-up" may appear in a sentence for a category near 50%.
+- **One model per answer.** In a daily-lineup league every number comes from the daily section: the week win chance with daily lineups (`daily.baseline_week_win_pct`), its categories (`daily.categories_pct`) and likely final (`daily.likely_final`). Never put the plain weekly `week_win_pct` or `categories` in the same answer.
+- **Notes you may add** (only when they apply, one short line each, the schedule warning always first):
+  - The schedule is not final (`schedule_incomplete`): "The NBA schedule still has games with a team to be announced, so some game counts may be low." Say it before any number.
+  - A two-week matchup period: "This is a two-week matchup (Nov 30 - Dec 13)."
+  - An estimated live score: "live score estimated from Yahoo's percentages" (one clause).
+  - Names not found or ambiguous: ask which player was meant.
+  - Adds: "You've used 1 of 4 adds." Nothing about how the free-agent list was built unless asked.
+  - The user's own scenario, as theirs: "with Embiid back Thursday, as you said".
+  - An OUT player with no return date: "Counting Embiid as out this week and back next week (no return date)."
+  - Anything else the skill marks as changing what a number means (rougher numbers on an assumed schedule, a stale data file, a setting the model does not count).
+- **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "I didn't change anything", "entertainment, not betting advice"; which model or method was used, simulation counts, luck, seeds, run-to-run differences, data sources or dates; your own observations about the run. Read-only behaviour is a rule you follow, not something you announce.
 
 If the engine cannot run, say the analysis is unavailable. Do not estimate.

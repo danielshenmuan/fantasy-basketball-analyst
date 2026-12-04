@@ -16,7 +16,7 @@ Gives a category-by-category health check of a fantasy basketball roster. A scri
 
 **Look for a league card first.** If the user pasted a "FANTASY LEAGUE CARD", or `~/.fantasy-analyst/league.json` exists, take the settings from it and show them in one line. If there is no card, suggest running the `setup` skill (it saves a card for next time), but do not block on it: read the settings from the league site, or ask directly. If the user did not name a skill at all, the `analyst` skill is the entry point that routes here.
 
-**Read the roster without asking the user to paste it.** Follow `../analyst/reading-a-league.md` (per-host recipes for Yahoo and ESPN, and the full fallback ladder). In short, the first route that works, in this order, saying in one line which one you are using:
+**Read the roster without asking the user to paste it.** Follow `../analyst/reading-a-league.md` (per-host recipes for Yahoo and ESPN, and the full fallback ladder). In short, the first route that works, in this order:
 1. A connected league tool for that site.
 2. Claude in Chrome, in the user's own signed-in browser (open the roster page in a new tab).
 3. The built-in browser or computer use; if a login is needed, ask the user to sign in themselves.
@@ -43,16 +43,16 @@ If the script cannot run at all (no Node, no file access), tell the user the ana
 
 ## Show the team-check card (where the chat app can draw it)
 
-Add `--team-card-html card.html` to the command above: the script still prints the JSON, and also writes the team-check card, a self-contained HTML fragment, to that file. Put the team's name as the league shows it in the request as `team_name` (a label only; no number depends on it; in roto the standings' name is used).
+**When the chat app can draw visuals, always add** `--team-card-html card.html` to the command above, whether or not the user asked for a visual: the script still prints the JSON, and also writes the team-check card, a self-contained HTML fragment, to that file. Put the team's name as the league shows it in the request as `team_name` (a label only; no number depends on it; in roto the standings' name is used).
 
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`team_card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own, including the `percentile_basis` sentence and the warnings.
 
-What it shows: the team name with the league format (`9 categories`, the count of a custom list, `points` or `roto`); the chance to win a typical week (in roto, the expected place with roto points now and expected and the first and top-few chances); in a points league, expected week points against a typical team; one row per category in the league's order with its band (elite, strong, neutral, weak) and its percentile (in roto, expected roto points), or one row for week points in a points league; and only the notes that change what a number means (players left out, IL players, an unfinished schedule, scoring the model does not count).
+What it shows: the team name with the league format (`9 categories`, the count of a custom list, `points` or `roto`); the chance to win a typical week (in roto, the expected place with roto points now and expected and the first and top-few chances); in a points league, expected week points against a typical team; one row per category in the league's order with its band (elite, strong, neutral, weak) and its percentile (in roto, expected roto points), or one row for week points in a points league; and only the notes that change what a number means (players left out, an unfinished schedule, scoring the model does not count).
 
 ### The roto standings card (roto leagues)
 
-In a roto league also add `--standings-card-html standings.html` and show it **under the team-check card**, the same way: the fragment exactly as written where the chat app draws visuals, nothing elsewhere (`standings_card` in the JSON holds the same numbers; `team_check.table` is what it reads).
+In a roto league always also add `--standings-card-html standings.html` and show it **under the team-check card**, the same way: the fragment exactly as written where the chat app draws visuals, nothing elsewhere (`standings_card` in the JSON holds the same numbers; `team_check.table` is what it reads).
 
 What it shows: every team in the league, one row each, sorted by expected final place: the expected place, the team, its roto points now, its expected final roto points as a bar (out of the most a team can score, teams × categories), and its chance to finish first and in the top few. The user's team is highlighted. When shooting totals so far were estimated from percentages, it says so. Quote other teams' numbers as given; never rank or judge them beyond what the table shows.
 
@@ -70,17 +70,22 @@ What it shows: every team in the league, one row each, sorted by expected final 
 
 ## How to talk about it
 
-- Lead with the picture: the categories the team is built to win, the categories it is losing, and the weekly win chance. Use the bands for strength and the percents from `matchup` for win chances. Do not mention z-scores or an internal score.
-- To say which players drive a category, you may use each player's per-category values in `players` to rank them, but describe it in words ("Jokic and Sengun carry your rebounds"). Never quote those numbers.
-- **Everything you say about strategy must be measured, never your own judgment.** Do not recommend punting a category, a build, a pickup, a drop or a trade. If the user asks, point them to the `waiver` or `trade` skill, which score a specific pickup, drop or trade by what it does to the weekly win chance. Whether to punt a category is never recommended: say the analysis does not recommend punts, and give the measured picture instead. If the user has stated a punt themselves, the `trade` and `waiver` skills can score a move with it (punt fit, beside the overall number). Do not describe a category as "cheap to fix" or "easiest to win" unless a number in the result says it.
-- This is entertainment and strategy help. It is not betting or financial advice.
+**One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.
+
+- **Order and length**: the card(s); then the week win chance in one line; the categories the team is built to win and the ones it is losing, with their bands; who drives the strongest and weakest ones, in words ("Jokic and Sengun carry your rebounds"; never quote the per-player values); at most 2-3 notes. No closing summary.
+- **Schedule not final: first** (`matchup.schedule_incomplete`): "This week's NBA schedule still has games with a team to be announced, so some game counts may be low."
+- **Say once what a percentile compares with**, in one clause, before the first one (`percentile_basis.say`: simulated drafts of a league the same size, not a rank in this league; IL players left out by name). A band answers "how strong for the season"; the week win chance answers "this week". When they differ, name the reason in one clause (games this week, or the matchup).
+- **Categories: percentages or signed points only**, never a column or tag of words beside them ("Yours", "Likely lost", "Toss-up"); the card shows the bars.
+- **Notes that may apply** (one short line each): names not found or ambiguous (ask which player); a rookie or player with no usable data (`low`/`none`); a minutes change (`role_change`); a two-week matchup period (see Known limits); a scoring setting the model does not count; a stale data file.
+- **Everything about strategy is measured, never your own judgment.** No punt, build, pickup, drop or trade suggestions, nothing "cheap to fix" or "easiest to win" unless a number says it. If the user asks, run `waiver` or `trade`; punts are never recommended (one line).
+- Use plain words. No z-scores or internal scores.
+- **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "entertainment, not betting advice"; which model, simulation counts, luck, seeds, data sources or dates, run-to-run differences, or your own observations about the run. Read-only is a rule you follow, not something you announce.
 
 ## Known limits (mention one only when it changes the answer for this roster)
 
 - **Two-week matchup periods: warn first.** When the current matchup period is longer than a week (the league card's `matchup_periods`, or the host's matchup header spans more than 7 days: the NBA Cup knockout week and the All-Star week), say so before the numbers: the team check's weekly win chance is for a typical one-week matchup, and this period is one matchup over two weeks, with about twice the games. For this period's real matchup, point to the `matchup` skill, which models the whole period.
 
-- **Players are valued from their last three completed seasons, not from this season's games.** The one exception is a player with no completed season (a rookie): he is judged on this season's games, which can swing a lot early on. A player with fewer than 5 games this season and no history counts as an average player (`none`). If the roster has a rookie or a returning player, say the number is less certain.
-- A veteran who is playing far above or below his past seasons is not adjusted for it.
+- A rookie (no completed NBA season) is judged on this season's games alone, which can swing early; a player with fewer than 5 games and no history counts as an average player (`none`). If the roster has one, say that player's number is less certain.
 - Positions, injuries to starters, rest days and daily lineup limits are not modelled. The weekly simulation does use the real game counts when the data has the schedule.
 
 ## Data

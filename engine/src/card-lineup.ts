@@ -55,7 +55,6 @@ export function buildLineupCard(d: DailyOutput, c: LineupCardContext): LineupCar
   const counted_by_day = g.dates.map((_, i) => g.players.filter((p) => p.cells[i]!.state === "counted").length);
   const seen = new Set<string>(rows.flatMap((r) => r.cells.flatMap((x) => (x.set ? [x.state, "set"] : [x.state]))));
   const notes: string[] = [];
-  if (d.changes?.length) notes.push("Your forced starts and benches are not applied here: this is the best lineup each day.");
   if (c.scheduleIncomplete) notes.push("The NBA schedule for this period still has games with a team to be announced, so some game counts may be low.");
   return {
     kind: "lineup",

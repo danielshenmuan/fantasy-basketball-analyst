@@ -42,8 +42,9 @@ describe("outlook card", () => {
   test("weeks are shaded by the win chance: 60% or more green, 40% or less red, gray between", () => {
     expect(card.weeks.map((w) => w.tone)).toEqual(["win", "loss", "even", "win", "loss", "even"]);
   });
-  test("one short note, the coin flips; no method notes or footer", () => {
-    expect(card.notes).toEqual(["Other teams' remaining games are counted as coin flips, so the top and bottom of the table are understated."]);
+  test("no notes on a final schedule: the coin flips stay in the JSON assumptions, no method notes or footer (#53)", () => {
+    expect(card.notes).toEqual([]);
+    expect(out.assumptions.join(" ")).toMatch(/coin flips/);
     const html = renderOutlookCard(card);
     for (const bad of [/simulat/i, /runs?\b/i, /snapshot/i, /source/i, /fantasy value/i, /seed \d/i, /linear-gradient/, /box-shadow/]) expect(html).not.toMatch(bad);
   });

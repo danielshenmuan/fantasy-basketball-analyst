@@ -105,10 +105,10 @@ describe("daily lineup card", () => {
     expect(renderLineupCard(g).match(/class="fa-grid"/g)!.length).toBe(3);
   });
 
-  test("forced starts and benches: the grid stays the plain best lineup, and says so", () => {
+  test("forced starts and benches: the grid stays the plain best lineup, with no footer note (#53)", () => {
     const o = analyze({ league, roster, matchup: { ...matchup, daily: { bench: [{ name: roster[0]!.name }] } } }, snapshot).matchup!;
     expect(o.daily!.lineup_grid).toEqual(d.lineup_grid);
-    expect(o.lineup_card!.notes.join(" ")).toMatch(/not applied here/);
+    expect(o.lineup_card!.notes).toEqual([]);
   });
 
   test("no lineup card without a daily section", () => {

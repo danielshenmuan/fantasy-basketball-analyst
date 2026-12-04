@@ -280,8 +280,6 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
   }
   const teams = o.league.teams;
   const m = o.matchup;
-  const basis = o.percentile_basis;
-  if (basis.excluded_il.length) notes.push(`Left out (IL): ${basis.excluded_il.join(", ")}.`);
   if (m?.schedule_incomplete) notes.push("This week's NBA schedule still has games with a team to be announced, so some game counts may be low.");
   const notScored = o.assumptions.find((a) => a.startsWith("NOT SCORED: "));
   if (notScored) notes.push(`Not counted: ${notScored.slice("NOT SCORED: ".length).split(".")[0]}.`);

@@ -47,8 +47,8 @@ describe("team-check card: nine categories", () => {
     }
   });
 
-  test("notes: the IL player left out; nothing about how it was measured", () => {
-    expect(c.notes).toEqual([`Left out (IL): ${roster[12]!.name}.`]);
+  test("notes: no IL footer and nothing about how it was measured (#53)", () => {
+    expect(c.notes).toEqual([]);
     const all = JSON.stringify(c);
     for (const w of ["simulated weeks", "snapshot", "generated", "seed", "source"]) expect(all).not.toContain(w);
   });

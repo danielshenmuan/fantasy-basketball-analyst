@@ -974,9 +974,6 @@ function buildTeamCheckCard(o, teamName) {
   }
   const teams = o.league.teams;
   const m = o.matchup;
-  const basis = o.percentile_basis;
-  if (basis.excluded_il.length)
-    notes.push(`Left out (IL): ${basis.excluded_il.join(", ")}.`);
   if (m?.schedule_incomplete)
     notes.push("This week's NBA schedule still has games with a team to be announced, so some game counts may be low.");
   const notScored = o.assumptions.find((a) => a.startsWith("NOT SCORED: "));
@@ -1784,8 +1781,6 @@ function buildLineupCard(d, c) {
   const counted_by_day = g.dates.map((_, i) => g.players.filter((p) => p.cells[i].state === "counted").length);
   const seen = new Set(rows.flatMap((r) => r.cells.flatMap((x) => x.set ? [x.state, "set"] : [x.state])));
   const notes = [];
-  if (d.changes?.length)
-    notes.push("Your forced starts and benches are not applied here: this is the best lineup each day.");
   if (c.scheduleIncomplete)
     notes.push("The NBA schedule for this period still has games with a team to be announced, so some game counts may be low.");
   return {
@@ -4480,8 +4475,6 @@ function buildOutlookCard(o, inp, c) {
   const notes = [];
   if (o.schedule_incomplete)
     notes.push("Some remaining weeks still have NBA games with a team to be announced, so some game counts may be low.");
-  if (o.playoffs)
-    notes.push("Other teams' remaining games are counted as coin flips, so the top and bottom of the table are understated.");
   const card = {
     kind: "outlook",
     header: {

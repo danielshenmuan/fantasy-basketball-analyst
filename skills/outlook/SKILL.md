@@ -1,6 +1,6 @@
 ---
 name: outlook
-description: Rest-of-season and playoff outlook for head-to-head fantasy basketball leagues. Use when the user asks about making the playoffs, their seed, a bye, their title chances, how many wins they will finish with, or how a pickup or trade changes their playoff odds. Reads the league's standings, remaining matchups and playoff rules and returns projected wins, playoff chance, seed chances and a title chance. Measured, with the limits stated.
+description: Rest-of-season and playoff outlook for head-to-head fantasy basketball leagues. Use when the user asks about making the playoffs, their seed, a bye, their title chances, how many wins they will finish with, or how a pickup or trade changes their playoff odds. Reads the league's standings, remaining matchups and playoff rules and returns projected wins, playoff chance, seed chances and a title chance. Measured.
 ---
 
 # Fantasy basketball: rest of season and playoffs
@@ -39,12 +39,12 @@ echo '{"team_name":"Pick and Roll Call","league":{"teams":12,"roster_spots":13,"
 
 ## Show the outlook card (where the chat app can draw it)
 
-Add `--outlook-card-html card.html` to the command above: the script still prints the JSON, and also writes the outlook card, a self-contained HTML fragment, to that file. Put the user's team name in the request as `team_name`, and each remaining opponent's team name as `opponent_name` in its `remaining` entry (labels only; no number depends on them).
+**When the chat app can draw visuals, always add** `--outlook-card-html card.html` to the command above, whether or not the user asked for a visual: the script still prints the JSON, and also writes the outlook card, a self-contained HTML fragment, to that file. Put the user's team name in the request as `team_name`, and each remaining opponent's team name as `opponent_name` in its `remaining` entry (labels only; no number depends on them).
 
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`outlook.card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
 
-What it shows: the team name with its record, current place and the league format; the playoff chance with projected wins beside it, then the bye chance (when the bracket has byes) and the title chance; the chance of each playoff seed and of missing the playoffs; one box per remaining matchup with the opponent and that week's win chance (green at 60% or more, red at 40% or less; a two-week period is one box with both weeks' dates; an opponent in italics is a typical team, its roster not read); the move, when one was asked, as before → after for the playoff chance, wins and title chance; and one line that other teams' remaining games are coin flips (plus one line when a remaining week's NBA schedule still has games with a team to be announced). Without standings it shows projected wins and the week boxes only.
+What it shows: the team name with its record, current place and the league format; the playoff chance with projected wins beside it, then the bye chance (when the bracket has byes) and the title chance; the chance of each playoff seed and of missing the playoffs; one box per remaining matchup with the opponent and that week's win chance (green at 60% or more, red at 40% or less; a two-week period is one box with both weeks' dates; an opponent in italics is a typical team, its roster not read); the move, when one was asked, as before → after for the playoff chance, wins and title chance; and one line when a remaining week's NBA schedule still has games with a team to be announced. Without standings it shows projected wins and the week boxes only.
 
 ## Read the result
 
@@ -55,13 +55,15 @@ Look at the `outlook` object:
 - `schedule_incomplete`: true when any remaining week's NBA schedule still has games with a team to be announced, so some game counts may be low. Say so first, before any number (see below).
 - `playoffs` (needs standings): `make_pct`, `bye_pct`, `seed_pct` (chance of each seed), `round_win_pct` (chance of winning each round you play, given you are in it), `title_pct`, and `tiebreak_decides_pct` (how often your spot hung on a tie in the record, which the tiebreaker or a coin flip settled).
 - `move`: the same numbers with the change, `delta_wins`, `delta_playoff_points` and `delta_title_points`. Quote it as a difference between two simulations.
-- `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count. Here that includes one point: other teams' remaining games are coin flips (their rosters are not known), so the top and bottom of the table are understated.
+- `assumptions`: Do not recite these in the answer (no method notes, simulation counts, data sources or dates). Relay only one that changes what a number means: a player left out, a schedule not final, an estimated live score, a league setting the model does not count. Other teams' remaining games are coin flips (their rosters are not known): mention it only when the user asks how other teams are counted, or why a strong rival looks low.
 
 ## How to talk about it
 
-- **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any playoff, win or title number, is that the NBA schedule for one or more remaining weeks (name them from `per_week`) still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
-- Lead with the playoff chance and projected wins, then the seed and title chances, then the move if one was asked.
-- These are probabilities for the roster as it stands, not predictions. Do not say a team is "safe" or "doomed"; say the chance.
-- Do not add advice of your own (which category to give up, who to target): only what the script measured. A recommendation to punt is never made.
-- If `tiebreak_decides_pct` is large, say the tiebreaker matters and quote it as the league states it; the model only knows today's tiebreak values.
-- This is entertainment and strategy help. It is not betting or financial advice.
+**One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.
+
+- **Order and length**: the card; then the playoff chance and projected wins in one line; the seed and title chances; the move before → after when one was asked; at most 2-3 notes. No closing summary.
+- **Schedule not final: first.** When `schedule_incomplete` is true, the first line names the remaining weeks (from `per_week`) whose NBA schedule still has games with a team to be announced, so some game counts may be low.
+- Say chances, never "safe" or "doomed".
+- **Notes that may apply** (one short line each): no standings read (only projected wins); `tiebreak_decides_pct` large (the tiebreaker matters; quote it as the league states it); weeks on an assumed schedule (rougher); an OUT player with no return date; names not found or ambiguous.
+- **Do not add advice of your own** (which category to give up, who to target): only what the script measured. A punt is never recommended.
+- **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "entertainment, not betting advice"; which model, simulation counts, luck, seeds, data sources or dates, run-to-run differences, or your own observations about the run. Read-only is a rule you follow, not something you announce.

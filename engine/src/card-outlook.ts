@@ -86,7 +86,6 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
   const r = inp.record;
   const notes: string[] = [];
   if (o.schedule_incomplete) notes.push("Some remaining weeks still have NBA games with a team to be announced, so some game counts may be low.");
-  if (o.playoffs) notes.push("Other teams' remaining games are counted as coin flips, so the top and bottom of the table are understated.");
   const card: OutlookCard = {
     kind: "outlook",
     header: {

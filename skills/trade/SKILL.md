@@ -18,7 +18,7 @@ This skill is read-only. Never ask for a password, never propose or accept a tra
 3. **For evaluating a trade**: the players the user would give and get.
 4. **For scoring the other side, or searching offers**: the other team's roster. Without it you can only score the user's side.
 
-Read your roster and the other team's roster in one pass without asking for pasted text: follow `../analyst/reading-a-league.md` (any team's roster page on Yahoo; `view=mRoster` on ESPN). Then, by the first route that works, in this order, saying in one line which one you use: a connected league tool; Claude in Chrome in the user's own signed-in browser; the built-in browser or computer use (the user signs in themselves if needed); text the user pastes; screenshots; the user typing names. If a route fails, say why in a few words and try the next.
+Read your roster and the other team's roster in one pass without asking for pasted text: follow `../analyst/reading-a-league.md` (any team's roster page on Yahoo; `view=mRoster` on ESPN). Then, by the first route that works, in this order: a connected league tool; Claude in Chrome in the user's own signed-in browser; the built-in browser or computer use (the user signs in themselves if needed); text the user pastes; screenshots; the user typing names. If a route fails, say why in a few words and try the next.
 
 **Rank and percent rostered (for the note on how the deal looks).** When the host shows them on the roster pages (Yahoo: the overall rank and "% Rost" columns; ESPN: `ratings` rank and `ownership.percentOwned`, see `../analyst/reading-a-league.md`), send them on each player as `rank` and `pct_rostered` (0-100), on the roster, `other_roster`, `give` and `get`. Send the league card's `trade_review` as `league.trade_review`. Nothing else in the result depends on them.
 
@@ -37,7 +37,7 @@ With `league.slots` (and `positions` on every player of both rosters and on the 
 When the league sets lineups every day (the league card's `lineup` is `daily`; most Yahoo and ESPN leagues), send `"lineup_lock":"daily"` in `league`. Trades (evaluate and search) are then scored day by day with the same model as the matchup's daily section. In those words when you explain it: **there is no fixed starter/bench line; each day the players placed in the counted slots (the league's starters, positions respected when `league.slots` and positions are given) count, and nobody else does that day.** So a bench player has value on the days a starter ahead of him has no game. The typical opponents are fielded the same way.
 
 - Roster spots matter in this mode: a side left with more players than `roster_spots` drops its lowest-valued player(s), and open roster spots are filled with replacement-level players, as could be added from waivers. In a 2-for-1 the side receiving two players drops its lowest-valued one; the side giving two gets a replacement-level player in the open spot. Say so when quoting an uneven trade.
-- The assumptions say which model was used. If the data has no day-by-day schedule for the weeks used, a daily league is scored with the weekly model and the assumptions say so: tell the user.
+- If the data has no day-by-day schedule for the weeks used, a daily league is scored with the weekly model and the assumptions say so: tell the user in one line (it changes what the numbers mean). Otherwise never say which model was used.
 - A weekly-lock league (`"lineup_lock":"weekly"`), or one sent without `lineup_lock`, is scored exactly as before: each lineup player's games all week, everyone else sitting.
 
 
@@ -74,7 +74,7 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 ## Show the trade card (where the chat app can draw it)
 
-Add `--trade-card-html card.html` to the command above: the script still prints the JSON, and also writes the trade card, a self-contained HTML fragment, to that file. Roto trades have a card too (below).
+**When the chat app can draw visuals, always add** `--trade-card-html card.html` to the command above, whether or not the user asked for a visual: the script still prints the JSON, and also writes the trade card, a self-contained HTML fragment, to that file. Roto trades have a card too (below).
 
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`trade.card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
@@ -103,15 +103,15 @@ Look at the `trade` object:
 
 ## How to talk about it
 
-- **Schedule not final: say it first.** When `schedule_incomplete` is true, the first thing you say, before any trade number, is that the NBA schedule for the weeks used still has games with a team to be announced, so some players' game counts, and these numbers, may be low.
-- Lead with what the trade does to the user's week win chance over the rest of the season, then the next two weeks beside it ("Over the rest of the season your average week win chance goes from 52% to 55% (+3); over the next two weeks it drops 2 points, because ..."). When the two point different ways, say both plainly and let the user decide: a trade can cost a schedule-heavy fortnight and still help the season. Then which categories gain and lose, in words.
-- **Punt fit, when a punt was sent: say it right after the overall number, never instead of it.** For example: "Overall your week win chance goes from 52% to 55% (+3). With your stated punt of FT% and TO counted as lost every week, it goes from 31% to 38% (+7)." Then the category changes for the non-punted categories. Call the punt "your stated punt", never a finding or a recommendation. If the overall and punt-fit changes point different ways, say both plainly and let the user decide. If the other team's numbers are available, say whether the trade helps both sides, one side, or neither. A trade that helps the other team more than you is a measured fact, not a verdict: the user decides.
-- **Do not add advice of your own**: no "you should accept", no guesses about what the other owner will want, no suggestions that were not in the result. If the user asks for something the script did not measure (for example giving up a category), say it was not measured.
-- **The veto-risk note**: when `veto_note` is present, say its `text` after the numbers, as a note about how the deal may look to the league. Never turn it into advice to change the deal (no "add a player", "ask for less", "pick another offer"): the numbers and the user's choice stand as they are.
-- A search finds swaps that look good on paper for both rosters. It does not know what the other owner values, positions, or injuries. Say so.
-- A win chance is not a prediction: never present it as one.
-- This is entertainment and strategy help. It is not betting or financial advice.
+**One rule: say only what changes what the user should do, or how much to trust a specific number.** Everything else stays in the JSON.
 
+- **Order and length**: the card; then one line on what the trade does to the user's week win chance over the rest of the season, with the next two weeks beside it ("Rest of season 52% → 55% (+3); next two weeks -2"); the categories that gain and lose, in words with signed points; the other team's change when known (helps both, one side, or neither: a measured fact, not a verdict); at most 2-3 notes. When the season and the next two weeks point different ways, say both and let the user decide.
+- **Schedule not final: first.** When `schedule_incomplete` is true, the first line, before any number, is: "The NBA schedule still has games with a team to be announced, so some game counts may be low." A two-week matchup period goes right after it, in one line.
+- **Categories: percentages or signed points only**, never a column or tag of words beside them ("Yours", "Likely lost", "Toss-up"); the card shows the bars.
+- **Notes that may apply** (one short line each): names not found or ambiguous (ask which player); the roster-size rule in an uneven trade (`roster_rule`: who is dropped or that a replacement-level player fills the open spot); a required slot left empty (`empty_slots`); the `veto_note` text, as it is, after the numbers (never turned into advice to change the deal); an OUT player with no return date and the return the numbers assume; a minutes change (`role_change`); an assumed schedule; a stale data file.
+- **Punt fit, when a punt was sent: right after the overall number, never instead of it.** "Overall 52% → 55% (+3); with your stated punt, 31% → 38% (+7)." Call it "your stated punt". If the two point different ways, say both and let the user decide.
+- **Do not add advice of your own**: no "you should accept", no guesses about what the other owner wants, no suggestions that were not in the result. Something not measured (giving up a category): say in one line it was not measured.
+- **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "entertainment, not betting advice"; which model, simulation counts, luck, seeds, data sources or dates, run-to-run differences, or your own observations about the run. Read-only is a rule you follow, not something you announce.
 
 ## Points leagues
 
