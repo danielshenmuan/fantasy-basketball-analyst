@@ -13,6 +13,18 @@ Step by step. Step one is the best single add on the first add day (`streaming.m
 
 Nothing else changed: every existing output is byte-identical (26 requests: all docs/cards samples plus four daily streaming variants). The daily streaming card changes by design: with a one-step plan it is the old card plus the new `chances` and `timeline`; with more steps the headline and the move list are the plan's.
 
+## Move timing (issue #57)
+
+Before, every first move was made on the first add day, so the player dropped lost his games before the added player's first game for nothing. Now each move is dated and scored on the latest day that loses nothing:
+
+- The added player takes the spot on his **first counted game** (the first of his games where the best lineup places him). The player dropped keeps every game before that day. Same-day adds: the move is made by that day; next-day adds: by the day before.
+- `timing` on every `streaming.moves[]` and `stream_plan.steps[]`: `by` (the latest day), `after` (the dropped player's last game before then: make the move after it), `today` (the best day is today), `games_kept` (his games that waiting keeps) and `text` ("Make the move today.", "No rush: make the move after tonight's games, by Mon Dec 7. Waiting keeps 1 game.", "No rush: make the move any day by Mon Dec 7."). Moves with games kept also carry `if_today`: the same move made today and its change against the best timing.
+- The plan uses the same rule for every step: a streamer takes the spot on one of his game days, and the one before him keeps his games until then. Because step one may now start later, the plan can also put a streamer in **before** its first add, in the dropped player's days, when that beats keeping him; later steps still swap only the plan's own streamers. Each step's week win chance is the plan up to and including it, in date order.
+- The day strip leaves days before today blank, unless the host's transaction date is given (`daily.stream.acquired: [{name, date}]`): then the dropped player holds the spot from the day he joined.
+- The pickup can be taken by another team while waiting. That risk is the user's to judge; the card says when the move can wait.
+
+Measured with the back-test below (same 180 requests, same-day adds, before → after the timing rule): single best add over no moves +7.7 → +8.2 points of week win chance on average (median +7.1 → +7.7); plan over no moves +11.0 → +11.7 (median +10.4 → +11.1); plan over the single best add +3.3 → +3.6; adds used 2.43 → 2.58. These requests start on Monday, when few dropped players have a game before the add's first; mid-week, with a live roster, the timing matters more (in the #57 report the move threw away a game the same night).
+
 ## Measurement (2025-26, 18 weeks, 180 requests)
 
 Script: `engine/scripts/stream-plan-backtest.ts` (the real engine on a snapshot built per week from the calibration back-test's game export). Weeks: every full week from the sixth (18 weeks, 2025-11-24 to 2026-04-06). Each week, players with 15+ games before it, averaged over those games. A 10-team, 13-player league drafted snake-style by pre-week value (each pick among the best 3 left). **No real free-agent lists exist for 2025-26, so the pool is built by rule: everyone outside the 130 rostered players, ranked by the same pre-week value; the candidates are the best 15 of them whose team plays that week.** Each team plays the next (1-2, 3-4, ...), both sides get a request: as of Monday, 10 lineup slots, standard nine, both rosters fielded day by day, 4 adds left, same-day adds, 10,000 simulated weeks. The schedule is the days teams really played.

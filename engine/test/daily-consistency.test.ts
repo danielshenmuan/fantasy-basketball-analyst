@@ -135,7 +135,8 @@ describe("issue #46: streaming moves and plan steps carry their category changes
   test("every plan step: the change from the step before", () => {
     const p = d.stream_plan!;
     expect(p.steps.length).toBeGreaterThan(0);
-    expect(p.steps[0]!.categories_delta_points).toEqual(d.streaming!.moves[0]!.categories_delta_points!);
+    // When the single best add is the plan's first step, its change is the move's (issue #57: a streamer may come before it).
+    if (p.steps[0]!.add === d.streaming!.moves[0]!.add) expect(p.steps[0]!.categories_delta_points).toEqual(d.streaming!.moves[0]!.categories_delta_points!);
     for (const s of p.steps) expect(Object.keys(s.categories_delta_points!).length).toBe(9);
   });
   test("points leagues: the change in expected points instead", () => {

@@ -55,6 +55,8 @@ export interface StreamingCard {
     role_change?: RoleChange;
     /** With the matchup's category status: his expected totals over these games in the categories still in play or swing. */
     expected?: Record<string, number>;
+    /** Daily (issue #57): when to make the move, e.g. "No rush: make the move after tonight's games, by Mon Dec 7. Waiting keeps 1 game." */
+    timing?: string;
   }[];
   /** "games this week", "games this period", "games left this week"; a multi-step plan: "games for you" (while he holds the spot). */
   games_label: string;
@@ -122,7 +124,7 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
     headline: each
       ? { label: "expected categories won with daily lineups", before: s.baseline_expected_categories!, ...(top ? { after: top.expected_categories!, delta_points: top.delta_categories! } : {}) }
       : { label: d.label, before: s.baseline_week_win_pct, ...(top ? { after: top.week_win_pct, delta_points: top.delta_points } : {}) },
-    plan: top ? [{ add: top.add, drop: top.drop, date: s.add_date, games: top.days_played.length, game_days: top.days_played, ...pickExtras(top, c.status, each) }] : [],
+    plan: top ? [{ add: top.add, drop: top.drop, date: top.timing.by, games: top.days_played.length, game_days: top.days_played, ...pickExtras(top, c.status, each), timing: top.timing.text }] : [],
     games_label: "games left this week",
     alternatives: top ? helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => altOf(m, c.status, each)) : [],
     ...statusParts(c.status),
@@ -145,7 +147,7 @@ function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"
     headline: e
       ? { label: "expected categories won with daily lineups", before: e.no_moves, after: e.plan, delta_points: e.delta_categories }
       : { label: d.label, before: sp.no_moves_week_win_pct, after: sp.plan_week_win_pct, delta_points: sp.delta_points },
-    plan: sp.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played, ...pickExtras(x, c.status, each) })),
+    plan: sp.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played, ...pickExtras(x, c.status, each), timing: x.timing.text })),
     games_label: sp.steps.length > 1 ? "games for you" : two ? "games left this period" : "games left this week",
     alternatives: helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => altOf(m, c.status, each)),
     ...statusParts(c.status),
@@ -246,8 +248,10 @@ function timelineHtml(t: NonNullable<StreamingCard["timeline"]>): string {
     let g = row.map((x) => `<span class="fa-tday">${weekday(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
     g += row.map((x) => `<span class="fa-tadd">${x.add ? "+ add" : ""}</span>`).join("");
     g += row.map((x) => {
-      const who = x.holder === null ? "open" : SHORT(x.holder);
-      const tip = `${x.holder ?? "Open roster spot"}: ${T_LABEL[x.state]}${x.add ? `, add ${x.add} today` : ""}`;
+      // Issue #57: a past day with no known holder (no transaction date given) is left blank.
+      const blank = x.holder === null && x.state === "past";
+      const who = blank ? "" : x.holder === null ? "open" : SHORT(x.holder);
+      const tip = blank ? T_LABEL.past : `${x.holder ?? "Open roster spot"}: ${T_LABEL[x.state]}${x.add ? `, add ${x.add} today` : ""}`;
       return `<span class="fa-tcell fa-t-${x.state}${x.add ? " fa-tmove" : ""}" title="${esc(tip)}">${esc(who)}</span>`;
     }).join("");
     html += `<div class="fa-tl" style="grid-template-columns:repeat(7,minmax(0,1fr))">${g}</div>`;
@@ -290,7 +294,8 @@ export function renderStreamingCard(card: StreamingCard): string {
       const extra = (p.categories?.length ? `<small>Moves most: ${catsHtml(p.categories, sgn)}</small>` : "") +
         (p.expected && Object.keys(p.expected).length ? `<small>Expected over these games: ${esc(expectedText(p.expected))}</small>` : "") +
         (p.role_change ? `<small class="fa-role">${esc(roleText(p.role_change))}</small>` : "");
-      return `<span class="fa-when">${esc(when)}</span><div class="fa-what">Add ${esc(p.add)} <span class="fa-was">→ ${dropText(p.drop)}</span>${days}${extra}</div><span class="fa-g">${games}</span>`;
+      const time = p.timing ? `<small class="fa-time">${esc(p.timing)}</small>` : "";
+      return `<span class="fa-when">${esc(when)}</span><div class="fa-what">Add ${esc(p.add)} <span class="fa-was">→ ${dropText(p.drop)}</span>${time}${days}${extra}</div><span class="fa-g">${games}</span>`;
     }).join("") + `</div>`;
     if (card.alternatives.length) {
       html += `<div class="fa-rowlabel" style="margin-top:14px">${card.plan.length > 1 ? "Or instead of the first add, kept all week" : "Or instead, ranked next"} (${cats ? "expected categories change" : "week win chance change"})</div><div class="fa-alts">` + card.alternatives.map((x) =>
@@ -300,5 +305,7 @@ export function renderStreamingCard(card: StreamingCard): string {
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
   const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change) || card.decided || card.live_gaps ? PICK_CSS : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}</style>${html}${notes}</div>`;
+  // Issue #57: the move timing line, only on cards that have one (waiver cards stay as they were).
+  const timeCss = card.plan.some((p) => p.timing) ? `\n.fa-card .fa-what small.fa-time{color:var(--fa-text)}\n` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}${timeCss}</style>${html}${notes}</div>`;
 }

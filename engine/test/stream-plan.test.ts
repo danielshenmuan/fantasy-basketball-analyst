@@ -37,12 +37,16 @@ describe("stream_plan: step by step within the adds left", () => {
   const m = run({ adds_left: 3 });
   const s = m.daily!.streaming!, p = m.daily!.stream_plan!;
 
-  test("step one is the single best add, made on the first add day", () => {
+  test("the single best add is in the plan on its best day; a streamer before it uses the dropped player's days without a game kept", () => {
     expect(p.steps.length).toBeGreaterThan(1);
-    expect(p.steps[0]!.add).toBe(s.moves[0]!.add);
+    // Issue #57: the best single add (Wembanyama, first game Thu) is made by Thu and Castle keeps his three games; the plan puts
+    // a streamer in his spot before that only because it beats those games.
+    const at = p.steps.findIndex((x) => x.add === s.moves[0]!.add);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(p.steps[at]!.date).toBe(s.moves[0]!.timing.by);
     expect(p.steps[0]!.drop).toBe(s.moves[0]!.drop);
-    expect(p.steps[0]!.date).toBe(s.add_date);
-    expect(p.steps[0]!.week_win_pct).toBe(s.moves[0]!.week_win_pct);
+    expect(p.steps[0]!.date >= s.add_date).toBe(true);
+    if (at === 0) expect(p.steps[0]!.week_win_pct).toBe(s.moves[0]!.week_win_pct);
   });
   test("the three week win chances: no moves, the single best add, the plan", () => {
     expect(p.no_moves_week_win_pct).toBe(s.baseline_week_win_pct);
@@ -119,7 +123,8 @@ describe("stream_plan: a plan that stops because no step helps", () => {
     expect(p.plan_week_win_pct).toBe(p.single_add_week_win_pct);
   });
   test("no add raises the week win chance: no steps", () => {
-    const weak = rank.slice(-3).map((i) => ({ name: nm(i) }));
+    // The weakest players on MIA, who play only when the weakest roster player (Castle, MIA) plays: no move gains a game.
+    const weak = rank.slice(-60).filter((i) => teamOf(i) === "MIA").slice(-3).map((i) => ({ name: nm(i) }));
     const m = run({ candidates: weak, adds_left: 3 });
     const s = m.daily!.streaming!, p = m.daily!.stream_plan!;
     expect(s.moves.some((x) => x.delta_points > 0)).toBe(false);

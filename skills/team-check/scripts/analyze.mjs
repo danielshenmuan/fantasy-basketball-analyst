@@ -2417,7 +2417,7 @@ function buildDailyStreamingCard(d, c) {
     header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? "this week" },
     adds: { used: top ? 1 : 0, ...s.adds_left !== undefined ? { left: s.adds_left } : {} },
     headline: each ? { label: "expected categories won with daily lineups", before: s.baseline_expected_categories, ...top ? { after: top.expected_categories, delta_points: top.delta_categories } : {} } : { label: d.label, before: s.baseline_week_win_pct, ...top ? { after: top.week_win_pct, delta_points: top.delta_points } : {} },
-    plan: top ? [{ add: top.add, drop: top.drop, date: s.add_date, games: top.days_played.length, game_days: top.days_played, ...pickExtras(top, c.status, each) }] : [],
+    plan: top ? [{ add: top.add, drop: top.drop, date: top.timing.by, games: top.days_played.length, game_days: top.days_played, ...pickExtras(top, c.status, each), timing: top.timing.text }] : [],
     games_label: "games left this week",
     alternatives: top ? helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => altOf(m, c.status, each)) : [],
     ...statusParts(c.status),
@@ -2439,7 +2439,7 @@ function buildPlanCard(d, sp, helping, c, each = false) {
     header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? (two ? "this matchup period" : "this week") },
     adds: { used: sp.adds_used, ...s.adds_left !== undefined ? { left: s.adds_left } : {} },
     headline: e ? { label: "expected categories won with daily lineups", before: e.no_moves, after: e.plan, delta_points: e.delta_categories } : { label: d.label, before: sp.no_moves_week_win_pct, after: sp.plan_week_win_pct, delta_points: sp.delta_points },
-    plan: sp.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played, ...pickExtras(x, c.status, each) })),
+    plan: sp.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played, ...pickExtras(x, c.status, each), timing: x.timing.text })),
     games_label: sp.steps.length > 1 ? "games for you" : two ? "games left this period" : "games left this week",
     alternatives: helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => altOf(m, c.status, each)),
     ...statusParts(c.status),
@@ -2538,8 +2538,9 @@ function timelineHtml(t) {
     let g = row.map((x) => `<span class="fa-tday">${weekday(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
     g += row.map((x) => `<span class="fa-tadd">${x.add ? "+ add" : ""}</span>`).join("");
     g += row.map((x) => {
-      const who = x.holder === null ? "open" : SHORT(x.holder);
-      const tip = `${x.holder ?? "Open roster spot"}: ${T_LABEL[x.state]}${x.add ? `, add ${x.add} today` : ""}`;
+      const blank = x.holder === null && x.state === "past";
+      const who = blank ? "" : x.holder === null ? "open" : SHORT(x.holder);
+      const tip = blank ? T_LABEL.past : `${x.holder ?? "Open roster spot"}: ${T_LABEL[x.state]}${x.add ? `, add ${x.add} today` : ""}`;
       return `<span class="fa-tcell fa-t-${x.state}${x.add ? " fa-tmove" : ""}" title="${esc(tip)}">${esc(who)}</span>`;
     }).join("");
     html += `<div class="fa-tl" style="grid-template-columns:repeat(7,minmax(0,1fr))">${g}</div>`;
@@ -2571,7 +2572,8 @@ function renderStreamingCard(card) {
       const label = p.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label;
       const games = p.games !== undefined ? `<b>${num(p.games)}</b> <small>${esc(label)}</small>` : "";
       const extra = (p.categories?.length ? `<small>Moves most: ${catsHtml(p.categories, sgn)}</small>` : "") + (p.expected && Object.keys(p.expected).length ? `<small>Expected over these games: ${esc(expectedText(p.expected))}</small>` : "") + (p.role_change ? `<small class="fa-role">${esc(roleText(p.role_change))}</small>` : "");
-      return `<span class="fa-when">${esc(when)}</span><div class="fa-what">Add ${esc(p.add)} <span class="fa-was">→ ${dropText(p.drop)}</span>${days}${extra}</div><span class="fa-g">${games}</span>`;
+      const time = p.timing ? `<small class="fa-time">${esc(p.timing)}</small>` : "";
+      return `<span class="fa-when">${esc(when)}</span><div class="fa-what">Add ${esc(p.add)} <span class="fa-was">→ ${dropText(p.drop)}</span>${time}${days}${extra}</div><span class="fa-g">${games}</span>`;
     }).join("") + `</div>`;
     if (card.alternatives.length) {
       html += `<div class="fa-rowlabel" style="margin-top:14px">${card.plan.length > 1 ? "Or instead of the first add, kept all week" : "Or instead, ranked next"} (${cats ? "expected categories change" : "week win chance change"})</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop)}</span>${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories, sgn) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir2(x.delta_points)}">${sgn(x.delta_points)}</span>`).join("") + `</div>`;
@@ -2580,7 +2582,10 @@ function renderStreamingCard(card) {
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
   const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change) || card.decided || card.live_gaps ? PICK_CSS : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}</style>${html}${notes}</div>`;
+  const timeCss = card.plan.some((p) => p.timing) ? `
+.fa-card .fa-what small.fa-time{color:var(--fa-text)}
+` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}${timeCss}</style>${html}${notes}</div>`;
 }
 
 // src/eachcat.ts
@@ -2627,6 +2632,23 @@ function eachWording(s) {
 }
 
 // src/daily.ts
+var WEEKDAYS4 = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var MONTHS5 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var dayName = (d) => {
+  const t = new Date(d + "T00:00:00Z");
+  return `${WEEKDAYS4[t.getUTCDay()]} ${MONTHS5[t.getUTCMonth()]} ${t.getUTCDate()}`;
+};
+function moveTiming(drop, start, firstAdd, playStart, nextDay, asOf, from = playStart, swap = false) {
+  const by = nextDay ? addDays(start, -1) : start;
+  const kept = drop ? [...drop.dates].filter(([x, w]) => w > 0 && x >= from && x >= playStart && x < start).map(([x]) => x).sort() : [];
+  const lastPlayed = drop ? [...drop.dates].filter(([x, w]) => w > 0 && x >= from && x >= firstAdd && x <= by).map(([x]) => x).sort().pop() : undefined;
+  const after = nextDay ? lastPlayed : kept[kept.length - 1];
+  const today = by <= firstAdd;
+  const when = (x) => x === asOf ? "tonight's games" : `${dayName(x)}'s games`;
+  const n = swap ? 0 : kept.length;
+  const text = today ? "Make the move today." : after ? `No rush: make the move ${after === by ? `on ${dayName(by)}, after that day's games` : `after ${when(after)}, by ${dayName(by)}`}.${n > 0 ? ` Waiting keeps ${n} game${n === 1 ? "" : "s"}.` : ""}` : `No rush: make the move any day by ${dayName(by)}.`;
+  return { by, ...after && !today ? { after } : {}, today, games_kept: n, text };
+}
 var scoreOf = (o) => o.each?.score ?? o.win;
 function likelyFinal(o) {
   const r1 = (x) => Math.round(x * 10) / 10;
@@ -2955,6 +2977,16 @@ function runDaily(input, snapshot, m, a) {
     if (!Array.isArray(candidates) || candidates.length === 0)
       throw new Error("daily.stream.candidates (or candidate_lists) must list at least one available player");
     const withAdd = (drop, add) => (nextDay ? base.map((r) => r === drop ? keepUntil(r, playStart) : r) : base.filter((r) => r !== drop)).concat(add);
+    const timed = (drop, add) => {
+      const now = withAdd(drop, add);
+      const games = [...add.dates.keys()].sort();
+      const start = games.find((x) => pickDay(now, x).some((p) => p.player.r === add)) ?? games[0];
+      const t = moveTiming(drop, start, firstAdd, playStart, nextDay, a.asOf);
+      if (start === playStart)
+        return { rows: now, add, timing: t };
+      const late = { ...add, dates: new Map([...add.dates].filter(([x]) => x >= start)) };
+      return { rows: base.map((r) => r === drop ? keepUntil(r, start) : r).concat(late), add: late, timing: t, now };
+    };
     const quick = Math.min(a.weeks, 2500);
     const drops = [...base.filter((r) => r.active), ...s.open_spot ? [null] : []];
     const found = [];
@@ -2980,19 +3012,22 @@ function runDaily(input, snapshot, m, a) {
       simulated++;
       let best = null;
       for (const drop of drops) {
-        const rows = withAdd(drop, row);
-        const score = scoreOf(evaluate(rows, quick, fullGames).outcome);
+        const m2 = timed(drop, row);
+        const score = scoreOf(evaluate(m2.rows, quick, fullGames).outcome);
         if (!best || score > best.score)
-          best = { drop, score };
+          best = { drop, score, m: m2 };
       }
       if (best)
-        found.push({ c: row, ...best });
+        found.push({ c: best.m.add, drop: best.drop, score: best.score, m: best.m });
     }
     found.sort((x, y) => y.score - x.score);
     const top = found.slice(0, s.top ?? 5).map((f) => {
-      const rows = withAdd(f.drop, f.c);
+      const rows = f.m.rows;
       const o = evaluate(rows, a.weeks, fullGames).outcome;
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows };
+      const t = f.m.timing;
+      const today = f.m.now && t.games_kept > 0 ? evaluate(f.m.now, a.weeks, fullGames).outcome : undefined;
+      const timing = today ? { ...t, if_today: { week_win_pct: Math.round(today.win * 100), delta_points: Math.round((today.win - o.win) * 1000) / 10, ...today.each && o.each ? { delta_categories: r2(today.each.score - o.each.score) } : {} } } : t;
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing };
     }).sort((x, y) => y.score - x.score);
     const live = a.categoryStatus?.filter((x) => x.status !== "decided").map((x) => x.category);
     const pickInfo = (e, daysPlayed) => ({
@@ -3012,10 +3047,19 @@ function runDaily(input, snapshot, m, a) {
         delta_points: Math.round((f.win - ref) * 1000) / 10,
         addable: s.adds_left === undefined || s.adds_left > 0,
         ...effectOf(f.outcome, refOutcome),
-        ...pickInfo(f.f.c.entry, f.days_played)
+        ...pickInfo(f.f.c.entry, f.days_played),
+        timing: f.timing
       })),
       ...poolInfo ? { pool: { ...poolInfo, simulated } } : {}
     };
+    const acquired = new Map;
+    for (const x of s.acquired ?? []) {
+      if (typeof x?.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(x.date))
+        throw new Error("daily.stream.acquired needs {name, date} with date as YYYY-MM-DD");
+      const r = base.find((b) => b.entry.id === byName(x.name));
+      if (r)
+        acquired.set(r.entry.name, x.date);
+    }
     out.stream_plan = streamPlan({
       ref,
       refScore,
@@ -3031,6 +3075,9 @@ function runDaily(input, snapshot, m, a) {
       pool,
       quick,
       weeks: a.weeks,
+      asOf: a.asOf,
+      ...acquired.size ? { acquired } : {},
+      base,
       evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome,
       pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r)
     });
@@ -3040,7 +3087,7 @@ function runDaily(input, snapshot, m, a) {
       if (e)
         Object.assign(st, pickInfo(e, st.days_played));
     }
-    notes.push("A streamer is added now and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.");
+    notes.push(`A streamer is added ${top[0] && !top[0].timing.today ? "on the day shown (`timing`)" : "now"} and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.`);
     if (s.adds_left === 0)
       notes.push("You have no adds left this week: these are shown for information only.");
   }
@@ -3065,6 +3112,10 @@ function effectOf(o, ref) {
 }
 var liveOf = (x) => Object.fromEntries(Object.entries(x).filter(([, v]) => typeof v === "number"));
 var PLAN_BEAM = 1;
+var stepTiming = (t) => {
+  const { if_today: _, ...rest } = t;
+  return rest;
+};
 function streamPlan(p) {
   const r1 = (x) => Math.round(x * 1000) / 10;
   const single = p.top ? p.top.win : p.ref, singleScore = p.top ? p.top.score : p.refScore;
@@ -3081,72 +3132,51 @@ function streamPlan(p) {
     timeline: []
   };
   const limit = p.addsLeft ?? Infinity;
-  const each = (b) => p.refOutcome.each ? { no_moves: r2(p.refScore), single_add: r2(singleScore), plan: r2(b ? b.score : p.refScore), delta_categories: r2((b ? b.score : p.refScore) - p.refScore), gain_over_single_categories: r2((b ? b.score : p.refScore) - singleScore) } : undefined;
+  const each = (score) => p.refOutcome.each ? { no_moves: r2(p.refScore), single_add: r2(singleScore), plan: r2(score ?? p.refScore), delta_categories: r2((score ?? p.refScore) - p.refScore), gain_over_single_categories: r2((score ?? p.refScore) - singleScore) } : undefined;
   const e0 = each(null);
   if (e0)
     plan.each = e0;
   if (!p.top || limit < 1 || !(p.top.score > p.refScore))
     return plan;
   const nextDay = p.effective === "next_day";
-  const first = {
-    rows: p.top.rows,
-    streamer: p.top.f.c,
-    start: p.playStart,
-    addDay: p.firstAdd,
-    win: p.top.win,
-    score: p.top.score,
-    outcome: p.top.outcome,
-    used: new Set([p.top.f.c.entry.id]),
-    steps: [{ date: p.firstAdd, add: p.top.add, drop: p.top.drop, days_played: p.top.days_played, week_win_pct: Math.round(p.top.win * 100), delta_points: r1(p.top.win - p.ref), ...effectOf(p.top.outcome, p.refOutcome) }],
-    spans: [{ name: p.top.add, start: p.playStart, addDay: p.firstAdd }]
-  };
-  const swaps = (st) => {
+  const dayOf = (start) => nextDay ? addDays(start, -1) : start;
+  const drop = p.top.f.drop;
+  const between = (r, from, to) => ({ ...r, dates: new Map([...r.dates].filter(([x]) => x >= from && (to === undefined || x < to))) });
+  const build = (spans) => (!nextDay && spans[0].start === p.playStart ? p.base.filter((r) => r !== drop) : p.base.map((r) => r === drop ? between(r, "", spans[0].start) : r)).concat(spans.map((x, i) => between(x.c, x.start, spans[i + 1]?.start)));
+  const t0 = p.top.timing, start0 = nextDay ? addDays(t0.by, 1) : t0.by;
+  const first = { spans: [{ c: p.top.f.c, start: start0 }], used: new Set([p.top.f.c.entry.id]), score: p.top.score, win: p.top.win };
+  const days = new Set(p.days);
+  const options = (st) => {
     const out = [];
-    for (const day2 of p.days) {
-      if (day2 <= st.addDay)
+    const firstStart = st.spans[0].start, last = st.spans[st.spans.length - 1];
+    for (const c of p.pool) {
+      if (st.used.has(c.entry.id))
         continue;
-      const start = nextDay ? addDays(day2, 1) : day2;
-      if (start > p.weekEnd)
-        break;
-      const kept = { ...st.streamer, dates: new Map([...st.streamer.dates].filter(([x]) => x < start)) };
-      const rest = st.rows.filter((r) => r !== st.streamer).concat(kept);
-      for (const c of p.pool) {
-        if (st.used.has(c.entry.id))
+      const row = { entry: c.entry, positions: c.positions, dates: new Map(c.games.filter((g) => g <= p.weekEnd).map((g) => [g, 1])), active: true };
+      for (const start of c.games.filter((g) => g <= p.weekEnd && days.has(g)).sort().reverse()) {
+        let spans;
+        if (dayOf(start) > dayOf(last.start))
+          spans = [...st.spans, { c: row, start }];
+        else if (start >= p.playStart && start < firstStart)
+          spans = [{ c: row, start }, ...st.spans];
+        else
           continue;
-        const dates = new Map(c.games.filter((g) => g >= start && g <= p.weekEnd).map((g) => [g, 1]));
-        if (dates.size === 0)
-          continue;
-        const row = { entry: c.entry, positions: c.positions, dates, active: true };
-        const rows = rest.concat(row);
-        out.push({ rows, c: row, start, day: day2, score: scoreOf(p.evaluate(rows, p.quick)) });
+        out.push({ spans, c: row, score: scoreOf(p.evaluate(build(spans), p.quick)) });
       }
     }
     return out;
   };
   let beam = [first], best = first;
-  while (beam.length > 0 && best.steps.length < limit) {
+  while (beam.length > 0 && best.spans.length < limit) {
     const next = [];
     for (const st of beam) {
-      if (st.steps.length >= limit)
+      if (st.spans.length >= limit)
         continue;
-      const cand = swaps(st).sort((x, y) => y.score - x.score).slice(0, PLAN_BEAM);
-      for (const c of cand) {
-        const outcome2 = p.evaluate(c.rows, p.weeks), win = outcome2.win, score = scoreOf(outcome2);
+      for (const o of options(st).sort((x, y) => y.score - x.score).slice(0, PLAN_BEAM)) {
+        const outcome2 = p.evaluate(build(o.spans), p.weeks), score = scoreOf(outcome2);
         if (!(score > st.score))
           continue;
-        const prev = st.spans[st.spans.length - 1];
-        next.push({
-          rows: c.rows,
-          streamer: c.c,
-          start: c.start,
-          addDay: c.day,
-          win,
-          score,
-          outcome: outcome2,
-          used: new Set([...st.used, c.c.entry.id]),
-          steps: [...st.steps, { date: c.day, add: c.c.entry.name, drop: prev.name, days_played: [...c.c.dates.keys()].sort(), week_win_pct: Math.round(win * 100), delta_points: r1(win - st.win), ...effectOf(outcome2, st.outcome) }],
-          spans: [...st.spans, { name: c.c.entry.name, start: c.start, addDay: c.day }]
-        });
+        next.push({ spans: o.spans, used: new Set([...st.used, o.c.entry.id]), score, win: outcome2.win });
       }
     }
     next.sort((x, y) => y.score - x.score);
@@ -3154,32 +3184,49 @@ function streamPlan(p) {
     if (beam[0] && beam[0].score > best.score)
       best = beam[0];
   }
-  for (let i = 0;i < best.steps.length - 1; i++) {
-    const end = best.spans[i + 1].start;
-    best.steps[i].days_played = best.steps[i].days_played.filter((x) => x < end);
+  const sp = best.spans;
+  let prev = { win: p.ref, outcome: p.refOutcome };
+  for (let i = 0;i < sp.length; i++) {
+    const x = sp[i], end = sp[i + 1]?.start;
+    const outcome2 = i === 0 && x.c === p.top.f.c ? p.top.outcome : p.evaluate(build(sp.slice(0, i + 1)), p.weeks);
+    const holder = i === 0 ? drop : sp[i - 1].c;
+    const timing = i === 0 && x.c === p.top.f.c ? stepTiming(t0) : moveTiming(holder ? between(holder, i === 0 ? "" : sp[i - 1].start, x.start) : null, x.start, p.firstAdd, p.playStart, nextDay, p.asOf, p.playStart, i > 0);
+    plan.steps.push({
+      date: dayOf(x.start),
+      add: x.c.entry.name,
+      drop: holder ? holder.entry.name : null,
+      days_played: [...x.c.dates.keys()].filter((d) => d >= x.start && (end === undefined || d < end)).sort(),
+      week_win_pct: Math.round(outcome2.win * 100),
+      delta_points: r1(outcome2.win - prev.win),
+      timing,
+      ...effectOf(outcome2, prev.outcome)
+    });
+    prev = { win: outcome2.win, outcome: outcome2 };
   }
+  const rows = build(sp);
   const holderOn = (date) => {
-    let h = best.steps[0].drop;
-    for (const s of best.spans)
-      if (date >= s.start)
-        h = s.name;
+    let h = drop ? drop.entry.name : null;
+    if (date < p.firstAdd && (h === null || !p.acquired?.has(h) || date < p.acquired.get(h)))
+      h = null;
+    for (const x of sp)
+      if (date >= x.start)
+        h = x.c.entry.name;
     return h;
   };
-  const counted = new Map(p.days.map((date) => [date, new Set(p.pickDay(best.rows, date).map((r) => r.entry.name))]));
-  const byName = new Map(best.rows.map((r) => [r.entry.name, r]));
-  const adds = new Map(best.spans.map((s) => [s.addDay, s.name]));
+  const counted = new Map(p.days.map((date) => [date, new Set(p.pickDay(rows, date).map((r) => r.entry.name))]));
+  const byName = new Map(rows.map((r) => [r.entry.name, r]));
+  const adds = new Map(sp.map((x) => [dayOf(x.start), x.c.entry.name]));
   for (let date = p.weekStart;date <= p.weekEnd; date = addDays(date, 1)) {
     const holder = holderOn(date);
     const row = holder === null ? undefined : byName.get(holder);
     const state = date < p.firstAdd ? "past" : holder !== null && counted.get(date)?.has(holder) ? "counted" : row && (row.dates.get(date) ?? 0) > 0 ? "not_counted" : "no_game";
     plan.timeline.push({ date, holder, state, ...adds.has(date) ? { add: adds.get(date) } : {} });
   }
-  plan.adds_used = best.steps.length;
-  plan.steps = best.steps;
+  plan.adds_used = plan.steps.length;
   plan.plan_week_win_pct = Math.round(best.win * 100);
   plan.delta_points = r1(best.win - p.ref);
   plan.gain_over_single_points = r1(best.win - single);
-  const eb = each(best);
+  const eb = each(best.score);
   if (eb)
     plan.each = eb;
   return plan;
@@ -5380,8 +5427,8 @@ function buildOutlookCard(o, inp, c) {
   return card;
 }
 var esc2 = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-var MONTHS5 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var short3 = (d) => `${MONTHS5[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var MONTHS6 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var short3 = (d) => `${MONTHS6[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var one = (x) => Number.isInteger(x) ? String(x) : x.toFixed(1);
 var dirClass2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
 var OUTLOOK_CSS = `
