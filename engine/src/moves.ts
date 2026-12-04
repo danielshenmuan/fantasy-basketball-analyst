@@ -207,9 +207,13 @@ export interface Move {
   /** Points leagues: change in expected week points against the roster as it stands. */
   pointsDelta?: number;
 }
-/** bench-only: would not enter the lineup. no-gain-from-add: enters, but adds nothing beyond the drop. below-top: ranked worse than the moves shown. */
+/**
+ * bench-only: would not enter the lineup. no-gain-from-add: the move does not raise your score. drop-helps: the move raises it,
+ * but only because the player dropped is removed (dropping him with nobody added does as well); issue #71: never "no gain".
+ * below-top: ranked worse than the moves shown.
+ */
 export interface Unranked {
-  add: Entry; reason: "bench-only" | "no-gain-from-add" | "below-top" | "breaks-slot";
+  add: Entry; reason: "bench-only" | "no-gain-from-add" | "drop-helps" | "below-top" | "breaks-slot";
   /** For no-gain-from-add: the drop that served this add best (explanation only; ranking is unchanged). */ drop?: Entry | null;
   /** For breaks-slot: the required slots no player on the roster could fill after the best-on-paper move. */ empty_slots?: string[];
 }
@@ -262,9 +266,13 @@ export function rankWaiverMoves(
   const unranked: Unranked[] = [];
   // Weekly win chance of dropping each player alone, at the quick length (shared by every candidate). Key 0: nobody dropped.
   const dropOnlyQuick = new Map<number, Score>();
+  // Issue #71: dropping a player and adding nobody leaves his roster spot empty. In a daily-lock league the roster-size rule
+  // fills open spots with replacement-level players; the freed spot must not be filled that way, or "what the add contributes"
+  // is measured against a free replacement player and a real gain reads as none. The fillers the roster already had stay.
+  const dropEnv = (drop: Entry | null): MoveEnv => (drop && env.rosterSpots !== undefined && roster.length <= env.rosterSpots ? { ...env, rosterSpots: env.rosterSpots - 1 } : env);
   const dropOnlyScore = (drop: Entry | null, weeks: number, cache: Map<number, Score>) => {
     const k = drop ? drop.id : 0;
-    if (!cache.has(k)) cache.set(k, scoreRoster(without(drop), env, weeks));
+    if (!cache.has(k)) cache.set(k, scoreRoster(without(drop), dropEnv(drop), weeks));
     return cache.get(k)!;
   };
   const dropOnlyAt = (drop: Entry | null, weeks: number, cache: Map<number, Score>) => objective(dropOnlyScore(drop, weeks, cache));
@@ -285,7 +293,7 @@ export function rankWaiverMoves(
     }
     if (!pick) { unranked.push(broke && !slotSafe ? { add, reason: "breaks-slot", empty_slots: broke } : { add, reason: "bench-only" }); continue; }
     const addGain = pick.win - dropOnlyAt(pick.drop, quick, dropOnlyQuick);
-    if (addGain <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop: pick.drop }); continue; }
+    if (addGain <= 0) { unranked.push({ add, reason: pick.win > dropOnlyAt(null, quick, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop }); continue; }
     picks.push({ ...pick, addGain });
   }
   // Rank by what the add contributes, then re-score the best few at full length so the reported numbers are steady.
@@ -298,7 +306,7 @@ export function rankWaiverMoves(
     const after = scoreRoster(without(drop).concat(add), env);
     const only = dropOnlyAt(drop, env.simWeeks, dropOnlyFull);
     const addDelta = objective(after) - only;
-    if (addDelta <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
+    if (addDelta <= 0) { unranked.push({ add, reason: objective(after) > objective(baseline) ? "drop-helps" : "no-gain-from-add", drop }); continue; }
     // A move that lowers the weekly win chance is never recommended, whatever the add contributes (#27).
     if (objective(after) - objective(baseline) <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...(pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {}) });

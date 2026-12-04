@@ -261,7 +261,7 @@ export interface WaiverOutput {
 export interface EachMoveFields { expected_categories: number; delta_categories: number; drop_only_categories: number; add_effect_categories: number; categories_delta: MoveCategoryDelta }
 export interface NotRanked {
   add: string;
-  reason: "bench-only" | "no-gain-from-add" | "below-top" | "breaks-slot";
+  reason: "bench-only" | "no-gain-from-add" | "drop-helps" | "below-top" | "breaks-slot";
   /** Always "not counted by this model": never "no lineup effect" or "worth nothing". */
   label: "not counted by this model";
   /** Where he would rank by weekly production among your roster with him added (1 = best). Absent for below-top. */
@@ -1235,6 +1235,9 @@ export function explainUnranked(u: { add: { name: string; value: number }; reaso
   const base = { add: u.add.name, reason: u.reason, label: "not counted by this model" as const, lineup_slots: slots };
   if (u.reason === "below-top") {
     return { ...base, explanation: `${u.add.name} would help, but less than the moves listed; ask for a longer list to see him.` };
+  }
+  if (u.reason === "drop-helps" && u.drop) {
+    return { ...base, would_replace: u.drop.name, explanation: `Swapping ${u.add.name} for ${u.drop.name} helps, but only because ${u.drop.name} is removed: dropping him with nobody added does as well or better, so ${u.add.name} himself adds nothing.` };
   }
   if (u.reason === "breaks-slot") {
     const e = u.empty_slots ?? [];
