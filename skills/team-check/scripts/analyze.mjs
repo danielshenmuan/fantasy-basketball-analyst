@@ -2899,6 +2899,13 @@ function searchTrades(mine, theirs, env, opts = {}) {
 
 // src/dropguard.ts
 var DROP_MARGIN = 1.5;
+var weeksAfter = (snapshot, periodEnd) => seasonWeeks(snapshot, mondayOf(addDays(periodEnd, 1))).length;
+function costsMoreThanItGains(c, gain, weeksLeft) {
+  if (!c || weeksLeft <= 0)
+    return false;
+  const perWeek = c.delta_categories !== undefined ? -c.delta_categories : -c.week_win_points;
+  return perWeek * weeksLeft > gain;
+}
 function dropCostText(c) {
   if (c.delta_categories !== undefined) {
     const x2 = -c.delta_categories;
@@ -2907,9 +2914,10 @@ function dropCostText(c) {
   const x = -c.week_win_points;
   return x < 0.5 ? "costs nothing measurable for the rest of the season" : `costs ${x.toFixed(1)} points of week win chance a week for the rest of the season`;
 }
-function dropGuard(env, roster, estimated) {
+function dropGuard(env, roster, estimated, weeksLeft = 0) {
   const cache = new Map;
   return {
+    weeks_left: weeksLeft,
     value: (id) => estimated.get(id)?.value,
     cost(dropId, addId) {
       const k = `${dropId}:${addId}`;
@@ -3310,7 +3318,9 @@ function runDaily(input, snapshot, m, a) {
       ...s.open_spot ? [{ row: null }] : []
     ];
     const everAllowed = new Set;
+    const seasonBlocked = new Set;
     let bestAny = null;
+    const options = [];
     const found = [];
     const pool = [];
     let simulated = 0;
@@ -3332,7 +3342,6 @@ function runDaily(input, snapshot, m, a) {
       if (row.dates.size === 0)
         continue;
       simulated++;
-      let best = null;
       for (const d2 of drops) {
         const ok = d2.row === null || allowed(d2.row, e);
         if (d2.row && ok)
@@ -3343,13 +3352,26 @@ function runDaily(input, snapshot, m, a) {
           bestAny = { drop: d2.row, score };
         if (!ok)
           continue;
-        if (!best || score > best.score)
-          best = { drop: d2.row, ...d2.il ? { il: d2.il } : {}, score, m: m2 };
+        options.push({ c: m2.add, drop: d2.row, ...d2.il ? { il: d2.il } : {}, score, m: m2 });
       }
-      if (best)
-        found.push({ c: best.m.add, drop: best.drop, ...best.il ? { il: best.il } : {}, score: best.score, m: best.m });
     }
-    found.sort((x, y) => y.score - x.score);
+    {
+      const unit = refOutcome.each ? 1 : 100;
+      const chosen = new Set;
+      const want = s.top ?? 5;
+      for (const o of [...options].sort((x, y) => y.score - x.score)) {
+        if (found.length >= want)
+          break;
+        if (chosen.has(o.c.entry.id))
+          continue;
+        if (o.drop && !onlyIds && costsMoreThanItGains(guard()?.cost(o.drop.entry.id, o.c.entry.id), (o.score - refScore) * unit, guard()?.weeks_left ?? 0)) {
+          seasonBlocked.add(o.drop.entry.name);
+          continue;
+        }
+        chosen.add(o.c.entry.id);
+        found.push(o);
+      }
+    }
     const top = found.slice(0, s.top ?? 5).map((f) => {
       const rows = f.m.rows;
       const o = evaluate(rows, a.weeks, fullGames).outcome;
@@ -3393,6 +3415,8 @@ function runDaily(input, snapshot, m, a) {
       const never = base.filter((r) => r.active && !everAllowed.has(r.entry.id)).map((r) => r.entry.name);
       if (simulated > 0 && never.length)
         out.streaming.never_dropped = never;
+      if (seasonBlocked.size)
+        out.streaming.season_cost_blocked = [...seasonBlocked];
     }
     const acquired = new Map;
     for (const x of s.acquired ?? []) {
@@ -4454,7 +4478,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     };
     const guard = m.daily.stream && rosSetup ? () => {
       const st = rosSetup(afterMatchup(snapshot, mp.period.end));
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated);
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...categoryStatus ? { categoryStatus: categoryStatus.categories } : {},
@@ -6239,7 +6263,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     const guard = m.daily.stream ? () => {
       const w = { lineup_slots: m.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
       const st = moveSetup({ ...input, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated);
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...categoryStatus ? { categoryStatus: categoryStatus.categories } : {},

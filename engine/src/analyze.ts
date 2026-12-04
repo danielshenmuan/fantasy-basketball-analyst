@@ -6,7 +6,7 @@ import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, type Snapshot, type SnapshotWeek } from "./snapshot";
-import { afterMatchup, dropGuard, DROP_COST_WEEKS } from "./dropguard";
+import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
@@ -911,7 +911,7 @@ function runMatchup(
     const guard = m.daily.stream ? () => {
       const w = { lineup_slots: m.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
       const st = moveSetup({ ...input, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated);
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),

@@ -1,6 +1,7 @@
 import { addDays } from "./availability";
 import { evaluateTrade, type Entry, type MoveEnv } from "./moves";
-import type { Snapshot } from "./snapshot";
+import { mondayOf } from "./matchup";
+import { seasonWeeks, type Snapshot } from "./snapshot";
 
 /**
  * Issue #58: who a streaming move may drop, and what the drop costs after this matchup.
@@ -17,6 +18,9 @@ import type { Snapshot } from "./snapshot";
  * (roster player, free agent) pairs from drafted 12-team leagues. Up to a value gap of 1.5 the drop cost stays flat at the level of
  * near-equal pairs (median 2 points of week win chance, 0.07 categories a week: noise and roster fit); above it the cost climbs
  * with the gap (2.8 points at 1.5-2, 4.0 at 2.5-3, 4.9 at 3-4; 0.10, 0.14, 0.17 categories).
+ *
+ * The season check (Daniel's choice, 2026-12-04): a drop the rule allows is still left out when what it costs over the whole rest
+ * of the season (the cost a week times `weeks_left`) is more than the move gains this matchup. Not applied with `stream.droppable`.
  */
 export const DROP_MARGIN = 1.5;
 
@@ -34,6 +38,21 @@ export interface DropGuard {
   value(id: number): number | undefined;
   /** What dropping `dropId` for `addId` costs a week for the rest of the season. Undefined when either is not valued. */
   cost(dropId: number, addId: number): DropCost | undefined;
+  /** Weeks of the season after this matchup (the day-by-day schedule's weeks); 0 when unknown, and the season check is then off. */
+  weeks_left: number;
+}
+
+/** Weeks of the season after a matchup ending `periodEnd`: the day-by-day schedule's weeks from the Monday after. */
+export const weeksAfter = (snapshot: Snapshot, periodEnd: string): number => seasonWeeks(snapshot, mondayOf(addDays(periodEnd, 1))).length;
+
+/**
+ * The season check: does what the drop costs over the rest of the season outweigh what the move gains this matchup? `gain` is
+ * on the cost's unit: points of week win chance, or expected categories (each-category leagues). False when nothing is known.
+ */
+export function costsMoreThanItGains(c: DropCost | undefined, gain: number, weeksLeft: number): boolean {
+  if (!c || weeksLeft <= 0) return false;
+  const perWeek = c.delta_categories !== undefined ? -c.delta_categories : -c.week_win_points;
+  return perWeek * weeksLeft > gain;
 }
 
 /** The text of a drop cost, on the league's unit. */
@@ -47,9 +66,10 @@ export function dropCostText(c: { week_win_points: number; delta_categories?: nu
 }
 
 /** The guard over a rest-of-season move environment (`env`, typical opponents) and your roster valued on it. */
-export function dropGuard(env: MoveEnv, roster: Entry[], estimated: Map<number, Entry>): DropGuard {
+export function dropGuard(env: MoveEnv, roster: Entry[], estimated: Map<number, Entry>, weeksLeft = 0): DropGuard {
   const cache = new Map<string, DropCost | undefined>();
   return {
+    weeks_left: weeksLeft,
     value: (id) => estimated.get(id)?.value,
     cost(dropId, addId) {
       const k = `${dropId}:${addId}`;

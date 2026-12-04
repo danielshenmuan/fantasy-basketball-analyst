@@ -4,7 +4,7 @@ import { analyze, analyzeLeague, renderStreamingCard, type PlayerSeason, type Sn
 import { addDays } from "../src/availability";
 import { buildDailyStreamingCard } from "../src/card-streaming";
 import { cap } from "../src/card";
-import { DROP_MARGIN, dropCostText } from "../src/dropguard";
+import { costsMoreThanItGains, DROP_MARGIN, dropCostText, weeksAfter } from "../src/dropguard";
 
 /**
  * Issue #58: who a streaming move may drop. Same fixture as issue #57 (the multi-day plan, issue #44). A schedule built so that streaming pays: MIA plays the first three days of each week,
@@ -156,4 +156,32 @@ describe("issue #58: every format", () => {
       expect(moves.filter((m) => m.drop).every((m) => typeof m.drop_cost?.text === "string")).toBe(true);
     });
   }
+});
+
+describe("the season check: a drop that costs more over the rest of the season than it gains this week is left out", () => {
+  const p = "Kevin Porter Jr.";
+  const others = roster.filter((q) => q.name !== p).map((q) => q.name);
+  test("the fixture: one week after this matchup", () => {
+    expect(roster.some((q) => q.name === p)).toBe(true);
+    expect(weeksAfter(snapshot, day(6))).toBe(1);
+  });
+  test("forced with droppable (no check), the move gains less this week than it costs after", () => {
+    const m = go(roster, { candidates: weak, droppable: [p] }).streaming!.moves.find((x) => x.drop === p)!;
+    expect(m).toBeDefined();
+    expect(costsMoreThanItGains(m.drop_cost, m.delta_points, 1)).toBe(true);
+  }, 60000);
+  test("by the rules, he is not dropped and is listed as left out on the season check", () => {
+    const s = go(roster, { candidates: weak, keep: others }).streaming!;
+    expect(s.moves.every((x) => x.drop !== p)).toBe(true);
+    expect(s.season_cost_blocked).toContain(p);
+  }, 60000);
+  test("the comparison", () => {
+    const c = (pts: number, cats?: number) => ({ week_win_points: pts, ...(cats !== undefined ? { delta_categories: cats } : {}), text: "" });
+    expect(costsMoreThanItGains(c(-2), 10, 4)).toBe(false); // 8 over the season < 10 this week
+    expect(costsMoreThanItGains(c(-3), 10, 4)).toBe(true); // 12 > 10
+    expect(costsMoreThanItGains(c(2), 1, 10)).toBe(false); // a season gain
+    expect(costsMoreThanItGains(c(-9, -0.1), 0.5, 6)).toBe(true); // each-category: 0.6 categories > 0.5
+    expect(costsMoreThanItGains(c(-9), 1, 0)).toBe(false); // weeks unknown: off
+    expect(costsMoreThanItGains(undefined, 1, 10)).toBe(false);
+  });
 });

@@ -16,7 +16,7 @@ import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
-import { afterMatchup, dropGuard, DROP_COST_WEEKS } from "./dropguard";
+import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
 import { resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
@@ -463,7 +463,7 @@ function runAnyMatchup(
     };
     const guard = m.daily.stream && rosSetup ? () => {
       const st = rosSetup(afterMatchup(snapshot, mp.period.end));
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated);
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),

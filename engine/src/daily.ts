@@ -10,7 +10,7 @@ import type { DailyWeek, Entry } from "./moves";
 import type { EachCategoryResult, OpponentDays } from "./matchup";
 import { categoryScores, eachOut, r2, type EachCategoryOut } from "./eachcat";
 import { resolvePlayer, type Snapshot } from "./snapshot";
-import { DROP_MARGIN, type DropCost, type DropGuard } from "./dropguard";
+import { costsMoreThanItGains, DROP_MARGIN, type DropCost, type DropGuard } from "./dropguard";
 import type { SideResult, SideRow } from "./sideutil";
 
 /**
@@ -110,6 +110,8 @@ export interface DailyOutput {
     il_full?: string;
     /** Issue #58: roster players left out as drops for every candidate (rest-of-season value clearly above every streamer's, or `keep`). */
     never_dropped?: string[];
+    /** Drops passed over because they cost more over the rest of the season than the move gains this matchup (the season check). */
+    season_cost_blocked?: string[];
     /** With `candidate_lists` (issue #48): how the pool was built. For the JSON only. */
     pool?: PoolInfo;
   };
@@ -704,8 +706,12 @@ export function runDaily<T>(
       ...base.filter((r) => r.active).map((r) => ({ row: r })), ...(s.open_spot ? [{ row: null }] : []),
     ];
     const everAllowed = new Set<number>();
+    const seasonBlocked = new Set<string>();
     let bestAny: { drop: Row | null; score: number } | null = null;
-    const found: { c: Row; drop: Row | null; il?: Row; score: number; m: ReturnType<typeof timed> }[] = [];
+    type Option = { c: Row; drop: Row | null; il?: Row; score: number; m: ReturnType<typeof timed> };
+    /** Every allowed (streamer, drop) option, then the best per streamer that passes the season check. */
+    const options: Option[] = [];
+    const found: Option[] = [];
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
     const pool: { entry: Entry; positions?: string[]; games: string[] }[] = [];
     let simulated = 0;
@@ -721,7 +727,6 @@ export function runDaily<T>(
       pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date) });
       if (row.dates.size === 0) continue;
       simulated++;
-      let best: { drop: Row | null; il?: Row; score: number; m: ReturnType<typeof timed> } | null = null;
       for (const d of drops) {
         const ok = d.row === null || allowed(d.row, e);
         if (d.row && ok) everAllowed.add(d.row.entry.id);
@@ -730,11 +735,26 @@ export function runDaily<T>(
         const score = scoreOf(evaluate(m.rows, quick, fullGames).outcome);
         if (!bestAny || score > bestAny.score) bestAny = { drop: d.row, score };
         if (!ok) continue;
-        if (!best || score > best.score) best = { drop: d.row, ...(d.il ? { il: d.il } : {}), score, m };
+        options.push({ c: m.add, drop: d.row, ...(d.il ? { il: d.il } : {}), score, m });
       }
-      if (best) found.push({ c: best.m.add, drop: best.drop, ...(best.il ? { il: best.il } : {}), score: best.score, m: best.m });
     }
-    found.sort((x, y) => y.score - x.score);
+    // The season check (dropguard.ts): best option first; a drop that costs more over the rest of the season than the move gains
+    // this matchup is passed over for that streamer's next best. Checked lazily, so only the options that could be shown are costed.
+    {
+      const unit = refOutcome.each ? 1 : 100;
+      const chosen = new Set<number>();
+      const want = s.top ?? 5;
+      for (const o of [...options].sort((x, y) => y.score - x.score)) {
+        if (found.length >= want) break;
+        if (chosen.has(o.c.entry.id)) continue;
+        if (o.drop && !onlyIds && costsMoreThanItGains(guard()?.cost(o.drop.entry.id, o.c.entry.id), (o.score - refScore) * unit, guard()?.weeks_left ?? 0)) {
+          seasonBlocked.add(o.drop.entry.name);
+          continue;
+        }
+        chosen.add(o.c.entry.id);
+        found.push(o);
+      }
+    }
     const top = found.slice(0, s.top ?? 5).map((f) => {
       const rows = f.m.rows;
       const o = evaluate(rows, a.weeks, fullGames).outcome;
@@ -771,6 +791,7 @@ export function runDaily<T>(
       if (a.il?.known && ilRoom <= 0 && worst?.drop && ilOut(worst.drop) && worst.score > refScore) out.streaming.il_full = `IL full (${a.il.used} of ${a.il.slots}): move one back or drop a bench player.`;
       const never = base.filter((r) => r.active && !everAllowed.has(r.entry.id)).map((r) => r.entry.name);
       if (simulated > 0 && never.length) out.streaming.never_dropped = never;
+      if (seasonBlocked.size) out.streaming.season_cost_blocked = [...seasonBlocked];
     }
     const acquired = new Map<string, string>();
     for (const x of s.acquired ?? []) {
