@@ -114,6 +114,12 @@ export interface DailyOutput {
     season_cost_blocked?: string[];
     /** With `candidate_lists` (issue #48): how the pool was built. For the JSON only. */
     pool?: PoolInfo;
+    /**
+     * Issue #64: the best streamer (`moves[0].add`) with each drop the rules allow, side by side, best this matchup first: what the
+     * move gains this matchup and what that drop costs a week for the rest of the season, so the user can choose the drop. At most
+     * DROP_OPTIONS. `season_cost_blocked`: the season check passes this drop over. Data for the card; absent with fewer than two.
+     */
+    drop_options?: { drop: string | null; il?: string; delta_points: number; delta_categories?: number; expected_points_delta?: number; drop_cost?: DropCost; season_cost_blocked?: true }[];
   };
   /**
    * The multi-day streaming plan (issue #44): the streaming spot used day by day within the adds left. Step one is the best single
@@ -768,6 +774,26 @@ export function runDaily<T>(
       const info: DropInfo = { ...(f.il ? { il: f.il.entry.name } : {}), ...(cost ? { drop_cost: cost } : {}) };
       return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing, info };
     }).sort((x, y) => y.score - x.score);
+    // Issue #64: the best streamer with every drop the rules allow, side by side (the drop is the user's choice).
+    const dropOptions = (() => {
+      const t = top[0];
+      if (!t) return undefined;
+      const unit = refOutcome.each ? 1 : 100;
+      const list = options.filter((o) => o.c.entry.id === t.f.c.entry.id).sort((x, y) => y.score - x.score).slice(0, DROP_OPTIONS);
+      if (list.length < 2) return undefined;
+      return list.map((o) => {
+        const oc = o === t.f ? t.outcome : evaluate(o.m.rows, a.weeks, fullGames).outcome;
+        const cost = o.drop ? guard()?.cost(o.drop.entry.id, o.c.entry.id) : undefined;
+        const blocked = Boolean(o.drop && !onlyIds && costsMoreThanItGains(cost, (scoreOf(oc) - refScore) * unit, guard()?.weeks_left ?? 0));
+        const eff = effectOf(oc, refOutcome);
+        return {
+          drop: o.drop ? o.drop.entry.name : null, ...(o.il ? { il: o.il.entry.name } : {}), delta_points: Math.round((oc.win - ref) * 1000) / 10,
+          ...(oc.each && refOutcome.each ? { delta_categories: r2(oc.each.score - refOutcome.each.score) } : {}),
+          ...(eff.expected_points_delta !== undefined ? { expected_points_delta: eff.expected_points_delta } : {}),
+          ...(cost ? { drop_cost: cost } : {}), ...(blocked ? { season_cost_blocked: true as const } : {}),
+        };
+      });
+    })();
     const live = a.categoryStatus?.filter((x) => x.status !== "decided").map((x) => x.category);
     const pickInfo = (e: Entry, daysPlayed: string[]): PickInfo => ({
       ...(e.basis?.role_change ? { role_change: e.basis.role_change } : {}),
@@ -782,6 +808,7 @@ export function runDaily<T>(
         ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing, ...f.info,
       })),
       ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
+      ...(dropOptions ? { drop_options: dropOptions } : {}),
     };
     {
       // Issue #58: nothing may be dropped, the IL is full, and the players never dropped.
@@ -824,6 +851,8 @@ export function runDaily<T>(
  * many points apart means the daily-vs-weekly gap is not explained by the bench games (`compare_with_weekly.consistent`).
  */
 export const CONSISTENCY_POINTS = 3;
+/** Issue #64: drops shown side by side for the best streamer. */
+export const DROP_OPTIONS = 6;
 
 /** A move's effect beside its week win chance (issue #46): `o` minus `ref`, from the same simulated weeks. */
 function effectOf(o: DailyOutcome, ref: DailyOutcome): MoveEffect {

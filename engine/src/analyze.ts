@@ -461,8 +461,15 @@ export interface PercentileBasis {
   excluded_bench?: string[];
   /** One plain sentence to say before quoting any percentile. */
   say: string;
+  /**
+   * Issue #64: daily-lock leagues. The team check uses weekly lineups, so a bench player counts 0 though he starts on nights a
+   * starter has no game: it does not measure one player's value (adding or dropping him). Say it whenever the check is used for that.
+   */
+  daily_lineups_note?: string;
 }
-export function percentileBasis(o: { teams: number; leagues: number; counted: number; il: string[]; bench?: string[]; week: boolean }): PercentileBasis {
+/** Issue #64: the team check in a daily-lock league. */
+export const TEAM_CHECK_DAILY_NOTE = "Weekly lineups: bench players count 0 here, though in your daily-lineup league they start on nights a starter has no game. This check does not measure one player's value; the waiver and trade tools score that with daily lineups.";
+export function percentileBasis(o: { teams: number; leagues: number; counted: number; il: string[]; bench?: string[]; week: boolean; daily?: boolean }): PercentileBasis {
   const benchmark = `teams from ${o.leagues} simulated ${o.teams}-team snake drafts (a benchmark of a league the same size, not a rank in your league)`;
   const counted = `your best ${o.counted} active players (the lineup that counts)${o.week ? ", with this week's games" : ""}`;
   const left = [
@@ -472,6 +479,7 @@ export function percentileBasis(o: { teams: number; leagues: number; counted: nu
   return {
     benchmark, counted_players: o.counted, counted, excluded_il: o.il, ...(o.bench ? { excluded_bench: o.bench } : {}),
     say: `Each percentile is your team's standing among ${benchmark}. It counts ${counted}${left.length ? `; left out: ${left.join("; ")}` : ""}. The 1st percentile means weaker than almost every simulated team, not last place in your league.`,
+    ...(o.daily ? { daily_lineups_note: TEAM_CHECK_DAILY_NOTE } : {}),
   };
 }
 export interface NameResult {
@@ -675,7 +683,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     percentile_basis: percentileBasis({
       teams, leagues: benchmark.leagues, counted: result.players.filter((p) => p.counted).length, week: false,
       il: result.players.filter((p) => p.status === "IL").map((p) => p.name),
-      bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name),
+      bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name), daily: input.league.lineup_lock === "daily",
     }),
     warnings: leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]),
     ...(matchup ? { matchup } : {}),
@@ -919,10 +927,11 @@ function runMatchup(
         return { win: s.weekWin, distribution: s.distribution, categories: s.categories, ties: s.categoryTies, ...(s.each ? { each: s.each } : {}) };
       },
     };
-    // Issue #58: drops are checked against the rest of the season, on the weeks after this matchup.
+    // Issue #58: drops are checked against the rest of the season, on the weeks after this matchup. Issue #64: with daily lineups
+    // (a daily section is only run for a daily-lock league), so a bench player who starts on off-nights has a cost.
     const guard = m.daily.stream ? () => {
       const w = { lineup_slots: m.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
-      const st = moveSetup({ ...input, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
+      const st = moveSetup({ ...input, league: { ...input.league, lineup_lock: "daily" }, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
       return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {

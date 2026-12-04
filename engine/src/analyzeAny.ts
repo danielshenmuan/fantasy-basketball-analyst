@@ -225,7 +225,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     snapshot: { generated_at: snapshot.generated_at, reference_season: snapshot.reference_season },
     league: input.league, names, ranking, assumptions, warnings: [],
     percentile_basis: percentileBasis({
-      teams, leagues: 300, counted: Math.min(slots0, myEntries.length), week: true,
+      teams, leagues: 300, counted: Math.min(slots0, myEntries.length), week: true, daily: input.league.lineup_lock === "daily",
       il: input.roster.filter((r) => r.status === "IL").map((r) => { const h = resolvePlayer(r.name, snapshot.players); return h.status === "matched" ? h.player.name : r.name; }),
     }),
   };
@@ -237,7 +237,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   }
   if (input.matchup) out.matchup = runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, (snap) => {
     const w = { lineup_slots: input.matchup!.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
-    return anyMoveSetup({ ...input, waiver: w, trade: undefined }, snap, codes, estimatedRos, poolRos, engine, seed, "rest_of_season");
+    return anyMoveSetup({ ...input, league: { ...input.league, lineup_lock: "daily" }, waiver: w, trade: undefined }, snap, codes, estimatedRos, poolRos, engine, seed, "rest_of_season");
   });
   if (input.waiver || input.trade) {
     // A points league has no categories to punt (issue #38): refuse a stated punt in plain words.
