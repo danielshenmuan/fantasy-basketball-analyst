@@ -1106,7 +1106,7 @@ export function playersBasis(lists: (PlayerRef[] | undefined)[], snapshot: Snaps
 
 export interface MoveSetup {
   env: MoveEnv;
-  /** Issue #72: what an open roster spot is worth (a streaming spot), used in place of `env.replacement` by trades and by waivers with an open spot. */
+  /** Issue #72: what an open roster spot is worth (a streaming spot), used in place of `env.replacement` by trades. */
   openSpot: Entry;
   /** Trades (issue #39): the same environment over every week left in the regular season. Absent: no day-by-day schedule, or `trade.horizon` "weeks". */
   season?: SeasonSetup;
@@ -1456,8 +1456,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   // Each-category leagues (issue #51): a punted category is simply one you expect to lose; the per-category changes show the rest.
   const punted = each ? undefined : parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
   if (each) parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
-  // Issue #72: with an open roster spot, it is valued as a streaming spot: the top 5 candidates by value when there are at least 5.
-  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}), ...(plan.openSpots > 0 && st.openSpot !== st.env.replacement ? { replacement: cands.length >= STREAM_SPOT.players ? streamingSpot(cands, st.env.replacement) : st.openSpot } : {}) };
+  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}) };
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
@@ -1517,7 +1516,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
-    names, assumptions: [...(plan.openSpots > 0 && st.openSpot !== st.env.replacement ? streamWording(st.assumptions) : st.assumptions), ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);

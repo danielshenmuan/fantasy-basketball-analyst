@@ -663,8 +663,10 @@ function scheduleWeeks(s) {
   const sc = s.schedule;
   if (!sc)
     return [];
-  if (sc.weeks && sc.weeks.length)
-    return sc.weeks;
+  if (sc.weeks && sc.weeks.length) {
+    const last = sc.weeks[sc.weeks.length - 1].start;
+    return sc.days ? [...sc.weeks, ...scheduleWeeks({ ...s, schedule: { ...sc, weeks: undefined } }).filter((w) => w.start > last)] : sc.weeks;
+  }
   const by = new Map;
   for (const date of Object.keys(sc.days ?? {}).sort()) {
     const start = mondayOf(date);
@@ -859,10 +861,16 @@ var outNoDate = (tag, returnDate) => {
   const t = (tag ?? "").trim().toUpperCase();
   return !returnDate && (t === "OUT" || t === "O" || t === "INJ" || t === "IL");
 };
+var outForSeason = (tag) => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return t === "OFS" || /\bSEASON\b/.test(t);
+};
 function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period) {
   const t = (tag ?? "").trim().toUpperCase();
   if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY")
     return { flag: `${t}: counted as playing (status as read from the league page)` };
+  if (outForSeason(tag) && !returnDate)
+    return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
     return {};
   if (returnDate)
@@ -1220,8 +1228,6 @@ function rosterRuleLine(you, them) {
     const out = [];
     if (r.dropped.length)
       out.push(`${who} drop ${r.dropped.join(", ")}`);
-    if (r.filled)
-      out.push(`${who} fill ${r.filled} open spot${r.filled === 1 ? "" : "s"} with a replacement-level player${r.filled === 1 ? "" : "s"}`);
     return out;
   };
   const parts = [...part("you", you?.roster_rule), ...part("they", them?.roster_rule)];
@@ -1294,6 +1300,10 @@ function buildTradeCard(o, c) {
     card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
   if (o.other_team)
     card.other_team = { delta_points: D(o.other_team) };
+  if (you.roster_rule?.filled)
+    notes.push("Open roster spot: valued as a streaming spot.");
+  if (o.other_team?.roster_rule?.filled)
+    notes.push("Their open roster spot: valued as a streaming spot.");
   if (o.veto_note)
     notes.push(o.veto_note.text);
   for (const l of o.low_confidence ?? [])
@@ -2352,6 +2362,28 @@ function resolveAvailability(a, players) {
     out.notes.push(`Counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of their games because you said they are doubtful (your assumption): ${a.doubtful.join(", ")}.`);
   return out;
 }
+var STREAM_SPOT = { players: 5, games: 1.33 };
+function streamingSpot(freeAgents, like) {
+  const top = [...freeAgents].sort((a, b) => b.value - a.value).slice(0, STREAM_SPOT.players);
+  if (top.length === 0)
+    return like;
+  const mean = (f) => top.reduce((s, e) => s + f(e), 0) / top.length;
+  const averages = {};
+  for (const k of Object.keys(top[0].averages))
+    if (top.every((e) => typeof e.averages[k] === "number"))
+      averages[k] = mean((e) => e.averages[k]);
+  if (averages.fgm !== undefined && averages.fga > 0)
+    averages.fg_pct = averages.fgm / averages.fga;
+  if (averages.ftm !== undefined && averages.fta > 0)
+    averages.ft_pct = averages.ftm / averages.fta;
+  const base = top.every((e) => e.base) ? Object.fromEntries(Object.keys(top[0].base).map((k) => [k, mean((e) => e.base[k] ?? 0)])) : undefined;
+  const avg2 = { ...like, id: -1, name: "Open roster spot (streaming)", value: mean((e) => e.value), averages, ...base ? { base } : {} };
+  delete avg2.avail;
+  return scaleEntry(avg2, STREAM_SPOT.games);
+}
+function poolFreeAgents(pool, rostered, named) {
+  return pool.slice(rostered).filter((e) => !named.has(e.id)).slice(0, STREAM_SPOT.players * 4);
+}
 function scaleEntry(e, k) {
   const a = e.averages;
   const s = (x) => x === undefined ? undefined : x * k;
@@ -2773,6 +2805,7 @@ function rosterTotals(list, w, env) {
 function rosterFit(roster, env) {
   if (env.rosterSpots === undefined || !env.weeks.some((w) => w.daily))
     return { dropped: [], filled: 0 };
+  roster = roster.filter((e) => !e.il);
   const dropped = roster.length > env.rosterSpots ? [...roster].sort((a, b) => b.value - a.value).slice(env.rosterSpots) : [];
   return { dropped, filled: Math.max(0, env.rosterSpots - roster.length) };
 }
@@ -2786,8 +2819,9 @@ function fielded(roster, env) {
   const pad = Math.max(0, size - r.length);
   return pad > 0 ? [...r, ...Array(pad).fill(fillerOf(env))] : r;
 }
+var activeIn = (roster, w) => roster.some((e) => e.il) ? roster.filter((e) => !e.il || w.start !== null && gamesIn(w)(e) > 0) : roster;
 function scoreRoster(roster, env, simWeeks = env.simWeeks) {
-  const list = fielded(roster, env);
+  const all = roster.some((e) => e.il) ? undefined : fielded(roster, env);
   let week = 0, pts, puntWin = 0;
   const punt = { ...env.punt?.length ? { punt: env.punt } : {}, ...env.eachCategory ? { eachCategory: env.eachCategory } : {} };
   let each;
@@ -2795,7 +2829,7 @@ function scoreRoster(roster, env, simWeeks = env.simWeeks) {
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
-    const mine = rosterTotals(list, w, env);
+    const mine = rosterTotals(all ?? fielded(activeIn(roster, w), env), w, env);
     const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
     const r = env.engine ? env.engine.simulate(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt }) : simulateWeeks(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt });
     week += r.weekWin;
@@ -2955,6 +2989,8 @@ function searchTrades(mine, theirs, env, opts = {}) {
   for (const give of mine)
     for (const get of theirs) {
       if (get.id === give.id || mine.some((p) => p.id === get.id) || theirs.some((p) => p.id === give.id))
+        continue;
+      if (give.il || get.il)
         continue;
       pairs++;
       const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
@@ -3871,7 +3907,18 @@ function resolveSide(list, label, side, ctx) {
       if (!g.approximate)
         left = g.games.slice(Math.max(0, g.games.length - ctx.leftFor(e.team))).reduce((u, x) => u + x.w, 0);
     }
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL", lost, note, av });
+    const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
+    const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
+    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...back ? { back } : {} });
+  }
+  if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
+    const cap2 = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
+    const act = rows.filter((x) => x.active).sort((a, b) => b.entry.value - a.entry.value);
+    const backNames = rows.filter((x) => x.back).map((x) => x.entry.name).join(", ");
+    for (const x of act.slice(cap2)) {
+      x.active = false;
+      x.note = `left out of the active roster this week: ${backNames} back from IL`;
+    }
   }
   const missing = names.filter((n) => n.status !== "matched").length;
   if (missing > 0)
@@ -4520,6 +4567,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const horizon = Math.max(1, Math.min(4, common.horizon_weeks ?? 2));
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1];
+  const openSpot = openSpotValue(input, snapshot, pool, estimated);
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
@@ -4541,9 +4589,9 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
     dailyWording(assumptions, slots, slotList);
   const each = formatOf(input.league).each;
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, engine, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
-  const season = seasonSetup(input, snapshot, env, mk);
+  const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
-  return { env, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  return { env, openSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 var ZERO_BASE = () => ({
   minutes: 0,
@@ -4625,7 +4673,8 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     scenarios: m.scenarios ?? [],
     slots: lineupSlots,
     ...sf?.games_left ? { leftFor } : {},
-    assumptions
+    assumptions,
+    ...input.il_returns ? { ilReturns: input.league.roster_spots, weekOf: weekStart } : {}
   };
   const toAny = (r3, games) => r3.chosen.map((x) => ({ base: x.entry.base, games: games(x), value: x.entry.value, positions: x.positions }));
   const sideOf = (list, label, side, lineup) => {
@@ -6279,6 +6328,7 @@ function outlookFor(input, snapshot) {
       leagues: 30,
       roster,
       basis_horizon: "rest_of_season",
+      il_returns: true,
       matchup: { week_start: weekStart, weeks, ...opponent ? { opponent } : {}, ...input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {} }
     }, snapshot);
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {}, ...o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {} };
@@ -6293,11 +6343,12 @@ function outlookFor(input, snapshot) {
     return true;
   });
   const asOf = asOfOf(input, snapshot), backNext = nextMonday(asOf), backMonth = addDays(asOf, OUT_A_MONTH_DAYS);
-  const pin = (d) => (r) => outNoDate(r.injury, r.return_date) ? { ...r, return_date: d } : r;
+  const noDate = (r) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
+  const pin = (d) => (r) => noDate(r) ? { ...r, return_date: d } : r;
   const pinned = remaining.map((w) => w.opponent ? { ...w, opponent: w.opponent.map(pin(backNext)) } : w);
   const mv = input.outlook.move;
   const withMove = (d) => mv ? { ...mv, ...mv.add ? { add: pin(d)(mv.add) } : {}, ...mv.get ? { get: mv.get.map(pin(d)) } : {} } : undefined;
-  const outs = [...input.roster, ...mv?.add ? [mv.add] : [], ...mv?.get ?? []].filter((r) => r.status !== "IL" && outNoDate(r.injury, r.return_date)).map((r) => r.name);
+  const outs = [...input.roster, ...mv?.add ? [mv.add] : [], ...mv?.get ?? []].filter(noDate).map((r) => r.name);
   const fmtEach = formatOf(input.league).each;
   const each = fmtEach ? { categories: input.league.categories ? parseCategories(input.league.categories).length : CATEGORIES.length, tieValue: fmtEach.tieValue } : undefined;
   const run = (d) => runOutlook({ ...input.outlook, remaining: pinned, ...mv ? { move: withMove(d) } : {} }, input.roster.map(pin(d)), weekWin, input.seed ?? 1, each);
@@ -6321,6 +6372,26 @@ function outlookFor(input, snapshot) {
     out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
   const format = input.league.scoring ? "points" : `${input.league.categories?.length ?? 9} categories`;
   out.card = buildOutlookCard(out, { ...input.outlook, remaining }, { ...input.team_name ? { teamName: input.team_name } : {}, format, periods });
+  const il = input.roster.filter((r) => r.status === "IL");
+  const nameOf = (r) => {
+    const h = resolvePlayer(r.name, snapshot.players);
+    return h.status === "matched" ? h.player.name : r.name;
+  };
+  const backIL = il.filter((r) => !(outForSeason(r.injury) && !r.return_date)).map((r) => ({ name: nameOf(r), date: r.return_date ?? backNext, source: r.return_date ? "given" : "assumed" }));
+  const seasonOut = il.filter((r) => outForSeason(r.injury) && !r.return_date).map(nameOf);
+  if (backIL.length || seasonOut.length) {
+    if (backIL.length)
+      out.back_from_il = backIL;
+    if (seasonOut.length)
+      out.out_for_season = seasonOut;
+    const list = (src) => backIL.filter((x) => x.source === src).map((x) => `${x.name} ${shortDate(x.date)}`).join(", ");
+    const line = [
+      ...backIL.length ? [`Back from IL: ${[list("given") && `${list("given")} (your dates)`, list("assumed") && `${list("assumed")} (no return date: assumed back next week, also scored out a month)`].filter(Boolean).join("; ")}.`] : [],
+      ...seasonOut.length ? [`Out for the season: ${seasonOut.join(", ")}.`] : []
+    ].join(" ");
+    out.assumptions.unshift(`${line} From the week a player is back he is in your active roster; when that passes your ${input.league.roster_spots} roster spots, your lowest-valued active player sits out.`);
+    out.card.notes.unshift(line);
+  }
   return out;
 }
 function dispatch(input, snapshot) {
@@ -6451,9 +6522,32 @@ function lineupSetting(input, lineupSlots, label = "lineup_slots") {
 }
 var asOfOf = (input, snapshot) => input.as_of ?? snapshot.generated_at.slice(0, 10);
 function withScheduleDays(input, snapshot) {
-  if (!input.schedule_days)
+  const given = input.schedule_days;
+  if (!given)
     return snapshot;
-  return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days: input.schedule_days } };
+  const dates = Object.keys(given).sort();
+  const own = snapshot.schedule?.days;
+  if (dates.length === 0 || !own)
+    return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days: given } };
+  const lo = dates[0], hi = dates[dates.length - 1];
+  const keep = Object.keys(own).filter((d) => d < lo || d > hi);
+  const days = Object.fromEntries([...keep, ...dates].sort().map((d) => [d, given[d] ?? own[d]]));
+  return { ...snapshot, schedule: { source: snapshot.schedule?.source ?? "request", ...snapshot.schedule, days } };
+}
+function scheduleEnd(snapshot) {
+  const days = Object.keys(snapshot.schedule?.days ?? {}).sort();
+  const weeks = snapshot.schedule?.weeks ?? [];
+  const lastDay2 = days[days.length - 1] ?? "", lastWeek = weeks.length ? addDays(weeks[weeks.length - 1].start, 6) : "";
+  return lastWeek > lastDay2 ? lastWeek : lastDay2;
+}
+function regularSeasonEnd(snapshot) {
+  const end = scheduleEnd(snapshot);
+  const today = snapshot.generated_at.slice(0, 10);
+  const y = String(Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 8 ? 1 : 0));
+  if (end.slice(0, 4) === y && end.slice(5, 7) >= "03")
+    return end;
+  const apr12 = `${y}-04-12`;
+  return addDays(apr12, -new Date(apr12 + "T00:00:00Z").getUTCDay());
 }
 function matchupPeriod(input, snapshot, weekStartIn, fallback) {
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
@@ -6537,7 +6631,8 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     scenarios: m.scenarios ?? [],
     slots: lineupSlots,
     ...sf?.games_left ? { leftFor } : {},
-    assumptions
+    assumptions,
+    ...input.il_returns ? { ilReturns: roster_spots, weekOf: weekStart } : {}
   };
   const toWeekly = (s) => s.chosen.map((x) => ({ averages: x.entry.averages, games: x.games, value: x.entry.value, positions: x.positions }));
   const weeklyOf = (list, label, side) => {
@@ -6790,12 +6885,19 @@ function playersBasis(lists, snapshot, estimated) {
   }
   return out;
 }
-function seasonSetup(input, snapshot, near, mk) {
+function seasonSetup(input, snapshot, near, mk, assumptions) {
   if (!input.trade || input.trade.horizon === "weeks")
     return;
   const first = mondayOf(snapshot.generated_at);
   const list = movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list;
   if (list.length === 0)
+    return;
+  const short4 = list.length < near.weeks.length;
+  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0].start + "T00:00:00Z")) / (7 * 86400000)) + 1);
+  const scored = short4 ? near.weeks.reduce((a, w) => a + (w.periodWeeks ?? 1), 0) : Math.round(list.reduce((a, w) => a + (w.weeks ?? 1), 0));
+  if (scored < seasonLeft)
+    assumptions?.unshift(`WARNING: Only ${scored} of ${seasonLeft} weeks scored: schedule missing after ${shortDate(scheduleEnd(snapshot))}.`);
+  if (short4)
     return;
   const sims = Math.max(300, Math.ceil(near.simWeeks * near.weeks.length / list.length));
   const quickWeeks = Math.max(100, Math.ceil(Math.min(near.simWeeks, 2000) * near.weeks.length / list.length));
@@ -6815,6 +6917,19 @@ function horizonWording(assumptions, season) {
   const w = season.weeksUsed;
   assumptions[i] = `Two horizons, each counting every player's real games from the NBA schedule: the headline numbers cover the rest of the regular season (${w.length} week(s), weeks of ${w[0]} to ${w[w.length - 1]}); \`next_weeks\` covers the next ${m[1]} week(s) starting ${m[2]}.`;
 }
+function openSpotValue(input, snapshot, pool, estimated) {
+  const { teams, roster_spots } = input.league;
+  const replacement = pool[teams * roster_spots - 1];
+  if (input.league.lineup_lock !== "daily")
+    return replacement;
+  const idOf = (n) => {
+    const h = resolvePlayer(n, snapshot.players);
+    return h.status === "matched" ? h.player.id : undefined;
+  };
+  const named = new Set([...input.roster, ...input.trade?.other_roster ?? [], ...input.matchup?.opponent ?? []].map((r) => idOf(r.name)).filter((x) => x !== undefined));
+  const cands = (input.waiver?.candidates ?? []).map((c) => idOf(c.name)).filter((x) => x !== undefined && !named.has(x)).map((id) => estimated.get(id)).filter((e) => Boolean(e));
+  return streamingSpot(cands.length >= STREAM_SPOT.players ? cands : poolFreeAgents(pool, teams * roster_spots, named), replacement);
+}
 function moveSetup(input, common, snapshot, reference, currentSeason, baseline, basisHorizon) {
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, common.lineup_slots);
@@ -6825,6 +6940,7 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   if (pool.length < teams * roster_spots)
     throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1];
+  const openSpot = openSpotValue(input, snapshot, pool, estimated);
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
@@ -6847,9 +6963,9 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
     dailyWording(assumptions, slots, slotList);
   const each = formatOf(input.league).each;
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
-  const season = seasonSetup(input, snapshot, env, mk);
+  const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
-  return { env, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  return { env, openSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 function dailyMoves(input, snapshot, scheduled, assumptions) {
   if (input.league.lineup_lock !== "daily")
@@ -6871,16 +6987,17 @@ function resolveList(list, snapshot, estimated, names, suffix = "", ctx) {
     if (hit.status === "matched") {
       names.push({ input: r.name + suffix, status: "matched", matched: hit.player.name });
       const e = estimated.get(hit.player.id);
-      if (e && r.status !== "IL") {
+      const il = r.status === "IL";
+      if (e && (!il || ctx?.ilBack && !(outForSeason(r.injury) && !r.return_date))) {
         const positions = parsePositions(r.positions);
         let avail;
         if (ctx) {
-          const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : ctx.ramp ?? DEFAULT_RAMP, ctx.period);
+          const h = availabilityFromHost(il && !r.injury ? "OUT" : r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : ctx.ramp ?? DEFAULT_RAMP, ctx.period);
           avail = h.av;
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`))
             ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
-        out.push(positions || avail ? { ...e, ...positions ? { positions } : {}, ...avail ? { avail } : {} } : e);
+        out.push(positions || avail || il ? { ...e, ...positions ? { positions } : {}, ...avail ? { avail } : {}, ...il ? { il: true } : {} } : e);
       }
     } else
       names.push(unmatchedName(r.name + suffix, hit));
@@ -7207,11 +7324,32 @@ function searchExplain(s, listed, top) {
 function runTrade(input, snapshot, reference, currentSeason, baseline) {
   return tradeWith(input, snapshot, moveSetup(input, input.trade, snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
+function inheritRefs(list, roster, snapshot) {
+  const idOf = (n) => {
+    const h = resolvePlayer(n, snapshot.players);
+    return h.status === "matched" ? h.player.id : undefined;
+  };
+  const ids = roster.map((r) => idOf(r.name));
+  return list.map((r) => {
+    const id = idOf(r.name);
+    const i = id !== undefined ? ids.indexOf(id) : roster.findIndex((x) => x.name.trim().toLowerCase() === r.name.trim().toLowerCase());
+    const m = i >= 0 ? roster[i] : undefined;
+    if (!m)
+      return r;
+    const out = { ...r };
+    for (const k of ["injury", "status", "return_date", "positions", "rank", "pct_rostered"])
+      if (out[k] === undefined && m[k] !== undefined)
+        out[k] = m[k];
+    return out;
+  });
+}
+var streamWording = (a, st) => st && st.openSpot === st.env.replacement ? a : a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));
 function tradeWith(input, snapshot, st) {
-  const t = input.trade;
+  const t0 = input.trade;
+  const t = { ...t0, ...t0.give ? { give: inheritRefs(t0.give, input.roster, snapshot) } : {}, ...t0.get && t0.other_roster ? { get: inheritRefs(t0.get, t0.other_roster, snapshot) } : {} };
   const names = [];
   const notes = [];
-  const ctx = { asOf: asOfOf(input, snapshot), ramp: input.ramp, notes };
+  const ctx = { asOf: asOfOf(input, snapshot), ramp: input.ramp, notes, ilBack: true };
   const mine = resolveList(input.roster, snapshot, st.estimated, names, "", ctx);
   const theirs = t.other_roster ? resolveList(t.other_roster, snapshot, st.estimated, names, " (other team)", ctx) : [];
   if (mine.length === 0)
@@ -7234,8 +7372,8 @@ function tradeWith(input, snapshot, st) {
       o.explain = eachWording(o.explain).replace(`by up to ${NEAR_MISS_POINTS} points`, `by up to ${NEAR_MISS_CATEGORIES} categories`);
     return o;
   };
-  const nearEnv = { ...st.env, ...extra };
-  const env = st.season ? { ...st.season.env, ...extra } : nearEnv;
+  const nearEnv = { ...st.env, ...extra, replacement: st.openSpot };
+  const env = st.season ? { ...st.season.env, ...extra, replacement: st.openSpot } : nearEnv;
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = {
     horizon: st.season ? "rest_of_season" : "next_weeks",
@@ -7290,7 +7428,7 @@ function tradeWith(input, snapshot, st) {
         };
       }),
       explain: searchExplain(stats, offers.length, top),
-      assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...punted ? [puntNote(punted)] : []]
+      assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...punted ? [puntNote(punted)] : []]
     };
     const listApart = (o) => {
       const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
@@ -7316,26 +7454,60 @@ function tradeWith(input, snapshot, st) {
   }
   if (!t.give?.length || !t.get?.length)
     throw new Error("trade needs give and get (or search with other_roster)");
-  const give = resolveList(t.give, snapshot, st.estimated, names, " (give)").map((g) => {
+  const given = resolveList(t.give, snapshot, st.estimated, names, " (give)", { ...ctx, notes: [...notes] }).map((g) => {
     const m = mine.find((x) => x.id === g.id);
     return m?.avail ? { ...g, avail: m.avail } : g;
   });
-  const get = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
+  const got = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
+  const ilFull = { you: [], other_team: [] };
+  const refOf = (refs) => {
+    const by = new Map;
+    for (const r of refs) {
+      const h = resolvePlayer(r.name, snapshot.players);
+      if (h.status === "matched")
+        by.set(h.player.id, r);
+    }
+    return by;
+  };
+  const giveRef = refOf(t.give), getRef = refOf(t.get);
+  const receive = (list, refs, ownRoster, sent, who) => {
+    const slots = input.league.il_slots;
+    const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
+    let used = ownRoster.filter((r) => r.status === "IL").length - sent.filter((e) => e.il).length;
+    return list.map((e) => {
+      const r = refs.get(e.id);
+      const wasIL = r?.status === "IL";
+      if (!e.avail && !wasIL)
+        return { ...e, il: false };
+      if (!wasIL && !ok.has((r?.injury ?? "").trim().toUpperCase()))
+        return { ...e, il: false };
+      if (slots === undefined ? wasIL : used < slots) {
+        used++;
+        return { ...e, il: true };
+      }
+      if (slots !== undefined)
+        ilFull[who].push(e.name);
+      return { ...e, il: false };
+    });
+  };
+  const get = receive(got, getRef, input.roster, given, "you");
+  const giveToThem = receive(given, giveRef, t.other_roster ?? [], got, "other_team");
+  const give = given;
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
   const look = looker(st.estimated, [t.give, t.get, input.roster, t.other_roster ?? []], snapshot.players);
   const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
   const you = evaluateTrade(mine, give, get, env);
-  const out = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...punted ? [puntNote(punted)] : []] };
+  const out = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...punted ? [puntNote(punted)] : []] };
   if (theirs.length > 0) {
-    const them = evaluateTrade(theirs, get, give, env);
+    const them = evaluateTrade(theirs, get, giveToThem, env);
     out.other_team = sideOf(them);
   }
   if (st.season) {
     const ny = evaluateTrade(mine, give, get, nearEnv);
     out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted) };
     if (theirs.length > 0) {
-      const nt = evaluateTrade(theirs, get, give, nearEnv);
+      const nt = evaluateTrade(theirs, get, giveToThem, nearEnv);
       out.next_weeks.other_team = sideOf(nt);
     }
   }
@@ -7344,15 +7516,22 @@ function tradeWith(input, snapshot, st) {
     const L = outAMonth(outs, monthBack);
     const alt = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), env), punted) };
     if (theirs.length > 0)
-      alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(give), env));
+      alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), env));
     if (st.season) {
       alt.next_weeks = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), nearEnv), punted) };
       if (theirs.length > 0)
-        alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(give), nearEnv));
+        alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), nearEnv));
     }
     const outNames = outs.map((p) => p.name);
     out.out_no_date = { players: outNames, back_next_week: outs[0].avail.returnDate, out_a_month: monthBack, if_out_a_month: alt };
     out.assumptions.push(outNote(outNames, outs[0].avail.returnDate, monthBack, "`out_no_date.if_out_a_month`"));
+  }
+  if (ilFull.you.length || ilFull.other_team.length) {
+    out.il_full = { ...ilFull.you.length ? { you: ilFull.you } : {}, ...ilFull.other_team.length ? { other_team: ilFull.other_team } : {} };
+    if (ilFull.you.length)
+      out.assumptions.unshift(`IL full: you'd need to free a spot for ${ilFull.you.join(", ")}. Your injured-list slots are all taken, so ${ilFull.you.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and your lowest-valued player is left off (see `you.roster_rule`)" : ""}.`);
+    if (ilFull.other_team.length)
+      out.assumptions.unshift(`IL full for the other team: they'd need to free a spot for ${ilFull.other_team.join(", ")}, so ${ilFull.other_team.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and their lowest-valued player is left off (see `other_team.roster_rule`)" : ""}.`);
   }
   if (veto)
     out.veto_note = veto;
