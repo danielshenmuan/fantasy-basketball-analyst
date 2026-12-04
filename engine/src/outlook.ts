@@ -66,6 +66,10 @@ export interface OutlookOutput extends OutlookSummary {
    * `if_out_a_month` plays the season out with them back on `out_a_month`. A return date in the request replaces both.
    */
   out_no_date?: { players: string[]; back_next_week: string; out_a_month: string; if_out_a_month: { expected_final_wins: number; expected_final_record?: { wins: number; losses: number; ties: number }; playoffs_make_pct?: number; title_pct?: number; move?: OutlookOutput["move"] } };
+  /** Issue #61: your players marked IL assumed back, each from `date`: the host's or your return date ("given"), or next week for one with no date ("assumed", also scored out a month in `out_no_date`). */
+  back_from_il?: { name: string; date: string; source: "given" | "assumed" }[];
+  /** Issue #61: your players marked IL that the host lists out for the season: out of every week left. */
+  out_for_season?: string[];
   assumptions: string[];
   /** The numbers the outlook card shows (card-outlook.ts). Set by the analyzer. */
   card?: import("./card-outlook").OutlookCard;

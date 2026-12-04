@@ -24,6 +24,12 @@ export interface Entry {
   positions?: string[];
   /** Injury or return window for this player (see availability.ts); reduces his games in a week. */
   avail?: import("./availability").Availability;
+  /**
+   * Issue #61: he sits in an injured-list slot until he returns. In a week he plays no game he takes no roster or lineup spot;
+   * from the week he is back he is an active player like any other (in a daily-lock league the lowest-valued player past the
+   * roster spots then sits out).
+   */
+  il?: boolean;
 }
 
 /** One scheduled week: games per team and the opponents the roster is simulated against. */
@@ -139,6 +145,7 @@ function rosterTotals(list: Entry[], w: WeekEnv, env: MoveEnv): unknown {
  */
 export function rosterFit(roster: Entry[], env: MoveEnv): { dropped: Entry[]; filled: number } {
   if (env.rosterSpots === undefined || !env.weeks.some((w) => w.daily)) return { dropped: [], filled: 0 };
+  roster = roster.filter((e) => !e.il);
   const dropped = roster.length > env.rosterSpots ? [...roster].sort((a, b) => b.value - a.value).slice(env.rosterSpots) : [];
   return { dropped, filled: Math.max(0, env.rosterSpots - roster.length) };
 }
@@ -154,8 +161,11 @@ function fielded(roster: Entry[], env: MoveEnv): Entry[] {
   return pad > 0 ? [...r, ...Array<Entry>(pad).fill(fillerOf(env))] : r;
 }
 
+/** The roster a week fields (issue #61): a player on the injured list counts only in a week he plays (never without a schedule). */
+const activeIn = (roster: Entry[], w: WeekEnv): Entry[] => (roster.some((e) => e.il) ? roster.filter((e) => !e.il || (w.start !== null && gamesIn(w)(e) > 0)) : roster);
+
 export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWeeks): Score {
-  const list = fielded(roster, env);
+  const all = roster.some((e) => e.il) ? undefined : fielded(roster, env);
   let week = 0, pts: number | undefined, puntWin = 0;
   const punt = { ...(env.punt?.length ? { punt: env.punt } : {}), ...(env.eachCategory ? { eachCategory: env.eachCategory } : {}) };
   let each: { wins: number; ties: number; score: number } | undefined;
@@ -163,7 +173,7 @@ export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWee
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats: Record<string, number> = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
-    const mine = rosterTotals(list, w, env);
+    const mine = rosterTotals(all ?? fielded(activeIn(roster, w), env), w, env);
     const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
     const r = env.engine
       ? env.engine.simulate(mine, w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt })
@@ -359,6 +369,8 @@ export function searchTrades(
     for (const get of theirs) {
       // Never offer a swap that moves no one across: the same player on both sides, or one you already have (issue #36).
       if (get.id === give.id || mine.some((p) => p.id === get.id) || theirs.some((p) => p.id === give.id)) continue;
+      // Issue #61: players on an injured list count in their rosters' scores but are not offered in the search.
+      if (give.il || get.il) continue;
       pairs++;
       const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
       if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; continue; }

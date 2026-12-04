@@ -17,6 +17,8 @@ export interface SideRow {
   lost: number;
   note?: string;
   av?: Availability;
+  /** Issue #61: marked IL, and back from the injured list by the end of this week. */
+  back?: boolean;
 }
 
 export interface SideContext {
@@ -35,6 +37,12 @@ export interface SideContext {
   lineup?: string[];
   leftFor?: (team?: string) => number;
   assumptions: string[];
+  /**
+   * Issue #61 (outlook): a player marked IL whose return date falls by the end of the week is back in the active roster that
+   * week. This is the side's roster spots: when the active players then pass it (and the roster as given), the lowest-valued
+   * active players sit out the week.
+   */
+  ilReturns?: number;
 }
 
 export interface SideResult {
@@ -101,7 +109,15 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
       const g = gameWeights(ctx.snapshot, e.team, ctx.weekStart, teamGames, av, ctx.weekEnd);
       if (!g.approximate) left = g.games.slice(Math.max(0, g.games.length - ctx.leftFor(e.team))).reduce((u, x) => u + x.w, 0);
     }
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL", lost, note, av });
+    const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.asOf, 6);
+    const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
+    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(back ? { back } : {}) });
+  }
+  if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
+    const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
+    const act = rows.filter((x) => x.active).sort((a, b) => b.entry.value - a.entry.value);
+    const backNames = rows.filter((x) => x.back).map((x) => x.entry.name).join(", ");
+    for (const x of act.slice(cap)) { x.active = false; x.note = `left out of the active roster this week: ${backNames} back from IL`; }
   }
   const missing = names.filter((n) => n.status !== "matched").length;
   if (missing > 0) ctx.assumptions.push(`${missing} player(s) in the ${label} roster could not be matched and are left out of the weekly totals.`);

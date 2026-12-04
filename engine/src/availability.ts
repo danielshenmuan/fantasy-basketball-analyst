@@ -83,6 +83,12 @@ export const outNoDate = (tag: string | undefined, returnDate: string | undefine
   return !returnDate && (t === "OUT" || t === "O" || t === "INJ" || t === "IL");
 };
 
+/** Issue #61: a host tag that means out for the rest of the season ("Out for season", "OFS"). Such a player never comes back. */
+export const outForSeason = (tag: string | undefined): boolean => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return t === "OFS" || /\bSEASON\b/.test(t);
+};
+
 /** Build the availability of a player the host tags OUT, per the rules agreed in grilling (Q12c). */
 export function availabilityFromHost(
   tag: string | undefined, returnDate: string | undefined, asOf: string, ramp: Availability["ramp"] | null = DEFAULT_RAMP,
@@ -94,6 +100,7 @@ export function availabilityFromHost(
 ): { av?: Availability; flag?: string } {
   const t = (tag ?? "").trim().toUpperCase();
   if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY") return { flag: `${t}: counted as playing (status as read from the league page)` };
+  if (outForSeason(tag) && !returnDate) return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate) return {};
   if (returnDate) return { av: { outFrom: asOf, returnDate, ...(ramp ? { ramp } : {}) } };
   if (period && period.start <= asOf && period.end >= asOf && addDays(period.end, 1) > nextMonday(asOf)) {

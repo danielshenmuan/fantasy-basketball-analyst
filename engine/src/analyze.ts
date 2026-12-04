@@ -19,7 +19,7 @@ import {
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
-import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outNoDate, shortDate } from "./availability";
+import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
@@ -121,6 +121,8 @@ export interface AnalyzeInput {
   basis_horizon?: Horizon;
   /** Team games played this season. Default: the most games any player has played this season. */
   team_games?: number;
+  /** Internal (issue #61): the outlook's weekly matchups bring a player marked IL back into the active roster from his return date. */
+  il_returns?: boolean;
   /** Simulated leagues (default 500). */
   leagues?: number;
   seed?: number;
@@ -326,6 +328,8 @@ export interface TradeOutput {
   card?: import("./card").TradeCard;
   /** Evaluate (issue #50): present when the two sides look lopsided by rank and percent rostered. Information only: no number depends on it. */
   veto_note?: VetoNote;
+  /** Evaluate (issue #69): players received OUT or IL whose new team's injured-list slots are full: each is counted in an active roster spot. */
+  il_full?: { you?: string[]; other_team?: string[] };
   /** Evaluate (issue #60): players you would get whose value rests mostly on last season, each "Name: why". */
   low_confidence?: string[];
   /** Every player named in the request: what he is valued on for the rest of the season (issue #45). */
@@ -555,7 +559,7 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
 function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
   const weekWin: WeekWin = (weekStart, roster, opponent, weeks) => {
     const o = analyzeLeague({
-      ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season",
+      ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season", il_returns: true,
       matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
     }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean; each_category_prob?: import("./matchup").EachCategoryResult } };
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}), ...(o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}) };
@@ -572,11 +576,13 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
   // Issue #52: a player tagged OUT with no return date is pinned back next week (from today, not from each future week's start,
   // which would keep him out every week). Your own such players are also played out with them out a month, beside it.
   const asOf = asOfOf(input, snapshot), backNext = nextMonday(asOf), backMonth = addDays(asOf, OUT_A_MONTH_DAYS);
-  const pin = (d: string) => (r: PlayerRef): PlayerRef => (outNoDate(r.injury, r.return_date) ? { ...r, return_date: d } : r);
+  // Issue #61: a player marked IL with no return date is OUT with no return date (unless the host says out for the season).
+  const noDate = (r: PlayerRef) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
+  const pin = (d: string) => (r: PlayerRef): PlayerRef => (noDate(r) ? { ...r, return_date: d } : r);
   const pinned = remaining.map((w) => (w.opponent ? { ...w, opponent: w.opponent.map(pin(backNext)) } : w));
   const mv = input.outlook!.move;
   const withMove = (d: string): OutlookInput["move"] => (mv ? { ...mv, ...(mv.add ? { add: pin(d)(mv.add) } : {}), ...(mv.get ? { get: mv.get.map(pin(d)) } : {}) } : undefined);
-  const outs = [...input.roster, ...(mv?.add ? [mv.add] : []), ...(mv?.get ?? [])].filter((r) => r.status !== "IL" && outNoDate(r.injury, r.return_date)).map((r) => r.name);
+  const outs = [...input.roster, ...(mv?.add ? [mv.add] : []), ...(mv?.get ?? [])].filter(noDate).map((r) => r.name);
   const fmtEach = formatOf(input.league).each;
   const each = fmtEach ? { categories: input.league.categories ? parseCategories(input.league.categories).length : CATEGORIES.length, tieValue: fmtEach.tieValue } : undefined;
   const run = (d: string) => runOutlook({ ...input.outlook!, remaining: pinned, ...(mv ? { move: withMove(d) } : {}) }, input.roster.map(pin(d)), weekWin, input.seed ?? 1, each);
@@ -597,6 +603,22 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
     out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook!.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
   const format = input.league.scoring ? "points" : `${input.league.categories?.length ?? 9} categories`;
   out.card = buildOutlookCard(out, { ...input.outlook!, remaining }, { ...(input.team_name ? { teamName: input.team_name } : {}), format, periods });
+  // Issue #61: who on your injured list is assumed back, and when; who is out for the season.
+  const il = input.roster.filter((r) => r.status === "IL");
+  const nameOf = (r: PlayerRef) => { const h = resolvePlayer(r.name, snapshot.players); return h.status === "matched" ? h.player.name : r.name; };
+  const backIL = il.filter((r) => !(outForSeason(r.injury) && !r.return_date)).map((r) => ({ name: nameOf(r), date: r.return_date ?? backNext, source: r.return_date ? "given" as const : "assumed" as const }));
+  const seasonOut = il.filter((r) => outForSeason(r.injury) && !r.return_date).map(nameOf);
+  if (backIL.length || seasonOut.length) {
+    if (backIL.length) out.back_from_il = backIL;
+    if (seasonOut.length) out.out_for_season = seasonOut;
+    const list = (src: "given" | "assumed") => backIL.filter((x) => x.source === src).map((x) => `${x.name} ${shortDate(x.date)}`).join(", ");
+    const line = [
+      ...(backIL.length ? [`Back from IL: ${[list("given") && `${list("given")} (your dates)`, list("assumed") && `${list("assumed")} (no return date: assumed back next week, also scored out a month)`].filter(Boolean).join("; ")}.`] : []),
+      ...(seasonOut.length ? [`Out for the season: ${seasonOut.join(", ")}.`] : []),
+    ].join(" ");
+    out.assumptions.unshift(`${line} From the week a player is back he is in your active roster; when that passes your ${input.league.roster_spots} roster spots, your lowest-valued active player sits out.`);
+    out.card.notes.unshift(line);
+  }
   return out;
 }
 
@@ -858,6 +880,7 @@ function runMatchup(
   const ctx = {
     snapshot, estimated, gamesFor, weekStart: fromSchedule ? weekStart : null, ...(mp.long ? { weekEnd: mp.period.end } : {}), asOf: asOfOf(input, snapshot), ramp: input.ramp,
     scenarios: m.scenarios ?? [], slots: lineupSlots, ...(sf?.games_left ? { leftFor } : {}), assumptions,
+    ...(input.il_returns ? { ilReturns: roster_spots } : {}),
   };
   const toWeekly = (s: SideResult) => s.chosen.map((x) => ({ averages: x.entry.averages, games: x.games, value: x.entry.value, positions: x.positions }));
   const weeklyOf = (list: PlayerRef[], label: string, side: "you" | "opponent"): { totals: WeeklyTotals; remaining: WeeklyTotals; share: number; names: NameResult[]; rows: PlayerGames[]; res: SideResult; banked?: BankedStats } => {
@@ -1208,7 +1231,12 @@ export function dailyWording(assumptions: string[], slots: number, slotList?: st
   assumptions.push(DAILY_MOVES_NOTE(slots, slotList));
 }
 
-export interface ResolveCtx { asOf: string; ramp?: { games: number; share: number } | false; notes: string[]; /** Issue #56: a matchup period longer than a week. */ period?: { start: string; end: string } }
+export interface ResolveCtx { asOf: string; ramp?: { games: number; share: number } | false; notes: string[]; /** Issue #56: a matchup period longer than a week. */ period?: { start: string; end: string };
+  /**
+   * Issue #61 (trades): players marked IL are kept, out until their return date (an IL player with no date is OUT with no return
+   * date, scored both ways as in #52), and flagged `il`. A player out for the season stays left out. Absent: IL players are left out.
+   */
+  ilBack?: boolean }
 
 export function resolveList(
   list: PlayerRef[], snapshot: Snapshot, estimated: Map<number, Entry>, names: NameResult[], suffix = "", ctx?: ResolveCtx,
@@ -1219,16 +1247,17 @@ export function resolveList(
     if (hit.status === "matched") {
       names.push({ input: r.name + suffix, status: "matched", matched: hit.player.name });
       const e = estimated.get(hit.player.id);
-      if (e && r.status !== "IL") {
+      const il = r.status === "IL";
+      if (e && (!il || (ctx?.ilBack && !(outForSeason(r.injury) && !r.return_date)))) {
         const positions = parsePositions(r.positions);
         let avail: Entry["avail"];
         if (ctx) {
-          const h = availabilityFromHost(r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : (ctx.ramp ?? DEFAULT_RAMP), ctx.period);
+          const h = availabilityFromHost(il && !r.injury ? "OUT" : r.injury, r.return_date, ctx.asOf, ctx.ramp === false ? null : (ctx.ramp ?? DEFAULT_RAMP), ctx.period);
           avail = h.av;
           // A player listed twice (the other roster and the trade's get list) is noted once.
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`)) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
-        out.push(positions || avail ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}) } : e);
+        out.push(positions || avail || il ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}), ...(il ? { il: true } : {}) } : e);
       }
     } else names.push(unmatchedName(r.name + suffix, hit));
   }
@@ -1535,12 +1564,32 @@ function runTrade(input: AnalyzeInput, snapshot: Snapshot, reference: string, cu
   return tradeWith(input, snapshot, moveSetup(input, input.trade!, snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
 
+/**
+ * Issue #69: each give / get entry with what it leaves out (injury, status, return date, positions, rank, % rostered) taken from
+ * the same player's entry on `roster`. What the entry gives itself wins.
+ */
+export function inheritRefs(list: PlayerRef[], roster: PlayerRef[], snapshot: Snapshot): PlayerRef[] {
+  const idOf = (n: string) => { const h = resolvePlayer(n, snapshot.players); return h.status === "matched" ? h.player.id : undefined; };
+  const ids = roster.map((r) => idOf(r.name));
+  return list.map((r) => {
+    const id = idOf(r.name);
+    const i = id !== undefined ? ids.indexOf(id) : roster.findIndex((x) => x.name.trim().toLowerCase() === r.name.trim().toLowerCase());
+    const m = i >= 0 ? roster[i]! : undefined;
+    if (!m) return r;
+    const out: PlayerRef = { ...r };
+    for (const k of ["injury", "status", "return_date", "positions", "rank", "pct_rostered"] as const) if (out[k] === undefined && m[k] !== undefined) (out as Record<string, unknown>)[k] = m[k];
+    return out;
+  });
+}
+
 /** The trade evaluation or search for a prepared environment. */
 export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup): TradeOutput {
-  const t = input.trade!;
+  const t0 = input.trade!;
+  // Issue #69: a give / get entry takes what it leaves out (injury, status, positions, rank, % rostered) from the roster it is on.
+  const t: TradeInput = { ...t0, ...(t0.give ? { give: inheritRefs(t0.give, input.roster, snapshot) } : {}), ...(t0.get && t0.other_roster ? { get: inheritRefs(t0.get, t0.other_roster, snapshot) } : {}) };
   const names: NameResult[] = [];
   const notes: string[] = [];
-  const ctx: ResolveCtx = { asOf: asOfOf(input, snapshot), ramp: input.ramp, notes };
+  const ctx: ResolveCtx = { asOf: asOfOf(input, snapshot), ramp: input.ramp, notes, ilBack: true };
   const mine = resolveList(input.roster, snapshot, st.estimated, names, "", ctx);
   const theirs = t.other_roster ? resolveList(t.other_roster, snapshot, st.estimated, names, " (other team)", ctx) : [];
   if (mine.length === 0) throw new Error("none of the roster players could be matched");
@@ -1633,8 +1682,34 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");
   // A player you give keeps the injury window read from your roster (issue #52): the other team gets him as he is.
-  const give = resolveList(t.give, snapshot, st.estimated, names, " (give)").map((g) => { const m = mine.find((x) => x.id === g.id); return m?.avail ? { ...g, avail: m.avail } : g; });
-  const get = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
+  const given = resolveList(t.give, snapshot, st.estimated, names, " (give)", { ...ctx, notes: [...notes] }).map((g) => { const m = mine.find((x) => x.id === g.id); return m?.avail ? { ...g, avail: m.avail } : g; });
+  const got = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
+  // Issue #69: a player received OUT or IL goes to the receiving side's injured list when it has room; when it is full he takes
+  // an active roster spot (a daily-lock league then leaves off its lowest-valued player) and the output says so.
+  const ilFull: { you: string[]; other_team: string[] } = { you: [], other_team: [] };
+  const refOf = (refs: PlayerRef[]) => {
+    const by = new Map<number, PlayerRef>();
+    for (const r of refs) { const h = resolvePlayer(r.name, snapshot.players); if (h.status === "matched") by.set(h.player.id, r); }
+    return by;
+  };
+  const giveRef = refOf(t.give), getRef = refOf(t.get);
+  const receive = (list: Entry[], refs: Map<number, PlayerRef>, ownRoster: PlayerRef[], sent: Entry[], who: "you" | "other_team"): Entry[] => {
+    const slots = input.league.il_slots;
+    const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
+    let used = ownRoster.filter((r) => r.status === "IL").length - sent.filter((e) => e.il).length;
+    return list.map((e) => {
+      const r = refs.get(e.id);
+      const wasIL = r?.status === "IL";
+      if (!e.avail && !wasIL) return { ...e, il: false };
+      if (!wasIL && !ok.has((r?.injury ?? "").trim().toUpperCase())) return { ...e, il: false };
+      if (slots === undefined ? wasIL : used < slots) { used++; return { ...e, il: true }; }
+      if (slots !== undefined) ilFull[who].push(e.name);
+      return { ...e, il: false };
+    });
+  };
+  const get = receive(got, getRef, input.roster, given, "you");
+  const giveToThem = receive(given, giveRef, t.other_roster ?? [], got, "other_team");
+  const give = given;
   // An IL player is not in `mine` (he counts for nothing), but he can still be given away.
   const myIds = new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, st.estimated, []).map((p) => p.id));
   checkTradeSides(give, get, myIds);
@@ -1643,27 +1718,32 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const you = evaluateTrade(mine, give, get, env);
   const out: TradeOutput = { mode: "evaluate", ...base, you: sideOf(you, punted), assumptions: [...st.assumptions, ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
-    const them = evaluateTrade(theirs, get, give, env);
+    const them = evaluateTrade(theirs, get, giveToThem, env);
     out.other_team = sideOf(them);
   }
   if (st.season) {
     const ny = evaluateTrade(mine, give, get, nearEnv);
     out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted) };
-    if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, give, nearEnv); out.next_weeks.other_team = sideOf(nt); }
+    if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, giveToThem, nearEnv); out.next_weeks.other_team = sideOf(nt); }
   }
   const outs = [...give, ...get].filter(assumedBack);
   if (outs.length) {
     // Issue #52: OUT with no return date. The headline assumes back next week; the same trade with them out a month, beside it.
     const L = outAMonth(outs, monthBack);
     const alt: NonNullable<NonNullable<TradeOutput["out_no_date"]>["if_out_a_month"]> = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), env), punted) };
-    if (theirs.length > 0) alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(give), env));
+    if (theirs.length > 0) alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), env));
     if (st.season) {
       alt.next_weeks = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), nearEnv), punted) };
-      if (theirs.length > 0) alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(give), nearEnv));
+      if (theirs.length > 0) alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), nearEnv));
     }
     const outNames = outs.map((p) => p.name);
     out.out_no_date = { players: outNames, back_next_week: outs[0]!.avail!.returnDate!, out_a_month: monthBack, if_out_a_month: alt };
     out.assumptions.push(outNote(outNames, outs[0]!.avail!.returnDate!, monthBack, "`out_no_date.if_out_a_month`"));
+  }
+  if (ilFull.you.length || ilFull.other_team.length) {
+    out.il_full = { ...(ilFull.you.length ? { you: ilFull.you } : {}), ...(ilFull.other_team.length ? { other_team: ilFull.other_team } : {}) };
+    if (ilFull.you.length) out.assumptions.unshift(`IL full: you'd need to free a spot for ${ilFull.you.join(", ")}. Your injured-list slots are all taken, so ${ilFull.you.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and your lowest-valued player is left off (see `you.roster_rule`)" : ""}.`);
+    if (ilFull.other_team.length) out.assumptions.unshift(`IL full for the other team: they'd need to free a spot for ${ilFull.other_team.join(", ")}, so ${ilFull.other_team.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and their lowest-valued player is left off (see `other_team.roster_rule`)" : ""}.`);
   }
   if (veto) out.veto_note = veto;
   if (lowConfidence(get).length) out.low_confidence = lowConfidence(get);
