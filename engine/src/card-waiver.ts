@@ -1,5 +1,8 @@
 import { CSS, TEAM_CSS, cap, esc, num, signed } from "./card";
+import { roleText, statusHtml } from "./card-picks";
 import type { WaiverOutput } from "./analyze";
+import { decidedLines, liveGaps, type CategoryStatus, type DecidedLine } from "./catstatus";
+import type { RoleChange } from "./recent";
 
 /**
  * The waiver card: exactly the numbers the inline visual shows, all taken from the waiver output (nothing recomputed). A ranked
@@ -33,7 +36,13 @@ export interface WaiverCard {
     categories?: { name: string; delta_points: number }[];
     /** Points leagues: change in expected week points. */
     expected_points_delta?: number;
+    /** The added player's minutes moved lately by a measured amount (issue #45). */
+    role_change?: RoleChange;
   }[];
+  /** With this matchup's category status and a one-period horizon (issue #47): categories no pickup changes, listed once. */
+  decided?: DecidedLine[];
+  /** The same: the gap now in each category still in play or swing. */
+  live_gaps?: { category: string; gap: number; status: "in_play" | "swing" }[];
   /** "games this week" or "games this period" (a period longer than a week). */
   games_label: string;
   /** Moves the engine ranked below the ones shown. */
@@ -56,6 +65,8 @@ export interface WaiverCardContext {
   periodWeeks: number[];
   /** Players left out (names not found or ambiguous), as plain sentences. */
   leftOut?: string[];
+  /** This matchup's category status (issue #47): used only when the horizon is this one period. */
+  status?: CategoryStatus[];
 }
 
 const MAX_ROWS = 6;
@@ -75,7 +86,9 @@ function topCategories(d: Record<string, number>, order: string[], skip: string[
 
 export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCard {
   const horizon = horizonLabel(c.periodWeeks);
+  const status = c.periodWeeks.length === 1 ? c.status : undefined;
   const punted = o.punt_fit?.punted;
+  const decidedCats = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
   const notes = [...(c.leftOut ?? [])];
   if (o.schedule_incomplete) notes.push("The NBA schedule for these weeks still has games with a team to be announced, so some game counts may be low.");
   const rows: WaiverCard["rows"] = o.moves.slice(0, MAX_ROWS).map((m) => ({
@@ -84,8 +97,10 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     ...(o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {}),
     ...(c.points
       ? (m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {})
-      : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, punted) } : {}),
+      : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...(punted ?? []), ...decidedCats]) } : {}),
+    ...(m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}),
   }));
+  const decided = decidedLines(status), gaps = liveGaps(status);
   const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
   const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
   const parts: string[] = [];
@@ -99,6 +114,7 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
     more: Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
     ...(parts.length ? { left_out: `Left out: ${parts.join("; ")}.` } : {}),
+    ...(decided.length ? { decided } : {}), ...(gaps.length ? { live_gaps: gaps } : {}),
     ...(rows.length === 0 ? { none: `No pickup raises your win chance ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {}),
     notes,
   };
@@ -121,6 +137,12 @@ const WAIVER_CSS = `
 .fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
 `;
 
+const STATUS_CSS = `
+.fa-card .fa-role{color:var(--fa-loss)}
+.fa-card .fa-cstat{font-size:12px;color:var(--fa-muted);margin-top:12px;border-top:1px solid var(--fa-line);padding-top:10px;line-height:1.5}
+.fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
+`;
+
 const dir = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
 
 /** The waiver card as a self-contained HTML fragment, in the same look as the matchup, team-check and trade cards. */
@@ -140,6 +162,7 @@ export function renderWaiverCard(card: WaiverCard): string {
       if (r.games !== undefined) meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
       if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
       if (r.categories?.length) meta.push(`<span>Moves most: ${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signed(c.delta_points)}</b>`).join(", ")}</span>`);
+      if (r.role_change) meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
       if (r.punt_delta_points !== undefined) meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
       return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` +
         `<span class="fa-wnum ${dir(r.delta_points)}">${signed(r.delta_points)}</span></div>` +
@@ -149,6 +172,8 @@ export function renderWaiverCard(card: WaiverCard): string {
     if (card.more) html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
   }
   if (card.left_out) html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  html += statusHtml(card);
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}</style>${html}${notes}</div>`;
+  const extra = card.decided || card.live_gaps || card.rows.some((r) => r.role_change) ? STATUS_CSS : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}${extra}</style>${html}${notes}</div>`;
 }

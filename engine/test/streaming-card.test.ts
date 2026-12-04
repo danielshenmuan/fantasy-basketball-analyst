@@ -45,11 +45,11 @@ describe("streaming card from daily.streaming", () => {
   });
   test("the plan: the add day, whom to add and drop, the days he plays; adds used vs adds left", () => {
     expect(s.add_date).toBe(m.daily!.days[0]!);
-    expect(c.plan).toEqual([{ add: helping[0]!.add, drop: helping[0]!.drop, date: s.add_date, games: helping[0]!.days_played.length, game_days: helping[0]!.days_played }]);
+    expect(c.plan.map(({ add, drop, date, games, game_days }) => ({ add, drop, date, games, game_days }))).toEqual([{ add: helping[0]!.add, drop: helping[0]!.drop, date: s.add_date, games: helping[0]!.days_played.length, game_days: helping[0]!.days_played }]);
     expect(c.adds).toEqual({ used: 1, left: 2 });
   });
   test("alternatives: the next streamers the engine ranked, in its order, at most four", () => {
-    expect(c.alternatives).toEqual(helping.slice(1, 5).map((x) => ({ add: x.add, drop: x.drop, delta_points: x.delta_points, games: x.days_played.length })));
+    expect(c.alternatives.map(({ add, drop, delta_points, games }) => ({ add, drop, delta_points, games }))).toEqual(helping.slice(1, 5).map((x) => ({ add: x.add, drop: x.drop, delta_points: x.delta_points, games: x.days_played.length })));
   });
   test("no adds left: says so plainly, no plan", () => {
     const z = dailyRun({ adds_left: 0 }).streaming_card!;

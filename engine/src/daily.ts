@@ -1,6 +1,11 @@
 import type { Scenario, PlayerRef } from "./analyze";
 import { addDays, gameWeights } from "./availability";
-import { assignLineup, parsePositions, type Slots } from "./lineup";
+import { assignLineup, parsePositions, slotCount, type Slots } from "./lineup";
+import { expectedOver, type CategoryStatus } from "./catstatus";
+import { buildPool, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, type CandidateList, type PoolInfo, type UserAvailability } from "./pool";
+import type { RoleChange } from "./recent";
+import { CATEGORIES } from "./types";
+import { parseCategories } from "./anycat";
 import type { DailyWeek, Entry } from "./moves";
 import type { OpponentDays } from "./matchup";
 import { resolvePlayer, type Snapshot } from "./snapshot";
@@ -27,7 +32,15 @@ export interface DailyInput {
   opponent_set_lineup?: { date: string; starters: string[] }[];
   /** Rank free agents by what adding each for the rest of the week does to the weekly win chance. */
   stream?: {
-    candidates: { name: string; positions?: string | string[]; injury?: string; return_date?: string }[];
+    candidates?: { name: string; positions?: string | string[]; injury?: string; return_date?: string }[];
+    /**
+     * Instead of `candidates` (issue #48): the host's free-agent list read once per sort (each deciding category's stat, last 7
+     * or 15 days where the host has them, percent rostered as a fallback), merged by buildPool (pool.ts). Players with games on
+     * the days you have an open lineup slot come first.
+     */
+    candidate_lists?: CandidateList[];
+    /** Categories the user named as targets: the pool leans toward them. */
+    targets?: string[];
     /** Adds you have left this week. 0: ranked for information, but none can be made. */
     adds_left?: number;
     /** Allow an add with no drop (an open roster spot). */
@@ -77,7 +90,9 @@ export interface DailyOutput {
      * `categories_delta_points` (category leagues): the change in each category's win chance, in points, from the same simulated
      * weeks as `week_win_pct` (issue #46). `expected_points_delta` (points leagues): the change in your expected points.
      */
-    moves: ({ add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean } & MoveEffect)[];
+    moves: ({ add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean } & MoveEffect & PickInfo)[];
+    /** With `candidate_lists` (issue #48): how the pool was built. For the JSON only. */
+    pool?: PoolInfo;
   };
   /**
    * The multi-day streaming plan (issue #44): the streaming spot used day by day within the adds left. Step one is the best single
@@ -167,7 +182,7 @@ export interface StreamPlan {
    * added player has a game while he holds the spot. `week_win_pct` and `delta_points`: the week win chance with the plan up to and
    * including this step, and its change from the step before (from no moves for step one).
    */
-  steps: ({ date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number } & MoveEffect)[];
+  steps: ({ date: string; add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number } & MoveEffect & PickInfo)[];
   /**
    * Every day of the matchup period: who holds the streaming spot (the player step one drops, or null for an open spot, until the
    * first add plays), and how he stands that day. `add`: the name added that day (the day the move is made). Empty with no steps.
@@ -180,6 +195,13 @@ export interface StreamPlan {
  * reference as its `delta_points`: each category's win chance in points (category leagues), or your expected points (points leagues).
  */
 export interface MoveEffect { categories_delta_points?: Record<string, number>; expected_points_delta?: number }
+
+/**
+ * About the player a move adds (issue #47). `role_change`: his minutes moved by a measured amount lately (issue #45).
+ * `expected`: with the matchup's category status, his expected totals over the days he plays for you in each category still in
+ * play or swing (FG% / FT%: his percentage and attempts), to set beside the gap in `category_status`.
+ */
+export interface PickInfo { role_change?: RoleChange; expected?: Record<string, number> }
 
 /** Where one player stands on one day of the lineup grid. */
 export interface LineupCell {
@@ -243,7 +265,7 @@ function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
 interface Row { entry: Entry; positions?: string[]; dates: Map<string, number>; active: boolean }
 
 export function runDaily<T>(
-  input: { as_of?: string; league: { lineup_lock?: "daily" | "weekly"; adds_effective?: "same_day" | "next_day" } },
+  input: { as_of?: string; league: { lineup_lock?: "daily" | "weekly"; adds_effective?: "same_day" | "next_day"; categories?: string[] }; availability?: UserAvailability },
   snapshot: Snapshot, m: { daily?: DailyInput; scenarios?: Scenario[] },
   a: {
     me: SideResult; weekStart: string;
@@ -262,6 +284,8 @@ export function runDaily<T>(
     gamesLeft?: (team?: string) => number;
     /** The live score as given (`so_far.you` / `so_far.opponent`), echoed in `inputs`. */
     live?: { you: object; opponent: object };
+    /** The matchup's category status (issue #47, standard nine): each pick's expected totals in the categories still live. */
+    categoryStatus?: CategoryStatus[];
   },
 ): DailyOutput {
   const d = m.daily!;
@@ -512,7 +536,8 @@ export function runDaily<T>(
 
   if (d.stream) {
     const s = d.stream;
-    if (!Array.isArray(s.candidates) || s.candidates.length === 0) throw new Error("daily.stream.candidates must list at least one available player");
+    const avail = resolveAvailability(input.availability, snapshot.players);
+    for (const n of avail.notes) notes.push(n);
     const refOutcome = starts.size === 0 && benches.size === 0 ? baseEval.outcome : evaluate(base, a.weeks, fullGames).outcome;
     const ref = refOutcome.win;
     // A pickup is made now: it cannot play on days before as_of (nor before the days modelled).
@@ -523,6 +548,23 @@ export function runDaily<T>(
     // The first day an add can play. Next-day adds: the day after the move, and the player dropped keeps the days before.
     const playStart = nextDay ? addDays(firstAdd, 1) : firstAdd;
     const keepUntil = (r: Row, start: string): Row => ({ ...r, dates: new Map([...r.dates].filter(([x]) => x < start)) });
+    // The candidates: as sent, or built from the host's sorted lists (issue #48), preferring games on days with an open slot.
+    let candidates = s.candidates;
+    let poolInfo: PoolInfo | undefined;
+    if (s.candidate_lists) {
+      const open = new Set(days.filter((x) => x >= playStart && pickDay(base, x).length < slotCount(a.lineupSlots)));
+      const gamesOf = (c: { name: string }) => {
+        const h = resolvePlayer(c.name, snapshot.players);
+        const e = h.status === "matched" ? a.estimated.get(h.player.id) : undefined;
+        if (!e) return undefined;
+        const g = leftOnly(e.team, gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd).games).filter((x) => x.date >= playStart);
+        return g.length === 0 ? 0 : g.filter((x) => open.has(x.date)).length + g.length / 100;
+      };
+      const built = buildPool(s.candidate_lists, { targets: parseTargets(s.targets, input.league.categories ? parseCategories(input.league.categories) : [...CATEGORIES]) ?? [], exclude: avail.excludeKeys, games: gamesOf });
+      candidates = built.candidates;
+      poolInfo = built.info;
+    }
+    if (!Array.isArray(candidates) || candidates.length === 0) throw new Error("daily.stream.candidates (or candidate_lists) must list at least one available player");
     const withAdd = (drop: Row | null, add: Row) => (nextDay
       ? base.map((r) => (r === drop ? keepUntil(r, playStart) : r))
       : base.filter((r) => r !== drop)).concat(add);
@@ -531,15 +573,19 @@ export function runDaily<T>(
     const found: { c: Row; drop: Row | null; win: number }[] = [];
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
     const pool: { entry: Entry; positions?: string[]; games: string[] }[] = [];
-    for (const c of s.candidates) {
+    let simulated = 0;
+    for (const c of candidates) {
       const h = resolvePlayer(c.name, snapshot.players);
       if (h.status !== "matched") { notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`); continue; }
-      const e = a.estimated.get(h.player.id);
-      if (!e || base.some((r) => r.entry.id === e.id)) continue;
+      if (avail.exclude.has(h.player.id)) continue;
+      const e0 = a.estimated.get(h.player.id);
+      if (!e0 || base.some((r) => r.entry.id === e0.id)) continue;
+      const e = avail.doubtful.has(e0.id) ? scaleEntry(e0, DOUBTFUL_SHARE) : e0;
       const w = leftOnly(e.team, gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd).games);
       const row: Row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
       pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date) });
       if (row.dates.size === 0) continue;
+      simulated++;
       let best: { drop: Row | null; win: number } | null = null;
       for (const drop of drops) {
         const rows = withAdd(drop, row);
@@ -554,18 +600,28 @@ export function runDaily<T>(
       const o = evaluate(rows, a.weeks, fullGames).outcome;
       return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, outcome: o, f, rows };
     }).sort((x, y) => y.win - x.win);
+    const live = a.categoryStatus?.filter((x) => x.status !== "decided").map((x) => x.category);
+    const pickInfo = (e: Entry, daysPlayed: string[]): PickInfo => ({
+      ...(e.basis?.role_change ? { role_change: e.basis.role_change } : {}),
+      ...(live?.length ? { expected: expectedOver(e.averages, daysPlayed.length, live) } : {}),
+    });
     out.streaming = {
       ...(s.adds_left !== undefined ? { adds_left: s.adds_left } : {}),
       add_date: firstAdd, baseline_week_win_pct: Math.round(ref * 100),
       moves: top.map((f) => ({
         add: f.add, drop: f.drop, days_played: f.days_played, week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
+        ...pickInfo(f.f.c.entry, f.days_played),
       })),
+      ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
     };
     out.stream_plan = streamPlan({
       ref, refOutcome, top: top[0], addsLeft: s.adds_left, effective, firstAdd, playStart, weekStart: a.weekStart, weekEnd, days, pool, quick, weeks: a.weeks,
       evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
     });
+    // Each step's added player (issue #47): role change and expected totals over the days he plays for you.
+    const entryOf = new Map(pool.map((x) => [x.entry.name, x.entry]));
+    for (const st of out.stream_plan.steps) { const e = entryOf.get(st.add); if (e) Object.assign(st, pickInfo(e, st.days_played)); }
     notes.push("A streamer is added now and kept for the rest of the week; dropping him again, and the add that takes, are not modelled. Positions are checked only when the league has slots and you gave them.");
     if (s.adds_left === 0) notes.push("You have no adds left this week: these are shown for information only.");
   }

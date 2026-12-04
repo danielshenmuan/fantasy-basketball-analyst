@@ -25,7 +25,7 @@ Read what you need **in parallel where you can** (settings, roster, matchup, fre
 | Your roster | yes | yes | yes | yes | yes |
 | This week's opponent and their roster | no | no | yes | no | for a trade partner |
 | Banked stats so far this week | no | no | mid-week | no | no |
-| Free-agent list (at most 60) | no | no | no | yes | no |
+| Free-agent lists, sorted by the deciding categories (below) | no | no | streaming | yes | no |
 
 A saved league card replaces the settings read. Re-read settings only in `setup`, or if the user says the league changed.
 
@@ -38,7 +38,7 @@ Ask for the league name or URL only if the card does not give the id. With the u
 - **This week's matchup and opponent:** `/nba/<league-id>/matchup`. It names the opponent and shows each category side by side with the stats banked so far. For percentage categories read the made and attempted numbers (for example 48/114) when the page shows them; Yahoo's matchup page shows only FG% and FT%: read those and pass them as `fg_pct` and `ft_pct`; the matchup then labels the live score estimated and gives the measured error (see the matchup skill).
 - **Opponent roster:** the opponent's team link on the matchup page, `/nba/<league-id>/<opponent-team-id>`.
 - **Matchup period dates:** the week header on the matchup page gives the date range (for example "Week 7: Nov 30 - Dec 13"). A range longer than 7 days is a two-week period (NBA Cup knockout or All-Star week): pass its last day as `matchup.period_end` (see the matchup skill).
-- **Free agents:** `/nba/<league-id>/players` with the status filter on **Available** and the list sorted by percent rostered (or rank). Read the first page or two; stop at 60 names. Note which sort you used.
+- **Free agents:** `/nba/<league-id>/players?status=A` (Available; `status=FA` for free agents only, which streaming needs). Read one list per sort (see "The free-agent pool" below): `&stat1=S_L7` (last 7 days) or `&stat1=S_L14` (last 14 days; Yahoo has no 15-day view), then `&sort=<stat id>&sdir=1` to sort by that stat, highest first. NBA stat ids: PTS `12`, REB `15`, AST `16`, STL `17`, BLK `18`, 3PTM `10`, TO `19`, FG% `5`, FT% `8`. The fallback list is sorted by percent rostered (`&sort=R_PO&sdir=1`). These parameters were not verified here: after loading, check the column the list is sorted by; if the page ignored the parameter, click that column's header instead. Read the first page (25 names) of each list; that is enough.
 - **Trade partner roster:** any team's page, the same way.
 - **Rank and percent rostered (trades only):** the roster pages show each player's overall rank and "% Rost" columns (use the current-season rank view when there is a choice). For a trade, send them as `rank` and `pct_rostered` on each player; they feed only the note on how the deal may look to the league. Leave them out if the page does not show them.
 
@@ -106,18 +106,32 @@ Percentages and a few others (field goal %, free throw %, 3-point %, minutes, as
 - A matchup period that spans more than one scoring week (`settings.scheduleSettings.matchupPeriods` lists the scoring periods in each matchup period; more than 7 is a two-week period, the NBA Cup knockout or All-Star week): pass its first Monday as `week_start` and its last day as `matchup.period_end`.
 
 **Free agents (`view=kona_player_info`)**
-This one needs a filter header. Fetch from the same signed-in tab:
+This one needs a filter header. Fetch from the same signed-in tab, once, a wide list (streaming: `["FREEAGENT"]` only, since a player on waivers cannot play the same day), then sort it yourself by each deciding category's stat over the last 7 or 15 days:
 
 ```js
-const filter = {players: {filterStatus: {value: ["FREEAGENT","WAIVERS"]}, limit: 60,
+const filter = {players: {filterStatus: {value: ["FREEAGENT","WAIVERS"]}, limit: 250,
                 sortPercOwned: {sortPriority: 1, sortAsc: false}}};
 const fa = await get("?view=kona_player_info", {"x-fantasy-filter": JSON.stringify(filter)});
-// fa.players[].player.fullName
+// statSplitTypeId 1 = last 7 days, 2 = last 15, 0 = season; averageStats keyed by statId (table above)
+const recent = (p, split, statId) => p.player.stats?.find(s => s.statSplitTypeId === split && s.seasonId === 2027)?.averageStats?.[statId] ?? 0;
+const byStat = (statId, split = 2, asc = false) => [...fa.players].sort((a, b) => (asc ? 1 : -1) * (recent(a, split, statId) - recent(b, split, statId)));
+// e.g. assists, last 15 days: byStat(3).slice(0, 20).map(p => p.player.fullName); turnovers (lower is better): byStat(11, 2, true)
 ```
 
-That is the 60 most-rostered available players. If the user has a specific player in mind, add him by name.
+The list as returned is sorted by percent rostered: its top few are the fallback list. `statSplitTypeId` values and the percentage stat ids were not verified here: if `stats` is missing or a split looks wrong, sort by the season averages, say so in the JSON (`by` with `"window":"season"`), never guess a stat id. If the user has a specific player in mind, add him by name.
 
 If any ESPN call fails, fall back to the league's ordinary pages through the same ladder (text of settings, roster and matchup pages), then pasted text.
+
+## The free-agent pool (issue #48)
+
+Hosts have hundreds of free agents; send the ones the matchup needs, not the most rostered. For a pickup or streaming question:
+
+1. **Run the matchup first** (with the real opponent; the waiver and matchup skills read it anyway). Its `matchup.category_status.categories` labels each category `decided`, `in_play` or `swing`.
+2. For each `in_play` or `swing` category, read the free-agent list **sorted by that category's stat**, from the **last 7 or last 15 days** view where the host has one (Yahoo: last 7 or last 14; ESPN: last 7 or last 15), and keep the top 20. Skip decided categories. For turnovers, sort lowest first.
+3. Read one more list **sorted by percent rostered** as a fallback.
+4. When the user names target categories ("I'm going for assists", "points, assists and TO"), read those lists even if the status says otherwise, and send them as `targets`.
+5. Send every list as it was read, in `candidate_lists`, each `{"by": "<category or pct_rostered>", "window": "last7" | "last15" | "season", "players": [{"name", "positions", "injury", "return_date"}, ...]}` (`waiver.candidate_lists`, or `matchup.daily.stream.candidate_lists` for streaming). The engine merges them: the top 15 per category (20 per target), 5 by percent rostered, de-duplicated, players tagged Out and players the user excluded dropped, players with no game left dropped, more games (for streaming: games on the days the user has an open lineup slot) first, at most 60. It only chooses who is simulated; the ranking is still measured.
+6. How the pool was built is in the JSON (`pool`: the sorts, names read, how many were dropped and simulated). Say it only if the user asks.
 
 ## Other hosts (Sleeper, CBS, Fantrax, and so on)
 

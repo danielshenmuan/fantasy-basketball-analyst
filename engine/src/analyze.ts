@@ -28,6 +28,10 @@ import { buildOutlookCard } from "./card-outlook";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
+import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
+import { buildPool, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
+import { luckScale } from "./matchup";
+import { periodLuck } from "./period";
 
 /** A player as the user or the host lists him. */
 export interface PlayerRef {
@@ -119,6 +123,12 @@ export interface AnalyzeInput {
   roto?: RotoInput;
   /** Rest of the season and the playoffs (issue #10). */
   outlook?: import("./outlook").OutlookInput;
+  /**
+   * What the user says about players' availability (issue #47), applied as said and never asked for: `exclude` (he is not
+   * playing) is left out of every pickup list (waiver and streaming candidates, and the free agents the category test uses);
+   * `doubtful` is counted at DOUBTFUL_SHARE of his games. The output labels both as the user's word.
+   */
+  availability?: UserAvailability;
 }
 interface MoveCommon {
   /** Players who count each week. Default: league.roster_spots. */
@@ -135,7 +145,14 @@ interface MoveCommon {
 }
 export interface WaiverInput extends MoveCommon {
   /** Available players to consider (names read from the league's free-agent list, with positions when the league has slots). */
-  candidates: { name: string; positions?: string | string[]; injury?: string; return_date?: string }[];
+  candidates?: { name: string; positions?: string | string[]; injury?: string; return_date?: string }[];
+  /**
+   * Instead of `candidates` (issue #48): the host's free-agent list read once per sort (each deciding category's stat, last 7 or
+   * 15 days where the host has them, and percent rostered as a fallback). Merged by buildPool (pool.ts) into at most 60 candidates.
+   */
+  candidate_lists?: CandidateList[];
+  /** Categories the user named as targets ("I'm going for assists"): the pool leans toward them. Only who is simulated changes. */
+  targets?: string[];
   /** Adds still allowed this week. Output adds the best use of them. Omitted: no limit applied. */
   adds_left?: number;
   /** Open injured-list slots right now. Default: league.il_slots minus the roster players marked IL. */
@@ -216,6 +233,8 @@ export interface WaiverOutput {
   streaming_card?: import("./card-streaming").StreamingCard;
   /** Every player named in the request (roster and candidates): what he is valued on (issue #45). */
   players_basis?: Record<string, PlayerBasis>;
+  /** With `candidate_lists` (issue #48): how the pool was built (sorts read, names read, dropped, simulated). For the JSON only. */
+  pool?: PoolInfo;
 }
 export interface NotRanked {
   add: string;
@@ -359,6 +378,12 @@ export interface MatchupOutput {
   lineup_card?: import("./card-lineup").LineupCard;
   /** With `matchup.daily.stream`: the streaming card, the engine's best streamer for the week (see card-streaming.ts); `--streaming-card-html <file>` renders it. */
   streaming_card?: import("./card-streaming").StreamingCard;
+  /**
+   * With a real opponent (issue #47): each category decided, in play or swing (catstatus.ts), from the same simulated weeks as
+   * `categories`. `share_played`: the smaller of the two sides' share of the period's lineup games already played (the early
+   * period guard uses it). `adds_tested`: the pickups the reachability test gave the side behind.
+   */
+  category_status?: { share_played: number; adds_tested: number; categories: CategoryStatus[] };
   names: NameResult[];
   assumptions: string[];
 }
@@ -582,7 +607,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const ranking = CATEGORIES.map((c) => ({ category: c, band: result.categories[c].band, percentile: Math.round(result.categories[c].percentile) }))
     .sort((a, b) => b.percentile - a.percentile);
   const matchup = input.matchup ? runMatchup(input, snapshot, reference, currentSeason, baseline, names) : undefined;
-  const waiver = input.waiver ? runWaiver(input, snapshot, reference, currentSeason, baseline) : undefined;
+  const waiver = input.waiver ? runWaiver(input, snapshot, reference, currentSeason, baseline, matchup?.category_status?.categories) : undefined;
   const trade = input.trade ? runTrade(input, snapshot, reference, currentSeason, baseline) : undefined;
   return {
     ...result,
@@ -798,6 +823,26 @@ function runMatchup(
   const availabilityApplied = [...me.res.rows, ...(opp?.res.rows ?? [])].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
+  // Decided / in play / swing (issue #47): a real opponent only. Same simulated weeks as `categories`.
+  let categoryStatus: MatchupOutput["category_status"];
+  if (opp) {
+    const zeroT = (): WeeklyTotals => ({ pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 });
+    const prog = (x: typeof me) => (sf ? { banked: x.banked!, remaining: x.remaining, share: x.share } : { banked: zeroT(), remaining: x.totals, share: 1 });
+    const avail = resolveAvailability(input.availability, snapshot.players);
+    const faLeft = (team?: string) => (sf?.games_left ? leftFor(team) : sf ? gamesFor(team) * sf.remaining_share! : gamesFor(team));
+    const adds = input.league.lineup_lock === "weekly" ? 0 : Math.min(m.daily?.stream?.adds_left ?? DEFAULT_TEST_ADDS, DEFAULT_TEST_ADDS);
+    const pool = adds > 0 ? testPool(estimated, { teams, roster_spots }, [...me.res.rows, ...opp.res.rows].map((x) => x.entry.id), avail, snapshot, m.daily?.stream?.candidates)
+      .map((e) => weeklyTotals([{ averages: e.averages, games: faLeft(e.team), value: e.value }], 1)) : [];
+    const scale = luckScale(slots) * (mp.long ? periodLuck(mp.period.weeks) : 1);
+    const sharePlayed = sf ? Math.max(0, Math.min(1 - me.share, 1 - opp.share)) : 0;
+    categoryStatus = {
+      share_played: Math.round(sharePlayed * 100) / 100, adds_tested: adds,
+      categories: classifyCategories({
+        categories: [...CATEGORIES], chance: r.categories, me: prog(me), opponent: prog(opp), pool, adds, sharePlayed, scale,
+        simulate: (a, b) => simulateWeeks(a.remaining, [b.remaining], { weeks, seed: input.seed ?? 1, slots, ...pw, progress: { me: a, opponent: b } }).categories,
+      }),
+    };
+  }
   let daily: MatchupOutput["daily"];
   if (m.daily) {
     if (m.daily.from && m.daily.from > weekStart && !sf) throw new Error("matchup.daily.from is later than the week's start: give matchup.so_far with the stats already banked (counts, or at least FG% and FT%)");
@@ -815,6 +860,7 @@ function runMatchup(
       },
     };
     daily = runDaily(input, snapshot, m, {
+      ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),
       me: me.res, weekStart, ...(mp.long ? { weekEnd: mp.period.end } : {}), lineupSlots, weeks, engine, estimated, gamesFor, asOf: ctx.asOf, hasBanked: Boolean(sf), assumptions, ...(opp ? { opp: opp.res } : {}), weeklyWin: r.weekWin,
       ...(sf?.games_left ? { gamesLeft: leftFor } : {}), ...(sf ? { live: { you: sf.you, opponent: sf.opponent } } : {}),
     });
@@ -845,6 +891,7 @@ function runMatchup(
     ...(daily ? { daily } : {}),
     week_win_prob: r.weekWin,
     week_tie_prob: 0,
+    ...(categoryStatus ? { category_status: categoryStatus } : {}),
     names,
     assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
@@ -857,9 +904,27 @@ function runMatchup(
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
     : undefined;
   const streaming_card = daily
-    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0 })
+    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}) })
     : undefined;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
+}
+
+/**
+ * The free agents the category test (issue #47) gives the side behind: the TEST_POOL_SIZE players ranked just below the ones a
+ * league of this size rosters (teams x roster spots, by value), as measured in the back-test, plus the streaming candidates the
+ * user sent; nobody on either roster, nobody the user excluded, doubtful players at reduced games.
+ */
+export const TEST_POOL_SIZE = 250;
+export function testPool(
+  estimated: Map<number, Entry>, league: { teams: number; roster_spots: number }, rostered: number[], avail: ResolvedAvailability, snapshot: Snapshot, extra?: { name: string }[],
+): Entry[] {
+  const skip = new Set([...rostered, ...avail.exclude]);
+  const ranked = [...estimated.values()].sort((a, b) => b.value - a.value).slice(league.teams * league.roster_spots, league.teams * league.roster_spots + TEST_POOL_SIZE);
+  const extraIds = (extra ?? []).map((c) => resolvePlayer(c.name, snapshot.players)).flatMap((h) => (h.status === "matched" ? [h.player.id] : []));
+  const out = new Map<number, Entry>();
+  for (const e of [...ranked, ...extraIds.map((id) => estimated.get(id)).filter((e): e is Entry => Boolean(e))])
+    if (!skip.has(e.id)) out.set(e.id, avail.doubtful.has(e.id) ? scaleEntry(e, DOUBTFUL_SHARE) : e);
+  return [...out.values()];
 }
 
 /** Everyone in the snapshot valued on current form for `horizon` (issue #45), with a ranking value. */
@@ -1068,11 +1133,10 @@ export function parsePunt(punt: unknown, codes: readonly string[], pointsLeague 
 const puntNote = (punted: string[]): string =>
   `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
 
-function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): WaiverOutput {
+function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, status?: CategoryStatus[]): WaiverOutput {
   const w = input.waiver!;
-  if (!Array.isArray(w.candidates) || w.candidates.length === 0) throw new Error("waiver.candidates must list at least one available player");
-  if (w.candidates.length > 60) throw new Error("waiver.candidates has more than 60 players; send the best available");
-  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"));
+  checkWaiverCandidates(w);
+  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status);
 }
 
 const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
@@ -1126,8 +1190,15 @@ export function planIL(input: AnalyzeInput, ilOpenGiven?: number): { roster: Pla
   return { roster, moved, openSpots: Math.max(0, roster_spots - active) };
 }
 
+/** Waiver candidates: a list of at most POOL_CAP players, or the host's sorted lists (issue #48). */
+export function checkWaiverCandidates(w: WaiverInput): void {
+  if (w.candidate_lists !== undefined) return;
+  if (!Array.isArray(w.candidates) || w.candidates.length === 0) throw new Error("waiver.candidates must list at least one available player");
+  if (w.candidates.length > POOL_CAP) throw new Error(`waiver.candidates has more than ${POOL_CAP} players; send the best available`);
+}
+
 /** The waiver ranking for a prepared environment (shared by the nine-category and any-category paths). */
-export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup): WaiverOutput {
+export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup, status?: CategoryStatus[]): WaiverOutput {
   const w = input.waiver!;
   const names: NameResult[] = [];
   const notes: string[] = [];
@@ -1136,7 +1207,27 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const ctx: ResolveCtx = { asOf, ramp: input.ramp, notes };
   const roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
   const mine = new Set(roster.map((p) => p.id));
-  const cands = resolveList(w.candidates, snapshot, st.estimated, names, " (available)", ctx).filter((p) => !mine.has(p.id));
+  const avail = resolveAvailability(input.availability, snapshot.players);
+  const w0first = st.env.weeks[0]!;
+  // The candidates: as sent, or built from the host's sorted lists (issue #48), preferring games in the first period.
+  let candList: PoolCandidate[] = w.candidates ?? [];
+  let poolInfo: PoolInfo | undefined;
+  if (w.candidate_lists) {
+    const built = buildPool(w.candidate_lists, {
+      targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [], exclude: avail.excludeKeys,
+      games: (c) => {
+        if (!w0first.start) return undefined;
+        const h = resolvePlayer(c.name, snapshot.players);
+        const e = h.status === "matched" ? st.estimated.get(h.player.id) : undefined;
+        return e ? w0first.gamesFor(e.team) : undefined;
+      },
+    });
+    candList = built.candidates;
+    poolInfo = built.info;
+    if (candList.length === 0) throw new Error("waiver.candidate_lists left no candidate (all tagged Out, excluded or without games)");
+  }
+  const cands = resolveList(candList, snapshot, st.estimated, names, " (available)", ctx).filter((p) => !mine.has(p.id) && !avail.exclude.has(p.id))
+    .map((p) => (avail.doubtful.has(p.id) ? scaleEntry(p, DOUBTFUL_SHARE) : p));
   if (roster.length === 0) throw new Error("none of the roster players could be matched");
   const extra: string[] = [];
   const slotMode = Boolean(st.env.slotList);
@@ -1197,13 +1288,14 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     ...(bestUse ? { best_use_of_adds: bestUse } : {}),
     il_moves: plan.moved, open_spots: plan.openSpots, injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
-    players_basis: playersBasis([input.roster, w.candidates], snapshot, st.estimated),
-    names, assumptions: [...st.assumptions, ...extra, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
+    players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
+    ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
+    names, assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : [])],
   };
   out.card = buildWaiverCard(out, {
     categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily),
     teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
-    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")),
+    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}),
   });
   const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1) });
   if (streaming_card) out.streaming_card = streaming_card;

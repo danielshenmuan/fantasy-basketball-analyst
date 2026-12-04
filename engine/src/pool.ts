@@ -1,0 +1,139 @@
+import { categoryCode } from "./anycat";
+import { nameTokens, resolvePlayer } from "./snapshot";
+
+/**
+ * The free-agent pool (issue #48), built around the categories that decide the matchup rather than percent rostered. The skill
+ * reads the host's free-agent list once per sort (each in-play or swing category's stat, last 7 or 15 days where the host has
+ * those views, and percent rostered as a fallback) and sends the lists; this merges them into the candidates that are simulated.
+ * It only chooses who is simulated: the ranking of moves is still the measured change in the win chance.
+ *
+ * - Each category list gives its top PER_CATEGORY players; a category the user named as a target gives PER_TARGET, two per round.
+ * - The percent-rostered list gives its top FALLBACK.
+ * - Merged round by round (rank 1 of every list, then rank 2, ...), de-duplicated, players tagged Out and the user's exclusions
+ *   dropped, players with no game left in the period dropped (when the games are known), capped at POOL_CAP. Within a round,
+ *   more games first (for streaming: games on the days the user has an open lineup slot), so the cap keeps the ones who can play.
+ */
+export const PER_CATEGORY = 15, PER_TARGET = 20, FALLBACK = 5, POOL_CAP = 60;
+
+export interface PoolCandidate { name: string; positions?: string | string[]; injury?: string; return_date?: string }
+export interface CandidateList {
+  /** What the host's list was sorted by: a category ("AST", "3-pointers made") or "pct_rostered". */
+  by: string;
+  /** The stat view the sort used, when the host has a choice: "last7", "last15", "last30" or "season". */
+  window?: "last7" | "last15" | "last30" | "season";
+  players: PoolCandidate[];
+}
+/** How the pool was built (issue #48): in the JSON output only, never in the answer unless the user asks. */
+export interface PoolInfo {
+  /** Each list read, as "AST (last 7 days)". */
+  sorts: string[];
+  /** Names read across all lists, and distinct names among them. */
+  read: number;
+  unique: number;
+  /** Categories the user named as targets (their codes). */
+  targets?: string[];
+  dropped: { tagged_out: number; excluded: number; no_games_left: number; over_cap: number };
+  /** Candidates sent to the simulation. */
+  simulated: number;
+}
+
+const OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
+export const taggedOut = (injury?: string) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
+export const nameKey = (n: string) => nameTokens(n).join(" ");
+const WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" } as const;
+const isFallback = (by: string) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+
+export function parseTargets(targets: unknown, codes: readonly string[]): string[] | undefined {
+  if (targets === undefined || targets === null) return undefined;
+  if (!Array.isArray(targets) || targets.some((x) => typeof x !== "string")) throw new Error('targets must be a list of category names, for example ["AST", "3PM"]');
+  const bad = targets.filter((t) => !categoryCode(t) || !codes.includes(categoryCode(t)!));
+  if (bad.length) throw new Error(`targets: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
+  return [...new Set(targets.map((t) => categoryCode(t)!))];
+}
+
+/**
+ * Merge the host's sorted free-agent lists into one pool. `games(c)`: the candidate's games that matter (games left in the
+ * period, or on open-slot days when streaming); undefined when unknown (no drop, no preference). `exclude`: name keys.
+ */
+export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined }): { candidates: PoolCandidate[]; info: PoolInfo } {
+  if (!Array.isArray(lists) || lists.length === 0) throw new Error("candidate_lists must list at least one sorted free-agent list");
+  const targets = new Set(o.targets ?? []);
+  const kinds = lists.map((l) => {
+    if (typeof l?.by !== "string" || !Array.isArray(l.players)) throw new Error('each candidate list needs "by" (what it is sorted by) and "players"');
+    const code = isFallback(l.by) ? undefined : categoryCode(l.by);
+    return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
+  });
+  // Target lists first, then the other categories, then the fallback; each truncated to its share.
+  const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
+  const seen = new Map<string, { c: PoolCandidate; round: number; pos: number }>();
+  let read = 0, pos = 0;
+  order.forEach((k) => {
+    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
+    k.l.players.slice(0, take).forEach((c, i) => {
+      read++;
+      const key = nameKey(c.name ?? "");
+      if (!key) return;
+      const round = k.target ? Math.floor(i / 2) : i;
+      const had = seen.get(key);
+      if (!had || round < had.round) seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
+    });
+  });
+  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const kept: { c: PoolCandidate; round: number; pos: number; g: number }[] = [];
+  for (const x of seen.values()) {
+    if (taggedOut(x.c.injury)) { dropped.tagged_out++; continue; }
+    if (o.exclude?.has(nameKey(x.c.name))) { dropped.excluded++; continue; }
+    const g = o.games?.(x.c);
+    if (g !== undefined && g <= 0) { dropped.no_games_left++; continue; }
+    kept.push({ ...x, g: g ?? 0 });
+  }
+  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
+  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
+  const sorts = order.map((k) => `${k.fallback ? "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
+  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, simulated: candidates.length } };
+}
+
+// ---- what the user says about availability (issue #47) ----------------------------------------------------------------
+
+/**
+ * A player the user says is doubtful is counted at this share of his games (his expected totals and attempts scaled; his
+ * percentages unchanged). The user's assumption, never a measurement, and the output says so.
+ */
+export const DOUBTFUL_SHARE = 0.5;
+
+/** What the user said: players not playing (left out of every candidate list), and doubtful ones (counted at reduced games). */
+export interface UserAvailability { exclude?: string[]; doubtful?: string[] }
+
+export interface ResolvedAvailability { exclude: Set<number>; excludeKeys: Set<string>; doubtful: Set<number>; notes: string[] }
+
+export function resolveAvailability(a: UserAvailability | undefined, players: import("./snapshot").SnapshotPlayer[]): ResolvedAvailability {
+  const out: ResolvedAvailability = { exclude: new Set(), excludeKeys: new Set(), doubtful: new Set(), notes: [] };
+  if (!a) return out;
+  for (const [k, list] of [["exclude", a.exclude], ["doubtful", a.doubtful]] as const) {
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) throw new Error(`availability.${k} must be a list of player names`);
+    for (const n of list) {
+      const hit = resolvePlayer(n, players);
+      if (k === "exclude") out.excludeKeys.add(nameKey(n));
+      if (hit.status !== "matched") { out.notes.push(`availability.${k}: "${n}" ${hit.status === "ambiguous" ? "could be more than one player" : "was not found"}${k === "exclude" ? "; left out by name only" : "; not applied"}.`); continue; }
+      out[k].add(hit.player.id);
+      if (k === "exclude") out.excludeKeys.add(nameKey(hit.player.name));
+    }
+  }
+  if (a.exclude?.length) out.notes.push(`Left out of every pickup list because you said they are not playing: ${a.exclude.join(", ")}.`);
+  if (a.doubtful?.length) out.notes.push(`Counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of their games because you said they are doubtful (your assumption): ${a.doubtful.join(", ")}.`);
+  return out;
+}
+
+/** A player counted at `k` of his games: counting stats, made and attempted shots scaled; percentages unchanged. */
+export function scaleEntry<E extends { averages: import("./types").SeasonAverages; base?: Record<string, number> }>(e: E, k: number): E {
+  const a = e.averages;
+  const s = (x: number | undefined) => (x === undefined ? undefined : x * k);
+  const averages = { ...a, pts: a.pts * k, reb: a.reb * k, ast: a.ast * k, stl: a.stl * k, blk: a.blk * k, fg3m: a.fg3m * k, turnovers: a.turnovers * k, fga: a.fga * k, fta: a.fta * k,
+    ...(a.fgm !== undefined ? { fgm: s(a.fgm) } : {}), ...(a.ftm !== undefined ? { ftm: s(a.ftm) } : {}), ...(a.oreb !== undefined ? { oreb: s(a.oreb) } : {}),
+    ...(a.dreb !== undefined ? { dreb: s(a.dreb) } : {}), ...(a.pf !== undefined ? { pf: s(a.pf) } : {}), ...(a.fg3a !== undefined ? { fg3a: s(a.fg3a) } : {}),
+    ...(a.dd_rate !== undefined ? { dd_rate: s(a.dd_rate) } : {}), ...(a.td_rate !== undefined ? { td_rate: s(a.td_rate) } : {}), ...(a.min !== undefined ? { min: s(a.min) } : {}) };
+  const base = e.base ? Object.fromEntries(Object.entries(e.base).map(([key, v]) => [key, v * k])) : undefined;
+  return { ...e, averages, ...(base ? { base } : {}) };
+}

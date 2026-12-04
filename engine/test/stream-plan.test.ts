@@ -177,7 +177,7 @@ describe("the streaming card with a plan", () => {
   test("headline: no moves → the plan; the three chances; the steps in order; adds used of adds left", () => {
     expect(c.headline).toEqual({ label: "week win chance with daily lineups", before: p.no_moves_week_win_pct, after: p.plan_week_win_pct, delta_points: p.delta_points });
     expect(c.chances).toEqual({ no_moves: p.no_moves_week_win_pct, single_add: p.single_add_week_win_pct, plan: p.plan_week_win_pct });
-    expect(c.plan).toEqual(p.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played })));
+    expect(c.plan.map(({ add, drop, date, games, game_days }) => ({ add, drop, date, games, game_days }))).toEqual(p.steps.map((x) => ({ add: x.add, drop: x.drop, date: x.date, games: x.days_played.length, game_days: x.days_played })));
     expect(c.adds).toEqual({ used: p.adds_used, left: 3 });
     expect(c.timeline).toEqual(p.timeline);
   });
