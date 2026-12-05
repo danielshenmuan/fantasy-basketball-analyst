@@ -1251,13 +1251,8 @@ function buildTeamCheckCard(o, teamName) {
 var TEAM_CSS = `
 .fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
 @media (prefers-color-scheme:dark){.fa-card{--fa-win-bg:var(--color-background-success,#1e3326);--fa-loss-bg:var(--color-background-danger,#3a2320);--fa-win-line:var(--color-border-success,#2f5a3e)}}
-.fa-card .fa-rows.fa-team{grid-template-columns:auto auto 1fr auto}
+.fa-card .fa-rows.fa-team{grid-template-columns:auto 1fr auto}
 .fa-card .fa-rowlabel{font-size:12px;color:var(--fa-muted);margin:0 0 8px}
-.fa-card .fa-band{font-size:12px;border-radius:999px;padding:1px 8px;text-align:center;min-width:64px;border:1px solid transparent}
-.fa-card .fa-band-elite{background:var(--fa-win-bg);color:var(--fa-win)}
-.fa-card .fa-band-strong{color:var(--fa-win);border-color:var(--fa-win-line)}
-.fa-card .fa-band-neutral{background:var(--fa-soft);color:var(--fa-muted)}
-.fa-card .fa-band-weak{background:var(--fa-loss-bg);color:var(--fa-loss)}
 .fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
 .fa-card .fa-notes li+li{margin-top:4px}
 `;
@@ -1286,7 +1281,7 @@ function renderTeamCheckCard(card) {
     const e = card.expected_points;
     points = `<div class="fa-points" style="margin-bottom:16px"><div>Expected week points<span>${num(e.you)}</span></div><div>${cap(e.opponent_label)}<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
   }
-  const rows = card.rows.length ? `<div class="fa-rows fa-team">${card.rows.map((r) => `<span>${esc(r.name)}</span><span class="fa-band fa-band-${r.band}">${r.band}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>` : "";
+  const rows = card.rows.length ? `<div class="fa-rows fa-team">${card.rows.map((r) => `<span>${esc(r.name)}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>` : "";
   const label = card.rows.length ? `<div class="fa-rowlabel">${esc(card.rows_label)}</div>` : "";
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
@@ -3246,6 +3241,15 @@ function dropCostText(c) {
   const x = c.week_win_points;
   return Math.abs(x) < 1 ? "" : `${sign(x)}${Math.round(Math.abs(x))}% win chance/wk rest of season`;
 }
+function costOn(roster, d, a, env) {
+  if (!d || !a)
+    return;
+  const r = evaluateTrade(roster, [d], [a], env);
+  const pts = Math.round((r.after.weekWin - r.before.weekWin) * 1000) / 10;
+  const cats = r.after.each && r.before.each ? Math.round((r.after.each.score - r.before.each.score) * 100) / 100 : undefined;
+  const c = { week_win_points: pts, ...cats !== undefined ? { delta_categories: cats } : {} };
+  return { ...c, text: dropCostText(c) };
+}
 function dropGuard(env, roster, estimated, weeksLeft = 0) {
   const cache = new Map;
   return {
@@ -3255,15 +3259,16 @@ function dropGuard(env, roster, estimated, weeksLeft = 0) {
       const k = `${dropId}:${addId}`;
       if (cache.has(k))
         return cache.get(k);
-      const d = roster.find((x) => x.id === dropId), a = estimated.get(addId);
-      let out;
-      if (d && a) {
-        const r = evaluateTrade(roster, [d], [a], env);
-        const pts = Math.round((r.after.weekWin - r.before.weekWin) * 1000) / 10;
-        const cats = r.after.each && r.before.each ? Math.round((r.after.each.score - r.before.each.score) * 100) / 100 : undefined;
-        const c = { week_win_points: pts, ...cats !== undefined ? { delta_categories: cats } : {} };
-        out = { ...c, text: dropCostText(c) };
-      }
+      const out = costOn(roster, roster.find((x) => x.id === dropId), estimated.get(addId), env);
+      cache.set(k, out);
+      return out;
+    },
+    costAfter(dropId, addId, outId) {
+      const k = `${dropId}:${addId}:${outId}`;
+      if (cache.has(k))
+        return cache.get(k);
+      const d = estimated.get(dropId);
+      const out = d ? costOn([...roster.filter((x) => x.id !== outId), d], d, estimated.get(addId), env) : undefined;
       cache.set(k, out);
       return out;
     }
@@ -3808,6 +3813,8 @@ function runDaily(input, snapshot, m, a) {
         const cost = t.f.drop ? guard()?.cost(t.f.drop.entry.id, add.entry.id) : undefined;
         return { ...t.info.il ? { il: t.info.il } : {}, ...cost ? { drop_cost: cost } : {} };
       },
+      laterCost: (dropped, add) => guard()?.costAfter(dropped.entry.id, add.entry.id, top[0].f.drop?.entry.id ?? null),
+      seasonCheck: onlyIds ? undefined : { weeksLeft: guard()?.weeks_left ?? 0, unit: refOutcome.each ? 1 : 100 },
       evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome,
       pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r)
     });
@@ -3903,10 +3910,21 @@ function streamPlan(p) {
     for (const st of beam) {
       if (st.spans.length >= limit)
         continue;
-      for (const o of options(st).sort((x, y) => y.score - x.score).slice(0, PLAN_BEAM)) {
+      let tried = 0;
+      const last = st.spans[st.spans.length - 1];
+      for (const o of options(st).sort((x, y) => y.score - x.score)) {
+        if (tried >= PLAN_BEAM)
+          break;
         const outcome2 = p.evaluate(build(o.spans), p.weeks), score = scoreOf(outcome2);
-        if (!(score > st.score))
+        if (!(score > st.score)) {
+          tried++;
           continue;
+        }
+        const appended = o.spans[o.spans.length - 1].c === o.c;
+        const [gone, kept] = appended ? [last.c, o.c] : [o.c, st.spans[0].c];
+        if (p.seasonCheck && costsMoreThanItGains(p.laterCost?.(gone, kept), (score - st.score) * p.seasonCheck.unit, p.seasonCheck.weeksLeft))
+          continue;
+        tried++;
         next.push({ spans: o.spans, used: new Set([...st.used, o.c.entry.id]), score, win: outcome2.win });
       }
     }
@@ -3921,6 +3939,7 @@ function streamPlan(p) {
     const x = sp[i], end = sp[i + 1]?.start;
     const outcome2 = i === 0 && x.c === p.top.f.c ? p.top.outcome : p.evaluate(build(sp.slice(0, i + 1)), p.weeks);
     const holder = i === 0 ? drop : sp[i - 1].c;
+    const later = i > 0 ? p.laterCost?.(holder, x.c) : undefined;
     const timing = i === 0 && x.c === p.top.f.c ? stepTiming(t0) : moveTiming(holder ? between(holder, i === 0 ? "" : sp[i - 1].start, x.start) : null, x.start, p.firstAdd, p.playStart, nextDay, p.asOf, p.playStart, i > 0);
     plan.steps.push({
       date: dayOf(x.start),
@@ -3931,7 +3950,7 @@ function streamPlan(p) {
       delta_points: r1(outcome2.win - prev.win),
       timing,
       ...effectOf(outcome2, prev.outcome),
-      ...i === 0 ? p.dropInfo(x.c) : {}
+      ...i === 0 ? p.dropInfo(x.c) : later ? { drop_cost: later } : {}
     });
     prev = { win: outcome2.win, outcome: outcome2 };
   }

@@ -38,6 +38,11 @@ export interface DropGuard {
   value(id: number): number | undefined;
   /** What dropping `dropId` for `addId` costs a week for the rest of the season. Undefined when either is not valued. */
   cost(dropId: number, addId: number): DropCost | undefined;
+  /**
+   * Issue #85: what dropping `dropId`, a player added earlier in a streaming plan (so not on the roster), for `addId` costs a week
+   * for the rest of the season, on the roster with `outId` (the plan's first drop; null for an open spot) replaced by `dropId`.
+   */
+  costAfter(dropId: number, addId: number, outId: number | null): DropCost | undefined;
   /** Weeks of the season after this matchup (the day-by-day schedule's weeks); 0 when unknown, and the season check is then off. */
   weeks_left: number;
 }
@@ -74,6 +79,15 @@ export function dropCostText(c: { week_win_points: number; delta_categories?: nu
   return Math.abs(x) < 1 ? "" : `${sign(x)}${Math.round(Math.abs(x))}% win chance/wk rest of season`;
 }
 
+function costOn(roster: Entry[], d: Entry | undefined, a: Entry | undefined, env: MoveEnv): DropCost | undefined {
+  if (!d || !a) return undefined;
+  const r = evaluateTrade(roster, [d], [a], env);
+  const pts = Math.round((r.after.weekWin - r.before.weekWin) * 1000) / 10;
+  const cats = r.after.each && r.before.each ? Math.round((r.after.each.score - r.before.each.score) * 100) / 100 : undefined;
+  const c = { week_win_points: pts, ...(cats !== undefined ? { delta_categories: cats } : {}) };
+  return { ...c, text: dropCostText(c) };
+}
+
 /** The guard over a rest-of-season move environment (`env`, typical opponents) and your roster valued on it. */
 export function dropGuard(env: MoveEnv, roster: Entry[], estimated: Map<number, Entry>, weeksLeft = 0): DropGuard {
   const cache = new Map<string, DropCost | undefined>();
@@ -83,15 +97,15 @@ export function dropGuard(env: MoveEnv, roster: Entry[], estimated: Map<number, 
     cost(dropId, addId) {
       const k = `${dropId}:${addId}`;
       if (cache.has(k)) return cache.get(k);
-      const d = roster.find((x) => x.id === dropId), a = estimated.get(addId);
-      let out: DropCost | undefined;
-      if (d && a) {
-        const r = evaluateTrade(roster, [d], [a], env);
-        const pts = Math.round((r.after.weekWin - r.before.weekWin) * 1000) / 10;
-        const cats = r.after.each && r.before.each ? Math.round((r.after.each.score - r.before.each.score) * 100) / 100 : undefined;
-        const c = { week_win_points: pts, ...(cats !== undefined ? { delta_categories: cats } : {}) };
-        out = { ...c, text: dropCostText(c) };
-      }
+      const out = costOn(roster, roster.find((x) => x.id === dropId), estimated.get(addId), env);
+      cache.set(k, out);
+      return out;
+    },
+    costAfter(dropId, addId, outId) {
+      const k = `${dropId}:${addId}:${outId}`;
+      if (cache.has(k)) return cache.get(k);
+      const d = estimated.get(dropId);
+      const out = d ? costOn([...roster.filter((x) => x.id !== outId), d], d, estimated.get(addId), env) : undefined;
       cache.set(k, out);
       return out;
     },

@@ -303,7 +303,7 @@ export function renderMatchupCard(card: MatchupCard): string {
 
 /**
  * The team-check card: exactly the numbers the inline visual shows, all taken from the team-check output. Category leagues
- * show each category's band and percentile (the headline per category in a team check); points leagues the expected week
+ * show each category's percentile, its bar coloured by band (issue #86: no band word on the card); points leagues the expected week
  * points against a typical team; roto leagues the expected roto points per category and the expected place.
  */
 export interface TeamCheckCard {
@@ -328,7 +328,7 @@ export interface TeamCheckCard {
   /** What the rows measure, in plain words (the percentile benchmark, or roto points). */
   rows_label: string;
   /** One row per category, in the league's category order (not by strength). Points leagues: one row for week points. */
-  rows: { name: string; band: Band; bar_pct: number; value: string }[];
+  rows: { name: string; /** Colours the bar only; never shown as a word (issue #86). */ band: Band; bar_pct: number; value: string }[];
   /** Only warnings that change what a number means: players left out, an unfinished schedule, settings not counted. */
   notes: string[];
 }
@@ -408,17 +408,12 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
   };
 }
 
-/** Styles the team-check card adds to the shared card styles: band pills in role tints, and the notes. */
+/** Styles the team-check card adds to the shared card styles: role tints, the category rows and the notes. */
 export const TEAM_CSS = `
 .fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
 @media (prefers-color-scheme:dark){.fa-card{--fa-win-bg:var(--color-background-success,#1e3326);--fa-loss-bg:var(--color-background-danger,#3a2320);--fa-win-line:var(--color-border-success,#2f5a3e)}}
-.fa-card .fa-rows.fa-team{grid-template-columns:auto auto 1fr auto}
+.fa-card .fa-rows.fa-team{grid-template-columns:auto 1fr auto}
 .fa-card .fa-rowlabel{font-size:12px;color:var(--fa-muted);margin:0 0 8px}
-.fa-card .fa-band{font-size:12px;border-radius:999px;padding:1px 8px;text-align:center;min-width:64px;border:1px solid transparent}
-.fa-card .fa-band-elite{background:var(--fa-win-bg);color:var(--fa-win)}
-.fa-card .fa-band-strong{color:var(--fa-win);border-color:var(--fa-win-line)}
-.fa-card .fa-band-neutral{background:var(--fa-soft);color:var(--fa-muted)}
-.fa-card .fa-band-weak{background:var(--fa-loss-bg);color:var(--fa-loss)}
 .fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
 .fa-card .fa-notes li+li{margin-top:4px}
 `;
@@ -451,7 +446,7 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
   }
   const rows = card.rows.length
     ? `<div class="fa-rows fa-team">${card.rows.map((r) =>
-      `<span>${esc(r.name)}</span><span class="fa-band fa-band-${r.band}">${r.band}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>`
+      `<span>${esc(r.name)}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>`
     : "";
   const label = card.rows.length ? `<div class="fa-rowlabel">${esc(card.rows_label)}</div>` : "";
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";

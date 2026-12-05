@@ -834,6 +834,8 @@ export function runDaily<T>(
         const cost = t.f.drop ? guard()?.cost(t.f.drop.entry.id, add.entry.id) : undefined;
         return { ...(t.info.il ? { il: t.info.il } : {}), ...(cost ? { drop_cost: cost } : {}) };
       },
+      laterCost: (dropped, add) => guard()?.costAfter(dropped.entry.id, add.entry.id, top[0]!.f.drop?.entry.id ?? null),
+      seasonCheck: onlyIds ? undefined : { weeksLeft: guard()?.weeks_left ?? 0, unit: refOutcome.each ? 1 : 100 },
       evaluate: (rows, n) => evaluate(rows, n, fullGames).outcome, pickDay: (rows, date) => pickDay(rows, date).map((p) => p.player.r),
     });
     // Each step's added player (issue #47): role change and expected totals over the days he plays for you.
@@ -896,6 +898,10 @@ function streamPlan(p: {
   base: Row[];
   /** Issue #58: the first step's IL move or drop cost, for the player it adds. */
   dropInfo: (add: Row) => DropInfo;
+  /** Issue #85: what dropping a streamer the plan added earlier costs a week for the rest of the season, for the one added after him. */
+  laterCost?: (dropped: Row, add: Row) => DropCost | undefined;
+  /** Issue #85: the season check on a step that drops an earlier add (off with `stream.droppable`); `unit` puts a gain on the cost's. */
+  seasonCheck?: { weeksLeft: number; unit: number };
   addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
   pool: { entry: Entry; positions?: string[]; games: string[] }[]; quick: number; weeks: number;
   evaluate: (rows: Row[], weeks: number) => DailyOutcome; pickDay: (rows: Row[], date: string) => Row[];
@@ -948,10 +954,20 @@ function streamPlan(p: {
     const next: PlanState[] = [];
     for (const st of beam) {
       if (st.spans.length >= limit) continue;
-      for (const o of options(st).sort((x, y) => y.score - x.score).slice(0, PLAN_BEAM)) {
+      let tried = 0;
+      const last = st.spans[st.spans.length - 1]!;
+      for (const o of options(st).sort((x, y) => y.score - x.score)) {
+        if (tried >= PLAN_BEAM) break;
         const outcome = p.evaluate(build(o.spans), p.weeks), score = scoreOf(outcome);
         // No harmful (or idle) step: this branch of the plan ends. Each-category leagues: on expected categories won (issue #51).
-        if (!(score > st.score)) continue;
+        if (!(score > st.score)) { tried++; continue; }
+        // Issue #85, the season check on the step that drops an earlier add: after the last step, that last add is dropped for
+        // this one; before the first, this one is dropped for the old first. Passed over (for the next best) when that drop costs
+        // more over the rest of the season than the step gains this matchup.
+        const appended = o.spans[o.spans.length - 1]!.c === o.c;
+        const [gone, kept] = appended ? [last.c, o.c] : [o.c, st.spans[0]!.c];
+        if (p.seasonCheck && costsMoreThanItGains(p.laterCost?.(gone, kept), (score - st.score) * p.seasonCheck.unit, p.seasonCheck.weeksLeft)) continue;
+        tried++;
         next.push({ spans: o.spans, used: new Set([...st.used, o.c.entry.id]), score, win: outcome.win });
       }
     }
@@ -966,13 +982,14 @@ function streamPlan(p: {
     const x = sp[i]!, end = sp[i + 1]?.start;
     const outcome = i === 0 && x.c === p.top.f.c ? p.top.outcome : p.evaluate(build(sp.slice(0, i + 1)), p.weeks);
     const holder = i === 0 ? drop : sp[i - 1]!.c;
+    const later = i > 0 ? p.laterCost?.(holder!, x.c) : undefined;
     const timing = i === 0 && x.c === p.top.f.c ? stepTiming(t0)
       : moveTiming(holder ? between(holder, i === 0 ? "" : sp[i - 1]!.start, x.start) : null, x.start, p.firstAdd, p.playStart, nextDay, p.asOf, p.playStart, i > 0);
     plan.steps.push({
       date: dayOf(x.start), add: x.c.entry.name, drop: holder ? holder.entry.name : null,
       days_played: [...x.c.dates.keys()].filter((d) => d >= x.start && (end === undefined || d < end)).sort(),
       week_win_pct: Math.round(outcome.win * 100), delta_points: r1(outcome.win - prev.win), timing, ...effectOf(outcome, prev.outcome),
-      ...(i === 0 ? p.dropInfo(x.c) : {}),
+      ...(i === 0 ? p.dropInfo(x.c) : later ? { drop_cost: later } : {}),
     });
     prev = { win: outcome.win, outcome };
   }

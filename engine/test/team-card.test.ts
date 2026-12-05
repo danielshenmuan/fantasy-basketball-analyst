@@ -71,10 +71,21 @@ describe("team-check card: nine categories", () => {
     expect(html).toContain("Splash &lt;Bros&gt;");
     expect(html).not.toContain("<script");
     expect(html).not.toMatch(/gradient|box-shadow|text-shadow/);
-    expect((html.match(/class="fa-band /g) ?? []).length).toBe(9);
+    expect((html.match(/class="fa-track"/g) ?? []).length).toBe(9);
     expect(html).toContain(`${c.headline!.kind === "win" ? c.headline!.win_pct : ""}%`);
     const weights = [...html.matchAll(/font-weight:(\d+)/g)].map((m) => m[1]);
     expect(new Set(weights)).toEqual(new Set(["400", "500"]));
+  });
+
+  test("issue #86: no band words in the category rows; the bar keeps its band colour and the percentile stays", () => {
+    const html = renderTeamCheckCard(c);
+    const rows = html.slice(html.indexOf('<div class="fa-rows fa-team">'));
+    expect(rows).not.toMatch(/\b(elite|strong|neutral|weak)\b/i);
+    expect(html).not.toContain("fa-band");
+    for (const r of c.rows) {
+      expect(r.band).toMatch(/^(elite|strong|neutral|weak)$/);
+      expect(rows).toContain(`<span>${r.name}</span><div class="fa-track"><div class="fa-fill fa-${r.band === "neutral" ? "even" : r.band === "weak" ? "loss" : "win"}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${r.value}</span>`);
+    }
   });
 
   test("without a weekly simulation there is no headline, the rows stay", () => {

@@ -16,7 +16,7 @@ It turns your league's rosters into plain answers: where your team is strong and
 
 - **`analyst`**: the single entry point. Reads your saved league card, asks at most one question, and runs the right skill below.
 - **`setup`**: reads your league (Yahoo, ESPN, or pasted text), confirms the settings and roster with you, runs a first team check and saves a league card.
-- **`team-check`**: where your team is strong or weak. Each category is rated elite, strong, neutral or weak against simulated leagues of your size, with a win chance for each category and the week. In a points league: where your expected week points sit. In roto: expected final points and finishing chances.
+- **`team-check`**: where your team is strong or weak. Each category gets a percentile against simulated leagues of your size, with a win chance for each category and the week. In a points league: where your expected week points sit. In roto: expected final points and finishing chances.
 - **`matchup`**: this week against your real opponent, counting each player's real games from the NBA schedule. Win, tie and loss chances for the week and each category. Handles a week already under way, lineup slots, injury scenarios, and daily lineups and streaming in daily-lock leagues.
 - **`waiver`**: ranks each pickup (with its best drop) by how much it changes your weekly win chance, or in roto your expected final points. Respects your add limit and IL slots.
 - **`trade`**: scores a trade by how it changes your weekly win chance (and the other team's, when their roster is known), and can search one-for-one offers. In roto: the change in expected final points for both sides.
