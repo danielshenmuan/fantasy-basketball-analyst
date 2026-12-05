@@ -1,6 +1,6 @@
 import type { Scenario, PlayerRef } from "./analyze";
 import { addDays, gameWeights } from "./availability";
-import { assignLineup, parsePositions, slotCount, type Slots } from "./lineup";
+import { fieldDay, parsePositions, slotCount, type Slots } from "./lineup";
 import { expectedOver, type CategoryStatus } from "./catstatus";
 import { buildPool, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, type CandidateList, type PoolInfo, type UserAvailability } from "./pool";
 import type { RoleChange } from "./recent";
@@ -439,9 +439,9 @@ export function runDaily<T>(
   /** One day's lineup. Your side: forced starts first, benches out. A lineup set on the site that day: only those players. */
   const pickDay = (rows: Row[], day: string, mine = true) => {
     const set = (mine ? mySet : oppSet).get(day);
-    const avail = rows.filter((r) => r.active && (r.dates.get(day) ?? 0) > 0 && (!set || set.has(r.entry.id)) && !(mine && benches.get(r.entry.id)?.has(day)))
-      .map((r) => ({ r, value: r.entry.value + (mine && starts.get(r.entry.id)?.has(day) ? BIG : 0), positions: r.positions, games: r.dates.get(day)! }));
-    return assignLineup(avail, a.lineupSlots);
+    const avail = rows.filter((r) => r.active && (!set || set.has(r.entry.id)) && !(mine && benches.get(r.entry.id)?.has(day)))
+      .map((r) => ({ r, value: r.entry.value + (mine && starts.get(r.entry.id)?.has(day) ? BIG : 0), positions: r.positions, games: r.dates.get(day) ?? 0 }));
+    return fieldDay(avail, a.lineupSlots, (p) => p.games);
   };
   const dayLineups = (rows: Row[], mine = true) => {
     let tot = a.engine.empty(), games = 0;
@@ -513,7 +513,10 @@ export function runDaily<T>(
     const gamesIn = (rs: Row[]) => rs.reduce((t, r) => t + days.reduce((u, x) => u + (r.dates.get(x) ?? 0), 0), 0);
     const round1 = (x: number) => Math.round(x * 10) / 10;
     const games = (chosen: SideRow[], rows: Row[], mine = true) => {
-      const weekly = gamesIn(chosen.map((c) => rows.find((r) => r.entry.id === c.entry.id)!).filter((r) => r.active));
+      // Issue #87: a daily-lock side's weekly lineup is itself fielded day by day: its games are those days' lineups.
+      const ids = new Set(chosen.map((c) => c.entry.id));
+      const weekly = chosen.some((c) => c.counted) ? dayLineups(rows.filter((r) => ids.has(r.entry.id)), mine).games
+        : gamesIn(chosen.map((c) => rows.find((r) => r.entry.id === c.entry.id)!).filter((r) => r.active));
       const daily = dayLineups(rows, mine).games;
       return { weekly_lineup: round1(weekly), daily_lineup: round1(daily), from_bench: round1(daily - weekly) };
     };
@@ -583,7 +586,8 @@ export function runDaily<T>(
     for (const [k, v] of savedS) starts.set(k, v);
     for (const [k, v] of savedB) benches.set(k, v);
     out.compare_with_weekly = cmp;
-    notes.push(`The weekly matchup number counts each lineup player's games all week; the week win chance with daily lineups fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
+    if (a.me.chosen.some((c) => c.counted)) notes.push(`The weekly matchup number and the week win chance with daily lineups both field the best lineup every day (a player with no game that day never holds a counted slot). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
+    else notes.push(`The weekly matchup number counts each lineup player's games all week; the week win chance with daily lineups fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
   }
 
   if (mySet.size > 0 || oppSet.size > 0) {

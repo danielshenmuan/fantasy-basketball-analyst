@@ -103,6 +103,16 @@ export function assignLineup<T extends Seatable>(players: T[], slots: Slots): As
   return out.sort((a, b) => b.player.value - a.player.value);
 }
 
+/**
+ * One day's lineup (issue #87), the one rule every daily-lock path uses. Only players with a game that day (`gamesOn` above 0)
+ * can fill a slot; of them, the best-valued who can all be seated. The players seated form a basis of a transversal matroid, so
+ * every such pick seats the same, largest number of players: no slot goes to a player without a game while an eligible player
+ * with one sits, and taking a player (or a game) away never seats more.
+ */
+export function fieldDay<T extends Seatable>(players: T[], slots: Slots, gamesOn: (p: T) => number): Assigned<T>[] {
+  return assignLineup(players.filter((p) => gamesOn(p) > 0), slots);
+}
+
 export function pickLineup<T extends Seatable>(players: T[], slots: Slots): T[] {
   return assignLineup(players, slots).map((a) => a.player);
 }

@@ -230,11 +230,11 @@ describe("daily lineups and streaming (#5)", () => {
     const d = withCmp.daily!, c = d.compare_with_weekly;
     expect(c.weekly_week_win_pct).toBe(withCmp.week_win_pct);
     expect(c.daily_week_win_pct).toBe(d.baseline_week_win_pct);
-    // 13 players, 5 slots: on days when a starter has no game the bench plays, so the daily lineup has at least the weekly games
-    expect(c.your_games.from_bench).toBeGreaterThan(0);
+    // 13 players, 5 slots, daily lineups: since issue #87 the weekly model fields each day too, so the bench games are in both
+    expect(c.your_games.from_bench).toBe(0);
     expect(c.your_games.daily_lineup).toBeCloseTo(c.your_games.weekly_lineup + c.your_games.from_bench, 1);
-    expect(c.opponent_games!.from_bench).toBeGreaterThanOrEqual(0);
-    expect(c.you_only_daily_week_win_pct).toBeGreaterThan(c.daily_week_win_pct);
+    expect(c.opponent_games!.from_bench).toBe(0);
+    expect(c.you_only_daily_week_win_pct).toBe(c.daily_week_win_pct);
     expect(d.notes.join(" ")).toContain("compare_with_weekly");
     // the weekly numbers are the same with or without the daily section
     const plain = analyze(input({}, { matchup: { weeks: 1500, lineup_slots: 5, opponent: opp } }), snapshot).matchup!;
@@ -296,10 +296,10 @@ describe("daily lineups and streaming (#5)", () => {
       const d = run({});
       const c = d.compare_with_weekly;
       expect(c.opponent_games).toBeDefined();
-      expect(c.opponent_games!.from_bench).toBeGreaterThanOrEqual(0);
+      expect(c.opponent_games!.from_bench).toBe(0);
       expect(c.you_only_daily_week_win_pct).toBeDefined();
-      // the opponent's bench starts count against you: the both-sided number is below the one-sided one
-      expect(c.you_only_daily_week_win_pct!).toBeGreaterThan(c.daily_week_win_pct);
+      // Issue #87: the opponent's weekly totals already field him day by day, so his bench starts are in both numbers
+      expect(c.you_only_daily_week_win_pct!).toBe(c.daily_week_win_pct);
       expect(c.daily_week_win_pct).toBe(d.baseline_week_win_pct);
       const v = run({ opponent_set_lineup: [{ date: day(5), starters: opp.slice(0, 5).map((x) => x.name) }] }).set_vs_best!;
       expect(v.opponent).toBeDefined();

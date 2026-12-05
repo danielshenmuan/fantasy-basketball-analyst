@@ -33,7 +33,7 @@ import { buildOutlookCard } from "./card-outlook";
 import { normalizeMoves } from "./refs";
 import { ilEligible, ilFullNote, placeReceived } from "./ilroom";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
-import { resolveSide, type SideResult } from "./sideutil";
+import { countedGames, countedLeft, resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
 import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
@@ -1005,26 +1005,26 @@ function runMatchup(
   const leftFor = (team: string | undefined): number => (sf?.games_left && team ? (sf.games_left[team] ?? 0) : 0);
   const ctx = {
     snapshot, estimated, gamesFor, weekStart: fromSchedule ? weekStart : null, ...(mp.long ? { weekEnd: mp.period.end } : {}), asOf: asOfOf(input, snapshot), ramp: input.ramp,
-    scenarios: m.scenarios ?? [], slots: lineupSlots, ...(sf?.games_left ? { leftFor } : {}), assumptions,
+    scenarios: m.scenarios ?? [], slots: lineupSlots, daily: input.league.lineup_lock === "daily", ...(sf?.games_left ? { leftFor } : {}), assumptions,
     ...(input.il_returns ? { ilReturns: roster_spots, weekOf: weekStart } : {}),
   };
-  const toWeekly = (s: SideResult) => s.chosen.map((x) => ({ averages: x.entry.averages, games: x.games, value: x.entry.value, positions: x.positions }));
+  const toWeekly = (s: SideResult) => s.chosen.map((x) => ({ averages: x.entry.averages, games: countedGames(x), value: x.entry.value, positions: x.positions }));
   const weeklyOf = (list: PlayerRef[], label: string, side: "you" | "opponent"): { totals: WeeklyTotals; remaining: WeeklyTotals; share: number; names: NameResult[]; rows: PlayerGames[]; res: SideResult; banked?: BankedStats } => {
     const res = resolveSide(list, label, side, { ...ctx, ...(side === "you" && m.lineup ? { lineup: m.lineup } : {}) });
     const players = toWeekly(res);
-    const totals = weeklyTotals(players, lineupSlots);
+    const totals = weeklyTotals(players, res.slots);
     if (!sf) return { totals, remaining: totals, share: 1, names: res.names, rows: res.playerRows, res };
     const given = side === "you" ? sf.you : sf.opponent;
     const bankedOf = (playedGames: (x: SideResult["chosen"][number]) => number): BankedStats => {
-      const pl = weeklyTotals(res.chosen.map((x, i) => ({ ...players[i]!, games: playedGames(x) })), lineupSlots);
+      const pl = weeklyTotals(res.chosen.map((x, i) => ({ ...players[i]!, games: playedGames(x) })), res.slots);
       const { fg_pct: _a, ft_pct: _b, ...rest } = given;
       return { ...rest, ...bankedShooting(given, pl) } as BankedStats;
     };
-    if (!sf.games_left) return { totals, remaining: scaledTotals(totals, sf.remaining_share!), share: sf.remaining_share!, names: res.names, rows: res.playerRows, res, banked: bankedOf((x) => x.games * (1 - sf.remaining_share!)) };
+    if (!sf.games_left) return { totals, remaining: scaledTotals(totals, sf.remaining_share!), share: sf.remaining_share!, names: res.names, rows: res.playerRows, res, banked: bankedOf((x) => countedGames(x) * (1 - sf.remaining_share!)) };
     // Each player's remaining games are his own team games left. The lineup is the one that counts, as in weeklyTotals.
-    const left = res.chosen.map((x, i) => ({ ...players[i]!, games: x.left }));
-    const full = res.chosen.reduce((s, x) => s + x.games, 0), rest = res.chosen.reduce((s, x) => s + x.left, 0);
-    return { totals, remaining: weeklyTotals(left, lineupSlots), share: full > 0 ? Math.min(1, rest / full) : 1, names: res.names, rows: res.playerRows, res, banked: bankedOf((x) => Math.max(0, x.games - x.left)) };
+    const left = res.chosen.map((x, i) => ({ ...players[i]!, games: countedLeft(x) }));
+    const full = res.chosen.reduce((s, x) => s + countedGames(x), 0), rest = res.chosen.reduce((s, x) => s + countedLeft(x), 0);
+    return { totals, remaining: weeklyTotals(left, res.slots), share: full > 0 ? Math.min(1, rest / full) : 1, names: res.names, rows: res.playerRows, res, banked: bankedOf((x) => Math.max(0, countedGames(x) - countedLeft(x))) };
   };
 
   const me = weeklyOf(input.roster, "your", "you");
@@ -1053,11 +1053,11 @@ function runMatchup(
   let recommended: MatchupOutput["recommended_lineup"];
   if (me.res.recommended) {
     const altRes = resolveSide(input.roster, "your", "you", { ...ctx, assumptions: [] }); // same roster, model-chosen lineup
-    const altTotals = weeklyTotals(toWeekly(altRes), lineupSlots);
-    const altLeft = altRes.chosen.map((x, i) => ({ ...toWeekly(altRes)[i]!, games: x.left }));
-    const altFull = altRes.chosen.reduce((s, x) => s + x.games, 0), altRest = altRes.chosen.reduce((s, x) => s + x.left, 0);
+    const altTotals = weeklyTotals(toWeekly(altRes), altRes.slots);
+    const altLeft = altRes.chosen.map((x, i) => ({ ...toWeekly(altRes)[i]!, games: countedLeft(x) }));
+    const altFull = altRes.chosen.reduce((s, x) => s + countedGames(x), 0), altRest = altRes.chosen.reduce((s, x) => s + countedLeft(x), 0);
     const altSide = sf && opp
-      ? { remaining: sf.games_left ? weeklyTotals(altLeft, lineupSlots) : scaledTotals(altTotals, sf.remaining_share!), share: sf.games_left ? (altFull > 0 ? Math.min(1, altRest / altFull) : 1) : sf.remaining_share! }
+      ? { remaining: sf.games_left ? weeklyTotals(altLeft, altRes.slots) : scaledTotals(altTotals, sf.remaining_share!), share: sf.games_left ? (altFull > 0 ? Math.min(1, altRest / altFull) : 1) : sf.remaining_share! }
       : undefined;
     const ra = simulateWeeks(altTotals, opponents, {
       weeks, seed: input.seed ?? 1, slots, ...pw, ...ec,

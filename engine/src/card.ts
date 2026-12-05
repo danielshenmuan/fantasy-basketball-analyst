@@ -2,7 +2,7 @@ import { ilFullNote } from "./ilroom";
 import { addDays, gameWeights } from "./availability";
 import type { LiveScore } from "./banked";
 import type { DailyOutput } from "./daily";
-import type { SideResult } from "./sideutil";
+import { countedGames, countedLeft, type SideResult } from "./sideutil";
 import type { Snapshot } from "./snapshot";
 import type { AnalyzeOutput, TradeOutput, TradeSide } from "./analyze";
 import type { AnyAnalyzeOutput } from "./analyzeAny";
@@ -146,6 +146,8 @@ export interface CardContext {
 
 /** Games per day for the weekly model: the counted lineup, each player on the days his team plays and he is available. */
 function weeklyGamesByDay(c: CardContext, start: string, side: SideResult): Map<string, number> {
+  // Issue #87: a daily-lock side is fielded day by day: the players placed each day.
+  if (side.byDay) return side.byDay;
   const out = new Map<string, number>();
   for (const r of side.chosen) {
     if (!r.active) continue;
@@ -174,7 +176,7 @@ export function buildMatchupCard(o: CardSource, c: CardContext): MatchupCard {
     }
   }
   const open = days.filter((d) => d.state !== "done");
-  const sumRows = (s: SideResult) => Math.round(s.chosen.filter((r) => r.active).reduce((t, r) => t + (o.so_far_counted ? r.left : r.games), 0));
+  const sumRows = (s: SideResult) => Math.round(s.chosen.filter((r) => r.active).reduce((t, r) => t + (o.so_far_counted ? countedLeft(r) : countedGames(r)), 0));
   const games_left = days.length
     ? { you: open.reduce((t, d) => t + d.you, 0), opponent: realOpp ? open.reduce((t, d) => t + (d.opponent ?? 0), 0) : null }
     : { you: sumRows(c.me), opponent: realOpp && c.opp ? sumRows(c.opp) : null };

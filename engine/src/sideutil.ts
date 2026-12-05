@@ -1,6 +1,6 @@
 import type { NameResult, PlayerGames, PlayerRef, Scenario } from "./analyze";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gameWeights, gamesWithAvailability, type Availability } from "./availability";
-import { assignLineup, parsePositions, pickLineup, slotCount, type Slots } from "./lineup";
+import { assignLineup, fieldDay, parsePositions, pickLineup, slotCount, type Slots } from "./lineup";
 import type { Entry } from "./moves";
 import { resolvePlayer, unmatchedName, type Snapshot } from "./snapshot";
 
@@ -19,7 +19,17 @@ export interface SideRow {
   av?: Availability;
   /** Issue #61: marked IL, and back from the injured list by the end of this week. */
   back?: boolean;
+  /**
+   * Issue #87, daily-lock leagues: the games he counts for when each day of the period is fielded on its own (`fieldDay`), over
+   * the whole period and over the games still to play. Absent when the side has one lineup for the period.
+   */
+  counted?: { games: number; left: number };
 }
+
+/** Games a lineup player counts for in the period: the days he is fielded (daily-lock leagues), else all his games. */
+export const countedGames = (x: SideRow): number => x.counted?.games ?? x.games;
+/** The same for the games still to play. */
+export const countedLeft = (x: SideRow): number => x.counted?.left ?? x.left;
 
 export interface SideContext {
   snapshot: Snapshot;
@@ -45,6 +55,11 @@ export interface SideContext {
    * active players sit out the week.
    */
   ilReturns?: number;
+  /**
+   * Issue #87: the league sets lineups every day. With a day-by-day schedule each day of the period is then fielded on its own,
+   * with the players who have a game that day, instead of one lineup for the whole period.
+   */
+  daily?: boolean;
 }
 
 export interface SideResult {
@@ -56,6 +71,13 @@ export interface SideResult {
   recommended?: SideRow[];
   slotOf: Map<SideRow, string>;
   playerRows: PlayerGames[];
+  /**
+   * The lineup to total `chosen` with (`weeklyTotals`): the league's slots, or, when each day is fielded on its own (issue #87),
+   * every chosen player at his counted games.
+   */
+  slots: Slots;
+  /** Issue #87, each day fielded on its own: players placed in a counted slot each day of the period. */
+  byDay?: Map<string, number>;
 }
 
 const rampOf = (r: SideContext["ramp"]) => (r === false ? null : (r ?? DEFAULT_RAMP));
@@ -125,6 +147,8 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
   if (missing > 0) ctx.assumptions.push(`${missing} player(s) in the ${label} roster could not be matched and are left out of the weekly totals.`);
 
   const active = rows.filter((x) => x.active);
+  const perDay = ctx.daily && !(ctx.lineup && ctx.lineup.length > 0) ? fieldDays(active, ctx) : undefined;
+  if (perDay) return { names, rows, ...perDay, playerRows: playerRowsOf(rows, perDay.slotOf, ctx, (x) => (ctx.leftFor ? countedLeft(x) : countedGames(x)) > 0) };
   const seatable = active.map((x) => ({ x, value: x.entry.value, positions: x.positions, games: x.games }));
   const best = pickLineup(seatable, ctx.slots).map((s) => s.x);
   let chosen = best, recommended: SideRow[] | undefined;
@@ -147,14 +171,57 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
   const slotOf = new Map<SideRow, string>();
   if (typeof ctx.slots !== "number") for (const a of assignLineup(chosen.map((x) => ({ x, value: x.entry.value, positions: x.positions })), ctx.slots)) slotOf.set(a.player.x, a.slot);
   const counted = new Set(chosen);
-  const playerRows: PlayerGames[] = rows.map((x) => ({
+  return { names, rows, chosen, recommended, slotOf, playerRows: playerRowsOf(rows, slotOf, ctx, (x) => counted.has(x)), slots: ctx.slots };
+}
+
+function playerRowsOf(rows: SideRow[], slotOf: Map<SideRow, string>, ctx: SideContext, isCounted: (x: SideRow) => boolean): PlayerGames[] {
+  return rows.map((x) => ({
     name: x.entry.name, team: x.entry.team ?? null, games: Math.round(x.games * 100) / 100,
     ...(ctx.leftFor ? { games_left: Math.round(x.left * 100) / 100 } : {}),
-    counted: counted.has(x),
+    counted: isCounted(x),
     ...(slotOf.has(x) ? { slot: slotOf.get(x) } : {}),
     ...(x.active ? {} : { status: "IL" as const }),
     ...(x.lost > 0 ? { games_lost: Math.round(x.lost * 100) / 100 } : {}),
     ...(x.note ? { note: x.note } : {}),
   })).sort((a, b) => Number(b.counted) - Number(a.counted) || b.games - a.games);
-  return { names, rows, chosen, recommended, slotOf, playerRows };
+}
+
+/**
+ * Issue #87: each day of the period fielded on its own (`fieldDay`): only players with a game that day fill a slot, the most
+ * games possible are counted, and a player's games are the days he is placed. A player's games still to play are his team's last
+ * `games_left` games, as in `left`. Undefined when a day cannot be placed (no schedule, or a team without game dates).
+ */
+function fieldDays(active: SideRow[], ctx: SideContext): Pick<SideResult, "chosen" | "slotOf" | "slots" | "byDay"> | undefined {
+  if (!ctx.weekStart || !ctx.snapshot.schedule?.days) return undefined;
+  const end = ctx.weekEnd ?? addDays(ctx.weekStart, 6);
+  const on: { x: SideRow; value: number; positions?: string[]; w: Map<string, number>; left: Set<string> }[] = [];
+  for (const x of active) {
+    const g = gameWeights(ctx.snapshot, x.entry.team, ctx.weekStart, ctx.gamesFor(x.entry.team), x.av, end);
+    if (g.approximate) return undefined;
+    const left = ctx.leftFor ? g.games.slice(Math.max(0, g.games.length - ctx.leftFor(x.entry.team))) : [];
+    on.push({ x, value: x.entry.value, positions: x.positions, w: new Map(g.games.map((d) => [d.date, d.w])), left: new Set(left.map((d) => d.date)) });
+  }
+  const games = new Map<SideRow, { games: number; left: number }>(active.map((x) => [x, { games: 0, left: 0 }]));
+  const slotDays = new Map<SideRow, Map<string, number>>();
+  const byDay = new Map<string, number>();
+  for (let day = ctx.weekStart; day <= end; day = addDays(day, 1)) {
+    const picks = fieldDay(on, ctx.slots, (p) => p.w.get(day) ?? 0);
+    byDay.set(day, picks.length);
+    for (const { player: p, slot } of picks) {
+      const w = p.w.get(day)!, c = games.get(p.x)!, isLeft = p.left.has(day);
+      c.games += w;
+      if (isLeft) c.left += w;
+      // The slot shown is the one he fills most often over the days that count (the days left, in a live period).
+      if (slot && (!ctx.leftFor || isLeft)) {
+        const m = slotDays.get(p.x) ?? new Map<string, number>();
+        m.set(slot, (m.get(slot) ?? 0) + 1);
+        slotDays.set(p.x, m);
+      }
+    }
+  }
+  for (const x of active) x.counted = games.get(x)!;
+  const chosen = active.filter((x) => x.counted!.games > 0).sort((a, b) => b.entry.value - a.entry.value);
+  const slotOf = new Map<SideRow, string>();
+  for (const [x, m] of slotDays) slotOf.set(x, [...m].sort((a, b) => b[1] - a[1])[0]![0]);
+  return { chosen, slotOf, slots: Math.max(1, chosen.length), byDay };
 }

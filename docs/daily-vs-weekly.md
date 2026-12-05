@@ -1,5 +1,7 @@
 # Daily vs weekly week-win chance (issue #33)
 
+> Since issue #87 the weekly model of a daily-lock league also fields each day of the period on its own (`fieldDay` in `engine/src/lineup.ts`), so in those leagues the two numbers now match and `compare_with_weekly.from_bench` is 0. The measurements below compare the earlier fixed weekly lineup with daily fielding.
+
 Measured on 2025-26 data and the live schedule. Nothing in the engine was tuned. Scripts: `engine/scripts/daily-vs-weekly.ts` (decomposition on the live snapshot), `engine/scripts/daily-backtest.ts` (calibration, same data export and pool/pair method as `calibration-backtest.ts`). The daily output now carries `compare_with_weekly` (additive; no existing number changed).
 
 ## Why the two numbers differ

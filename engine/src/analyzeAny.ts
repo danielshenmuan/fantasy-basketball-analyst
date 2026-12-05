@@ -20,7 +20,7 @@ import { gtdChecks, type GtdCheck } from "./gtd";
 import { liveMoveInput, thisMatchupOf } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
-import { resolveSide } from "./sideutil";
+import { countedGames, countedLeft, resolveSide } from "./sideutil";
 import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
@@ -357,29 +357,29 @@ function runAnyMatchup(
   const leftFor = (team?: string) => (sf?.games_left && team ? (sf.games_left[team] ?? 0) : 0);
   const ctx = {
     snapshot, estimated, gamesFor, weekStart: week ? weekStart : null, ...(mp.long ? { weekEnd: mp.period.end } : {}), asOf: asOfOf(input, snapshot), ramp: input.ramp,
-    scenarios: m.scenarios ?? [], slots: lineupSlots, ...(sf?.games_left ? { leftFor } : {}), assumptions,
+    scenarios: m.scenarios ?? [], slots: lineupSlots, daily: input.league.lineup_lock === "daily", ...(sf?.games_left ? { leftFor } : {}), assumptions,
     ...(input.il_returns ? { ilReturns: input.league.roster_spots, weekOf: weekStart } : {}),
   };
   type Res = ReturnType<typeof resolveSide>;
   const toAny = (r: Res, games: (x: Res["chosen"][number]) => number): AnyPlayer[] => r.chosen.map((x) => ({ base: x.entry.base!, games: games(x), value: x.entry.value, positions: x.positions }));
   const sideOf = (list: PlayerRef[], label: string, side: "you" | "opponent", lineup?: string[]) => {
     const res = resolveSide(list, label, side, { ...ctx, ...(lineup ? { lineup } : {}) });
-    const players = toAny(res, (x) => x.games);
-    const totals = anyTotals(players, lineupSlots);
+    const players = toAny(res, (x) => countedGames(x));
+    const totals = anyTotals(players, res.slots);
     let remaining = totals, share = 1;
     if (sf) {
       if (!sf.games_left) { remaining = scaledAny(totals, sf.remaining_share!); share = sf.remaining_share!; }
       else {
-        remaining = anyTotals(toAny(res, (x) => x.left), lineupSlots);
-        const full = res.chosen.reduce((s, x) => s + x.games, 0), rest = res.chosen.reduce((s, x) => s + x.left, 0);
+        remaining = anyTotals(toAny(res, (x) => countedLeft(x)), res.slots);
+        const full = res.chosen.reduce((s, x) => s + countedGames(x), 0), rest = res.chosen.reduce((s, x) => s + countedLeft(x), 0);
         share = full > 0 ? Math.min(1, rest / full) : 1;
       }
     }
     let banked: Record<string, number> | undefined;
     if (sf) {
       const given = side === "you" ? sf.you : sf.opponent;
-      const playedGames = sf.games_left ? (x: Res["chosen"][number]) => Math.max(0, x.games - x.left) : (x: Res["chosen"][number]) => x.games * (1 - sf.remaining_share!);
-      const played = anyTotals(toAny(res, playedGames), lineupSlots).t;
+      const playedGames = sf.games_left ? (x: Res["chosen"][number]) => Math.max(0, countedGames(x) - countedLeft(x)) : (x: Res["chosen"][number]) => countedGames(x) * (1 - sf.remaining_share!);
+      const played = anyTotals(toAny(res, playedGames), res.slots).t;
       const { fg_pct: _a, ft_pct: _b, ...rest } = given;
       banked = { ...rest, ...bankedShooting(given, { fga: played.fga, fta: played.fta }) } as Record<string, number>;
     }
@@ -424,13 +424,13 @@ function runAnyMatchup(
   let recommended: AnyMatchupOutput["recommended_lineup"];
   if (me.res.recommended) {
     const alt = resolveSide(input.roster, "your", "you", { ...ctx, assumptions: [] });
-    const altTotals = anyTotals(toAny(alt, (x) => x.games), lineupSlots);
+    const altTotals = anyTotals(toAny(alt, (x) => countedGames(x)), alt.slots);
     let altRemaining = altTotals, altShare = 1;
     if (sf) {
       if (!sf.games_left) { altRemaining = scaledAny(altTotals, sf.remaining_share!); altShare = sf.remaining_share!; }
       else {
-        altRemaining = anyTotals(toAny(alt, (x) => x.left), lineupSlots);
-        const full = alt.chosen.reduce((s, x) => s + x.games, 0), rest = alt.chosen.reduce((s, x) => s + x.left, 0);
+        altRemaining = anyTotals(toAny(alt, (x) => countedLeft(x)), alt.slots);
+        const full = alt.chosen.reduce((s, x) => s + countedGames(x), 0), rest = alt.chosen.reduce((s, x) => s + countedLeft(x), 0);
         altShare = full > 0 ? Math.min(1, rest / full) : 1;
       }
     }

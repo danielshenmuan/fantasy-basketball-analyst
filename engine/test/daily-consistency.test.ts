@@ -44,8 +44,10 @@ describe("issue #46: the table, reproduced", () => {
     // On the three-season values of the issue: weekly 39 / 45 / 42, daily 32 / 48 / 45. On current form (#45):
     // 29 before issue #56: an injured player's games left were his share of the team's (2.88 for Player 143), now his real ones (2.4).
     // With made / attempted FG% and FT% (#59; before it, 28 / 28 / 28 and 21 / 27 / 33):
-    expect(rows.map((m) => m.week_win_pct)).toEqual([28, 18, 32]);
-    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([21, 28, 32]);
+    // Issue #87: in a daily-lock league the weekly model fields each day too, so it gives the daily number (before: 28 / 18 / 32
+    // weekly, 21 / 28 / 32 daily; the daily numbers moved by the banked shooting split, now on the players fielded day by day).
+    expect(rows.map((m) => m.week_win_pct)).toEqual([22, 29, 34]);
+    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([22, 29, 34]);
   });
   test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
     for (const m of rows) {
@@ -57,12 +59,11 @@ describe("issue #46: the table, reproduced", () => {
       expect(Math.abs(sum - c.daily_week_win_pct)).toBeLessThanOrEqual(1.5);
     }
   });
-  test("no move: below the weekly number because the opponent's bench adds more than yours", () => {
+  test("no move: both benches are already in the weekly number (issue #87; before it, from the bench +7 you, +8 opponent)", () => {
     const c = rows[0]!.daily!.compare_with_weekly;
-    expect(c.your_games.from_bench).toBe(7);
-    expect(c.opponent_games!.from_bench).toBe(8);
-    expect(c.gap_points.your_bench).toBeGreaterThan(15);
-    expect(c.gap_points.opponent_bench!).toBeLessThan(-c.gap_points.your_bench);
+    expect(c.your_games.from_bench).toBe(0);
+    expect(c.opponent_games!.from_bench).toBe(0);
+    expect(c.weekly_week_win_pct).toBe(c.daily_week_win_pct);
   });
   test("a swap moves the daily number by what it does to the categories, from the same simulated weeks", () => {
     const [a, b] = [rows[0]!.daily!, rows[1]!.daily!];
@@ -108,9 +109,9 @@ describe("issue #46: games already in the live score are not counted again", () 
   });
   test("consistent with the weekly number (before the fix: 26% held to the weekly lineups vs 32% weekly, headline 24%)", () => {
     const c = d.compare_with_weekly;
-    expect(c.weekly_week_win_pct).toBe(21);   // 32 on the three-season values, before #45; 22 before #56 (games left of injured players)
+    expect(c.weekly_week_win_pct).toBe(19);   // 32 on the three-season values, before #45; 22 before #56 (games left of injured players); 21 before #87 (each day fielded)
     expect(c.consistent).toBe(true);
-    expect(d.baseline_week_win_pct).toBe(18); // 28 before #45
+    expect(d.baseline_week_win_pct).toBe(19); // 28 before #45, 18 before #87
   });
   test("the inputs echo says what differs from the Dec 4 run: the day, the games left, the live score", () => {
     const e = run("no_move").daily!.inputs;
