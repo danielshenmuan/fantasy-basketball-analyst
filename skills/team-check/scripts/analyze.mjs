@@ -2283,9 +2283,12 @@ function buildWaiverCard(o, c) {
     parts.push(`${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.`);
   if (slot)
     parts.push(`${slot} other${slot === 1 ? "" : "s"} leave${slot === 1 ? "s" : ""} a slot empty.`);
+  const f = o.forced_drop;
+  const forced = f ? { line: f.line, dropped: f.dropped, options: f.options.map((x) => ({ name: x.drop, delta: each ? Math.round((x.delta_categories ?? 0) * n * 100) / 100 : x.delta_points })) } : undefined;
   return {
     kind: "waiver",
     ...each ? { unit: "categories", matchups: n } : {},
+    ...forced ? { forced } : {},
     ...live ? { matchups_label: n <= 1 ? "next matchup" : `next ${n} matchups` } : {},
     header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
     baseline: { ...live ? { this_matchup: each ? o.this_matchup_baseline.expected_categories ?? 0 : o.this_matchup_baseline.week_win_pct } : {}, week_win_pct: o.baseline_week_win_pct, ...o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}, ...each ? { expected_categories: o.baseline_expected_categories } : {} },
@@ -2313,6 +2316,8 @@ var WAIVER_CSS = `
 .fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
 .fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
 .fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+.fa-card .fa-wforce{font-size:14px;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--fa-loss);border-radius:8px}
+.fa-card .fa-wforce b{font-weight:500}
 `;
 var STATUS_CSS = `
 .fa-card .fa-role{color:var(--fa-loss)}
@@ -2325,6 +2330,10 @@ function renderWaiverCard(card) {
   let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
   const b = card.baseline;
   const cats = card.unit === "categories";
+  const fd = card.forced;
+  if (fd) {
+    html += `<div class="fa-wforce"><b>${esc(fd.line)}</b>` + (fd.options.length ? `<div class="fa-wmeta"><span>Cheapest drop${fd.options.length === 1 ? "" : "s"} (${cats ? "category wins" : "points"}):</span>${fd.options.map((x) => `<span>${esc(x.name)} <b class="${dir(x.delta)}">${cats ? signedWins(x.delta) : signed(x.delta)}</b></span>`).join("")}</div>` : "") + (fd.dropped.length ? `<div class="fa-wmeta"><span>Moves below: after dropping ${esc(fd.dropped.join(", "))}</span></div>` : "") + `</div>`;
+  }
   const val = (r) => cats ? r.category_wins ?? r.delta_points : r.delta_points;
   const sgn = (r) => cats ? signedWins(val(r)) : signed(r.delta_points);
   const tm = b.this_matchup !== undefined ? `<span>This matchup now <b>${cats ? b.this_matchup.toFixed(2) : `${b.this_matchup}%`}</b></span>` : "";
@@ -3069,6 +3078,30 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
   }
   moves.sort((a, b) => b.addDelta - a.addDelta);
   return { baseline, moves, unranked };
+}
+function rankForcedDrops(roster, over, env) {
+  const active = roster.filter((e) => !e.il).length;
+  const room = (extra) => env.rosterSpots !== undefined ? { ...env, rosterSpots: env.rosterSpots + extra } : env;
+  const reference = scoreRoster(roster, env.rosterSpots !== undefined ? { ...env, rosterSpots: Math.max(env.rosterSpots, active) } : env);
+  let cur = roster, options = [];
+  const drops = [];
+  for (let k = 0;k < over; k++) {
+    const left = over - k - 1;
+    const tried = cur.filter((e) => !e.il).flatMap((d) => {
+      const next = cur.filter((p) => p.id !== d.id);
+      if (slotsBroken(cur, next, env).length > 0)
+        return [];
+      const after = scoreRoster(next, room(left));
+      return [{ drop: d, after, cost: objective(after) - objective(reference) }];
+    }).sort((a, b) => b.cost - a.cost || a.drop.value - b.drop.value);
+    if (tried.length === 0)
+      break;
+    if (k === 0)
+      options = tried;
+    drops.push(tried[0].drop);
+    cur = cur.filter((p) => p.id !== tried[0].drop.id);
+  }
+  return { drops, options, reference };
 }
 function evaluateTrade(roster, give, get, env) {
   const giveIds = new Set(give.map((p) => p.id));
@@ -6561,7 +6594,12 @@ function analyzeLeague(inputIn, snapshotIn) {
   check(input);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
+    const over2 = overfull(input);
+    if (over2)
+      r.warnings.unshift(`WARNING: ${overLine(over2)}`);
     r.team_card = buildTeamCheckCard(r, input.team_name);
+    if (over2)
+      r.team_card.notes = r.team_card.notes.map((n) => n.replace(/^WARNING: /, ""));
     r.standings_card = buildRotoStandingsCard(r);
     if (input.as_of)
       markStale(r, snapshotIn, input.as_of);
@@ -6582,7 +6620,19 @@ function analyzeLeague(inputIn, snapshotIn) {
     out.outlook = outlookFor(input, snapshot);
   if (fmt.note)
     out.warnings.unshift(`WARNING: ${fmt.note}`);
+  const over = overfull(input);
+  const overText = over ? overLine(over) : undefined;
+  if (overText) {
+    out.warnings.unshift(`WARNING: ${overText}`);
+    if (out.matchup) {
+      out.matchup.card.notes = [overText, ...out.matchup.card.notes ?? []];
+      if (out.matchup.lineup_card)
+        out.matchup.lineup_card.notes = [overText, ...out.matchup.lineup_card.notes];
+    }
+  }
   out.team_card = buildTeamCheckCard(out, input.team_name);
+  if (overText)
+    out.team_card.notes = out.team_card.notes.map((n) => n === `WARNING: ${overText}` ? overText : n);
   if (input.as_of)
     markStale(out, snapshotIn, input.as_of);
   return out;
@@ -7427,11 +7477,20 @@ function injuredList(input, snapshot) {
 }
 function planIL(input, ilOpenGiven) {
   const { roster_spots, il_slots, il_eligible_statuses } = input.league;
-  const inIL = input.roster.filter((r) => r.status === "IL").length;
-  let open = ilOpenGiven ?? (il_slots !== undefined ? Math.max(0, il_slots - inIL) : 0);
   const eligible2 = new Set((il_eligible_statuses ?? []).map((s) => s.trim().toUpperCase()));
+  const activate = [];
+  const back = input.roster.map((r) => {
+    if (r.status !== "IL" || eligible2.size === 0 || !r.injury?.trim() || eligible2.has(r.injury.trim().toUpperCase()))
+      return r;
+    activate.push(r.name);
+    const rest = { ...r };
+    delete rest.status;
+    return rest;
+  });
+  const inIL = back.filter((r) => r.status === "IL").length;
+  let open = ilOpenGiven ?? (il_slots !== undefined ? Math.max(0, il_slots - inIL) : 0);
   const moved = [];
-  const roster = input.roster.map((r) => {
+  const roster = back.map((r) => {
     if (r.status !== "IL" && open > 0 && r.injury && eligible2.has(r.injury.trim().toUpperCase())) {
       open--;
       moved.push(r.name);
@@ -7440,8 +7499,15 @@ function planIL(input, ilOpenGiven) {
     return r;
   });
   const active = roster.filter((r) => r.status !== "IL").length;
-  return { roster, moved, openSpots: Math.max(0, roster_spots - active) };
+  return { roster, moved, openSpots: Math.max(0, roster_spots - active), over: Math.max(0, active - roster_spots), activate };
 }
+function overfull(input) {
+  const p = planIL(input);
+  if (p.over <= 0)
+    return;
+  return { players: input.league.roster_spots + p.over, spots: input.league.roster_spots, drop: p.over, activate: p.activate };
+}
+var overLine = (o) => `${o.players} players for ${o.spots} spots: drop ${o.drop}${o.activate.length ? ` to activate ${o.activate.join(" and ")}` : ""}.`;
 function checkWaiverCandidates(w) {
   if (w.candidate_lists !== undefined)
     return;
@@ -7457,7 +7523,7 @@ function waiverWith(input, snapshot, st, status, live) {
   const asOf = asOfOf(input, snapshot);
   const plan = planIL(input, w.il_open);
   const ctx = { asOf, ramp: input.ramp, notes, ...st.firstPeriod ? { period: st.firstPeriod } : {} };
-  const roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
+  let roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
   const mine = new Set(roster.map((p) => p.id));
   const avail = resolveAvailability(input.availability, snapshot.players);
   const w0first = st.env.weeks[0];
@@ -7502,6 +7568,21 @@ function waiverWith(input, snapshot, st, status, live) {
   const ilCount = input.roster.filter((r) => r.status === "IL").length;
   if (input.league.il_slots !== undefined && ilCount > 0 && input.league.roster_spots === input.roster.length)
     extra.unshift(PHANTOM_SPOTS);
+  let forced;
+  if (plan.over > 0) {
+    const f = rankForcedDrops(roster, plan.over, env);
+    const o = { players: input.league.roster_spots + plan.over, spots: input.league.roster_spots, drop: plan.over, activate: plan.activate };
+    const gone = new Set(f.drops.map((p) => p.id));
+    forced = {
+      ...o,
+      line: overLine(o),
+      dropped: f.drops.map((p) => p.name),
+      options: f.options.slice(0, FORCED_OPTIONS).map((x) => ({ drop: x.drop.name, delta_points: pct1(x.after.weekWin - f.reference.weekWin), ...x.after.each && f.reference.each ? { delta_categories: r2(x.cost) } : {} }))
+    };
+    if (gone.size)
+      roster = roster.filter((p) => !gone.has(p.id));
+    extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
+  }
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x) => Math.round(x * 100);
   const puntOf = (after) => punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined;
@@ -7573,6 +7654,7 @@ function waiverWith(input, snapshot, st, status, live) {
     ...bestUse ? { best_use_of_adds: bestUse } : {},
     il_moves: plan.moved,
     open_spots: plan.openSpots,
+    ...forced ? { forced_drop: forced } : {},
     injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w2) => w2.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
@@ -7683,6 +7765,7 @@ function inheritRefs(list, roster, snapshot) {
     return out;
   });
 }
+var FORCED_OPTIONS = 5;
 var PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 var openSpotWording = (a) => a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
 var streamWording = (a, st) => st && st.openSpot === st.env.replacement ? a : a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));

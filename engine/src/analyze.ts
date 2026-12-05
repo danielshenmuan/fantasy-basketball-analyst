@@ -14,7 +14,7 @@ import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguar
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
-import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type SearchStats, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
+import { evaluateTrade, rankForcedDrops, rankWaiverMoves, scoreRoster, searchTrades, type SearchStats, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
   type DraftablePlayer, type WeeklyPlayer, type WeeklyTotals,
@@ -206,6 +206,11 @@ export interface TradeInput extends MoveCommon {
 }
 export interface MoveCategoryDelta { [category: string]: number }
 export interface WaiverOutput {
+  /**
+   * Issue #82: more active players than roster spots. `line` leads the answer; `options` are the drops cheapest first (change a
+   * week against the roster with room for everyone); `dropped` are the cheapest, and every move is scored without them.
+   */
+  forced_drop?: { players: number; spots: number; drop: number; activate: string[]; line: string; dropped: string[]; options: { drop: string; delta_points: number; delta_categories?: number }[] };
   weeks_used: string[];
   games_source: "schedule" | "assumed";
   /** Whole percent: weekly win chance as it stands. */
@@ -553,7 +558,10 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   check(input);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
+    const over = overfull(input);
+    if (over) r.warnings.unshift(`WARNING: ${overLine(over)}`);
     r.team_card = buildTeamCheckCard(r, input.team_name);
+    if (over) r.team_card.notes = r.team_card.notes.map((n) => n.replace(/^WARNING: /, ""));
     r.standings_card = buildRotoStandingsCard(r);
     if (input.as_of) markStale(r, snapshotIn, input.as_of);
     return r;
@@ -573,7 +581,18 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   }
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
   if (fmt.note) out.warnings.unshift(`WARNING: ${fmt.note}`);
+  // Issue #82: more active players than roster spots: one line first on the team check and the matchup cards.
+  const over = overfull(input);
+  const overText = over ? overLine(over) : undefined;
+  if (overText) {
+    out.warnings.unshift(`WARNING: ${overText}`);
+    if (out.matchup) {
+      out.matchup.card.notes = [overText, ...(out.matchup.card.notes ?? [])];
+      if (out.matchup.lineup_card) out.matchup.lineup_card.notes = [overText, ...out.matchup.lineup_card.notes];
+    }
+  }
   out.team_card = buildTeamCheckCard(out, input.team_name);
+  if (overText) out.team_card.notes = out.team_card.notes.map((n) => (n === `WARNING: ${overText}` ? overText : n));
   // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
   if (input.as_of) markStale(out, snapshotIn, input.as_of);
   return out;
@@ -1481,20 +1500,41 @@ export function injuredList(input: AnalyzeInput, snapshot: Snapshot): IlInfo {
 /**
  * Players the league lets into an injured-list slot (their host status is one of `il_eligible_statuses`) move there while IL
  * slots are open, which frees their roster spots (grilling Q9: the league's own settings decide who is eligible).
+ * Issue #82: a player in an IL slot whose status is given and no longer IL-eligible must come back to an active spot (`activate`);
+ * one with no status stays (an IL player with no tag is counted out). `over`: active players past `roster_spots` (the non-IL
+ * count), the players to drop before the roster is legal.
  */
-export function planIL(input: AnalyzeInput, ilOpenGiven?: number): { roster: PlayerRef[]; moved: string[]; openSpots: number } {
+export function planIL(input: AnalyzeInput, ilOpenGiven?: number): { roster: PlayerRef[]; moved: string[]; openSpots: number; over: number; activate: string[] } {
   const { roster_spots, il_slots, il_eligible_statuses } = input.league;
-  const inIL = input.roster.filter((r) => r.status === "IL").length;
-  let open = ilOpenGiven ?? (il_slots !== undefined ? Math.max(0, il_slots - inIL) : 0);
   const eligible = new Set((il_eligible_statuses ?? []).map((s) => s.trim().toUpperCase()));
+  const activate: string[] = [];
+  const back = input.roster.map((r): PlayerRef => {
+    if (r.status !== "IL" || eligible.size === 0 || !r.injury?.trim() || eligible.has(r.injury.trim().toUpperCase())) return r;
+    activate.push(r.name);
+    const rest: PlayerRef = { ...r };
+    delete rest.status;
+    return rest;
+  });
+  const inIL = back.filter((r) => r.status === "IL").length;
+  let open = ilOpenGiven ?? (il_slots !== undefined ? Math.max(0, il_slots - inIL) : 0);
   const moved: string[] = [];
-  const roster = input.roster.map((r) => {
+  const roster = back.map((r) => {
     if (r.status !== "IL" && open > 0 && r.injury && eligible.has(r.injury.trim().toUpperCase())) { open--; moved.push(r.name); return { ...r, status: "IL" as const }; }
     return r;
   });
   const active = roster.filter((r) => r.status !== "IL").length;
-  return { roster, moved, openSpots: Math.max(0, roster_spots - active) };
+  return { roster, moved, openSpots: Math.max(0, roster_spots - active), over: Math.max(0, active - roster_spots), activate };
 }
+
+/** Issue #82: more active players than roster spots (after the IL moves `planIL` makes). Undefined when the roster is legal. */
+export function overfull(input: AnalyzeInput): { players: number; spots: number; drop: number; activate: string[] } | undefined {
+  const p = planIL(input);
+  if (p.over <= 0) return undefined;
+  return { players: input.league.roster_spots + p.over, spots: input.league.roster_spots, drop: p.over, activate: p.activate };
+}
+/** "14 players for 13 spots: drop 1 to activate Cameron Boozer." */
+export const overLine = (o: { players: number; spots: number; drop: number; activate: string[] }): string =>
+  `${o.players} players for ${o.spots} spots: drop ${o.drop}${o.activate.length ? ` to activate ${o.activate.join(" and ")}` : ""}.`;
 
 /** Waiver candidates: a list of at most POOL_CAP players, or the host's sorted lists (issue #48). */
 export function checkWaiverCandidates(w: WaiverInput): void {
@@ -1511,7 +1551,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const asOf = asOfOf(input, snapshot);
   const plan = planIL(input, w.il_open);
   const ctx: ResolveCtx = { asOf, ramp: input.ramp, notes, ...(st.firstPeriod ? { period: st.firstPeriod } : {}) };
-  const roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
+  let roster = resolveList(plan.roster, snapshot, st.estimated, names, "", ctx);
   const mine = new Set(roster.map((p) => p.id));
   const avail = resolveAvailability(input.availability, snapshot.players);
   const w0first = st.env.weeks[0]!;
@@ -1554,6 +1594,19 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   // `roster_spots` is the non-IL count (starters plus bench). Equal to active plus IL players, it may have the IL slots in it.
   const ilCount = input.roster.filter((r) => r.status === "IL").length;
   if (input.league.il_slots !== undefined && ilCount > 0 && input.league.roster_spots === input.roster.length) extra.unshift(PHANTOM_SPOTS);
+  // Issue #82: more active players than roster spots: the forced drop first (cheapest first), every other move on the legal roster.
+  let forced: WaiverOutput["forced_drop"];
+  if (plan.over > 0) {
+    const f = rankForcedDrops(roster, plan.over, env);
+    const o = { players: input.league.roster_spots + plan.over, spots: input.league.roster_spots, drop: plan.over, activate: plan.activate };
+    const gone = new Set(f.drops.map((p) => p.id));
+    forced = {
+      ...o, line: overLine(o), dropped: f.drops.map((p) => p.name),
+      options: f.options.slice(0, FORCED_OPTIONS).map((x) => ({ drop: x.drop.name, delta_points: pct1(x.after.weekWin - f.reference.weekWin), ...(x.after.each && f.reference.each ? { delta_categories: r2(x.cost) } : {}) })),
+    };
+    if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
+    extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
+  }
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
@@ -1609,7 +1662,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     })),
     ...(punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {}),
     ...(bestUse ? { best_use_of_adds: bestUse } : {}),
-    il_moves: plan.moved, open_spots: plan.openSpots, injury_notes: notes,
+    il_moves: plan.moved, open_spots: plan.openSpots, ...(forced ? { forced_drop: forced } : {}), injury_notes: notes,
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
@@ -1714,6 +1767,8 @@ export function inheritRefs(list: PlayerRef[], roster: PlayerRef[], snapshot: Sn
   });
 }
 
+/** Issue #82: drop candidates listed when the roster is over. */
+const FORCED_OPTIONS = 5;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 /** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */

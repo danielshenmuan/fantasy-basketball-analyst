@@ -335,6 +335,33 @@ export function rankWaiverMoves(
   return { baseline, moves, unranked };
 }
 
+/**
+ * Issue #82: a roster with `over` more active players than its roster spots must drop that many before anything else. Each active
+ * player is tried as the drop (a drop that leaves a required slot empty is skipped), cheapest first: the legal roster's score,
+ * against the roster scored with room for everyone (`reference`). Several over: the cheapest drop, then again on what is left.
+ */
+export function rankForcedDrops(roster: Entry[], over: number, env: MoveEnv): { drops: Entry[]; options: { drop: Entry; after: Score; cost: number }[]; reference: Score } {
+  const active = roster.filter((e) => !e.il).length;
+  const room = (extra: number): MoveEnv => (env.rosterSpots !== undefined ? { ...env, rosterSpots: env.rosterSpots + extra } : env);
+  const reference = scoreRoster(roster, env.rosterSpots !== undefined ? { ...env, rosterSpots: Math.max(env.rosterSpots, active) } : env);
+  let cur = roster, options: { drop: Entry; after: Score; cost: number }[] = [];
+  const drops: Entry[] = [];
+  for (let k = 0; k < over; k++) {
+    const left = over - k - 1;
+    const tried = cur.filter((e) => !e.il).flatMap((d) => {
+      const next = cur.filter((p) => p.id !== d.id);
+      if (slotsBroken(cur, next, env).length > 0) return [];
+      const after = scoreRoster(next, room(left));
+      return [{ drop: d, after, cost: objective(after) - objective(reference) }];
+    }).sort((a, b) => b.cost - a.cost || a.drop.value - b.drop.value);
+    if (tried.length === 0) break;
+    if (k === 0) options = tried;
+    drops.push(tried[0]!.drop);
+    cur = cur.filter((p) => p.id !== tried[0]!.drop.id);
+  }
+  return { drops, options, reference };
+}
+
 export interface TradeResult {
   before: Score; after: Score; delta: number; categoryDelta: Record<string, number>; /** Points leagues: change in expected week points. */ pointsDelta?: number; /** Required slots nobody can fill after the trade (empty: none, or slots not checked). */ emptySlots: string[];
   /** Daily-lock leagues: what the roster-size rule does because of the trade (players left off, open spots filled), beyond what it already did before. */

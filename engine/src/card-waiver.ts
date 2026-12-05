@@ -68,6 +68,11 @@ export interface WaiverCard {
   left_out?: string;
   /** When no move helps: the plain sentence the card shows instead of a list. */
   none?: string;
+  /**
+   * Issue #82: more active players than roster spots. Leads the card: the line, the drops cheapest first (category wins over the
+   * horizon, or points of week win chance) and who the moves assume dropped.
+   */
+  forced?: { line: string; options: { name: string; delta: number }[]; dropped: string[] };
   /** Only warnings that change what a number means. */
   notes: string[];
 }
@@ -159,8 +164,10 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
   const parts: string[] = [];
   if (noGain) parts.push(`${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.`);
   if (slot) parts.push(`${slot} other${slot === 1 ? "" : "s"} leave${slot === 1 ? "s" : ""} a slot empty.`);
+  const f = o.forced_drop;
+  const forced = f ? { line: f.line, dropped: f.dropped, options: f.options.map((x) => ({ name: x.drop, delta: each ? Math.round((x.delta_categories ?? 0) * n * 100) / 100 : x.delta_points })) } : undefined;
   return {
-    kind: "waiver", ...(each ? { unit: "categories" as const, matchups: n } : {}), ...(live ? { matchups_label: n <= 1 ? "next matchup" : `next ${n} matchups` } : {}),
+    kind: "waiver", ...(each ? { unit: "categories" as const, matchups: n } : {}), ...(forced ? { forced } : {}), ...(live ? { matchups_label: n <= 1 ? "next matchup" : `next ${n} matchups` } : {}),
     header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
     baseline: { ...(live ? { this_matchup: each ? o.this_matchup_baseline!.expected_categories ?? 0 : o.this_matchup_baseline!.week_win_pct } : {}), week_win_pct: o.baseline_week_win_pct, ...(o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}), ...(each ? { expected_categories: o.baseline_expected_categories! } : {}) },
     rows,
@@ -188,6 +195,8 @@ const WAIVER_CSS = `
 .fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
 .fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
 .fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+.fa-card .fa-wforce{font-size:14px;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--fa-loss);border-radius:8px}
+.fa-card .fa-wforce b{font-weight:500}
 `;
 
 const STATUS_CSS = `
@@ -204,6 +213,13 @@ export function renderWaiverCard(card: WaiverCard): string {
   let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
   const b = card.baseline;
   const cats = card.unit === "categories";
+  // Issue #82: the forced drop leads the card.
+  const fd = card.forced;
+  if (fd) {
+    html += `<div class="fa-wforce"><b>${esc(fd.line)}</b>` +
+      (fd.options.length ? `<div class="fa-wmeta"><span>Cheapest drop${fd.options.length === 1 ? "" : "s"} (${cats ? "category wins" : "points"}):</span>${fd.options.map((x) => `<span>${esc(x.name)} <b class="${dir(x.delta)}">${cats ? signedWins(x.delta) : signed(x.delta)}</b></span>`).join("")}</div>` : "") +
+      (fd.dropped.length ? `<div class="fa-wmeta"><span>Moves below: after dropping ${esc(fd.dropped.join(", "))}</span></div>` : "") + `</div>`;
+  }
   // Each-category leagues (issue #67): category wins added over the horizon; else points of week win chance.
   const val = (r: { delta_points: number; category_wins?: number }) => (cats ? r.category_wins ?? r.delta_points : r.delta_points);
   const sgn = (r: { delta_points: number; category_wins?: number }) => (cats ? signedWins(val(r)) : signed(r.delta_points));
