@@ -13,18 +13,37 @@ export interface Received {
   ref?: PlayerRef;
 }
 
+/** A host tag in one spelling: upper case, "Out for season" as OFS, "Day-to-day" as DTD, "Questionable" as Q. */
+const normTag = (t: string | undefined): string => {
+  const x = (t ?? "").trim().toUpperCase();
+  return /\bSEASON\b/.test(x) ? "OFS" : x === "DAY-TO-DAY" ? "DTD" : x === "QUESTIONABLE" ? "Q" : x;
+};
+/**
+ * Issue #84: the generic tags the skills write (OUT, DTD, GTD) and the host's own (Yahoo: O, INJ, OFS, D, Q). A generic tag matches
+ * any of its host spellings and each host spelling matches its generic tag, in either direction.
+ */
+const GENERIC: Record<string, string[]> = { OUT: ["O", "INJ", "OFS", "IL"], DTD: ["D", "Q", "GTD"], GTD: ["D", "Q", "DTD"] };
+/** Issue #84: may a player with host tag `tag` go into an IL slot under the league's `il_eligible_statuses`? One helper for every IL check. */
+export function ilEligible(tag: string | undefined, eligible: string[] | undefined): boolean {
+  const t = normTag(tag);
+  if (!t || !eligible?.length) return false;
+  const list = new Set(eligible.map(normTag));
+  if (list.has(t)) return true;
+  if (GENERIC[t]?.some((x) => list.has(x))) return true;
+  return [...list].some((g) => GENERIC[g]?.includes(t));
+}
+
 export function placeReceived(
   list: Received[], ownRoster: PlayerRef[], sentIL: number,
   league: { il_slots?: number; il_eligible_statuses?: string[] },
 ): { il: boolean[]; full: string[] } {
   const slots = league.il_slots;
-  const ok = new Set((league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
   let used = ownRoster.filter((r) => r.status === "IL").length - sentIL;
   const full: string[] = [];
   const il = list.map((e) => {
     const wasIL = e.ref?.status === "IL";
     if (!e.out && !wasIL) return false;
-    if (!wasIL && !ok.has((e.ref?.injury ?? "").trim().toUpperCase())) return false;
+    if (!wasIL && !ilEligible(e.ref?.injury, league.il_eligible_statuses)) return false;
     if (slots === undefined ? wasIL : used < slots) { used++; return true; }
     if (slots !== undefined) full.push(e.name);
     return false;

@@ -31,7 +31,7 @@ import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine, type DailyOutput, type IlInfo } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
 import { normalizeMoves } from "./refs";
-import { ilFullNote, placeReceived } from "./ilroom";
+import { ilEligible, ilFullNote, placeReceived } from "./ilroom";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
@@ -1489,10 +1489,9 @@ export function explainUnranked(u: { add: { name: string; value: number }; reaso
  * players whose host status lets them into an IL slot (`league.il_eligible_statuses`, as the league card read them; none when not given).
  */
 export function injuredList(input: AnalyzeInput, snapshot: Snapshot): IlInfo {
-  const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
   const eligible = new Set<number>();
   for (const r of input.roster) {
-    if (r.status === "IL" || !ok.has((r.injury ?? "").trim().toUpperCase())) continue;
+    if (r.status === "IL" || !ilEligible(r.injury, input.league.il_eligible_statuses)) continue;
     const h = resolvePlayer(r.name, snapshot.players);
     if (h.status === "matched") eligible.add(h.player.id);
   }
@@ -1508,10 +1507,10 @@ export function injuredList(input: AnalyzeInput, snapshot: Snapshot): IlInfo {
  */
 export function planIL(input: AnalyzeInput, ilOpenGiven?: number): { roster: PlayerRef[]; moved: string[]; openSpots: number; over: number; activate: string[] } {
   const { roster_spots, il_slots, il_eligible_statuses } = input.league;
-  const eligible = new Set((il_eligible_statuses ?? []).map((s) => s.trim().toUpperCase()));
+  const hasRule = (il_eligible_statuses ?? []).length > 0;
   const activate: string[] = [];
   const back = input.roster.map((r): PlayerRef => {
-    if (r.status !== "IL" || eligible.size === 0 || !r.injury?.trim() || eligible.has(r.injury.trim().toUpperCase())) return r;
+    if (r.status !== "IL" || !hasRule || !r.injury?.trim() || ilEligible(r.injury, il_eligible_statuses)) return r;
     activate.push(r.name);
     const rest: PlayerRef = { ...r };
     delete rest.status;
@@ -1521,7 +1520,7 @@ export function planIL(input: AnalyzeInput, ilOpenGiven?: number): { roster: Pla
   let open = ilOpenGiven ?? (il_slots !== undefined ? Math.max(0, il_slots - inIL) : 0);
   const moved: string[] = [];
   const roster = back.map((r) => {
-    if (r.status !== "IL" && open > 0 && r.injury && eligible.has(r.injury.trim().toUpperCase())) { open--; moved.push(r.name); return { ...r, status: "IL" as const }; }
+    if (r.status !== "IL" && open > 0 && ilEligible(r.injury, il_eligible_statuses)) { open--; moved.push(r.name); return { ...r, status: "IL" as const }; }
     return r;
   });
   const active = roster.filter((r) => r.status !== "IL").length;
