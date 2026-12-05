@@ -13,7 +13,7 @@ This skill is read-only. Never ask for a password, never propose or accept a tra
 
 ## What you need
 
-1. **League settings**: teams, starters and active roster spots, from the user's **league card** (a pasted "FANTASY LEAGUE CARD" or `~/.fantasy-analyst/league.json`), or from the `setup` skill, or by asking.
+1. **League settings**: teams, starters and active roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`), from the user's **league card** (a pasted "FANTASY LEAGUE CARD" or `~/.fantasy-analyst/league.json`), or from the `setup` skill, or by asking.
 2. **The user's roster**, IL players marked.
 3. **For evaluating a trade**: the players the user would give and get.
 4. **For scoring the other side, or searching offers**: the other team's roster. Without it you can only score the user's side.

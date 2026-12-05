@@ -1131,6 +1131,8 @@ export interface MoveSetup {
   env: MoveEnv;
   /** Issue #72: what an open roster spot is worth (a streaming spot), used in place of `env.replacement` by trades. */
   openSpot: Entry;
+  /** Issue #72: a waiver's real open roster spot: the top-5 free-agent average, without the 1.33. */
+  waiverSpot: Entry;
   /** Trades (issue #39): the same environment over every week left in the regular season. Absent: no day-by-day schedule, or `trade.horizon` "weeks". */
   season?: SeasonSetup;
   estimated: Map<number, Entry>;
@@ -1195,18 +1197,23 @@ export function horizonWording(assumptions: string[], season: SeasonSetup | unde
  * Issue #72: what an open roster spot is worth: a streaming spot, the average of the top 5 free agents with 1.33 times their games.
  * The free agents are the waiver `candidates` when the request has at least 5 (fewer are the players asked about, not the
  * free-agent market), otherwise the best players in the data past what a league
- * of this size rosters (teams x roster spots), leaving out every player named on a roster in the request. Daily-lock leagues
- * only: elsewhere the spot cannot be streamed within the week, so it stays a replacement-level player.
+ * of this size rosters (teams x roster spots), leaving out every player named on a roster in the request. `trade`: daily-lock
+ * leagues only (elsewhere the spot cannot be streamed within the week, so it stays a replacement-level player). `waiver`: the
+ * top-5 average without the 1.33, for the roster's real open spots (`roster_spots` minus active players).
  */
-export function openSpotValue(input: AnalyzeInput, snapshot: Snapshot, pool: Entry[], estimated: Map<number, Entry>): Entry {
+export function openSpotValue(input: AnalyzeInput, snapshot: Snapshot, pool: Entry[], estimated: Map<number, Entry>): { trade: Entry; waiver: Entry } {
   const { teams, roster_spots } = input.league;
   const replacement = pool[teams * roster_spots - 1]!;
-  // The 1.33 is the extra games streaming gets in a daily-lock league; a weekly-lock league keeps the replacement-level player.
-  if (input.league.lineup_lock !== "daily") return replacement;
   const idOf = (n: string) => { const h = resolvePlayer(n, snapshot.players); return h.status === "matched" ? h.player.id : undefined; };
   const named = new Set([...input.roster, ...(input.trade?.other_roster ?? []), ...(input.matchup?.opponent ?? [])].map((r) => idOf(r.name)).filter((x): x is number => x !== undefined));
   const cands = (input.waiver?.candidates ?? []).map((c) => idOf(c.name)).filter((x): x is number => x !== undefined && !named.has(x)).map((id) => estimated.get(id)).filter((e): e is Entry => Boolean(e));
-  return streamingSpot(cands.length >= STREAM_SPOT.players ? cands : poolFreeAgents(pool, teams * roster_spots, named), replacement);
+  const fas = cands.length >= STREAM_SPOT.players ? cands : poolFreeAgents(pool, teams * roster_spots, named);
+  return {
+    // The 1.33 is the extra games streaming gets in a daily-lock league; a weekly-lock league keeps the replacement-level player.
+    trade: input.league.lineup_lock === "daily" ? streamingSpot(fas, replacement) : replacement,
+    // A waiver add is itself one of the players who would stream the spot, so the spot is the plain top-5 average.
+    waiver: streamingSpot(fas, replacement, 1),
+  };
 }
 
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
@@ -1222,7 +1229,7 @@ export function moveSetup(
   const pool = [...estimated.values()].sort((a, b) => b.value - a.value);
   if (pool.length < teams * roster_spots) throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1]!;
-  const openSpot = openSpotValue(input, snapshot, pool, estimated);
+  const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
 
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions: string[] = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
@@ -1253,7 +1260,7 @@ export function moveSetup(
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
   const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
-  return { env, openSpot, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
+  return { env, openSpot, waiverSpot, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }
 
 /**
@@ -1493,7 +1500,13 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   // Each-category leagues (issue #51): a punted category is simply one you expect to lose; the per-category changes show the rest.
   const punted = each ? undefined : parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
   const eachPunt = each ? parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES) : undefined;
-  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}) };
+  // Issue #72: each real open roster spot (`roster_spots` minus active players) is the top-5 free-agent average, without the 1.33:
+  // the top 5 candidates by value when there are at least 5, else the free agents in the data.
+  const spot = plan.openSpots > 0 ? (cands.length >= STREAM_SPOT.players ? streamingSpot(cands, st.env.replacement, 1) : st.waiverSpot) : undefined;
+  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...(punted ? { punt: punted } : {}), ...(spot ? { openFill: { entry: spot, count: plan.openSpots } } : {}) };
+  // `roster_spots` is the non-IL count (starters plus bench). Equal to active plus IL players, it may have the IL slots in it.
+  const ilCount = input.roster.filter((r) => r.status === "IL").length;
+  if (input.league.il_slots !== undefined && ilCount > 0 && input.league.roster_spots === input.roster.length) extra.unshift(PHANTOM_SPOTS);
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
@@ -1553,7 +1566,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
-    names, assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
@@ -1653,6 +1666,13 @@ export function inheritRefs(list: PlayerRef[], roster: PlayerRef[], snapshot: Sn
     return out;
   });
 }
+
+/** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
+export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
+/** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */
+export const openSpotWording = (a: string[]): string[] => a.map((x) => x
+  .replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.")
+  .replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
 
 /** Issue #72: the move assumptions with an open spot valued as a streaming spot. */
 export const streamWording = (a: string[], st?: MoveSetup): string[] => (st && st.openSpot === st.env.replacement ? a : a.map((x) => x

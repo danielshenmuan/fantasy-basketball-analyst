@@ -97,7 +97,8 @@ describe("weekly add limit and injured list (#3)", () => {
   const roster12 = weak.map((i) => ({ name: nm(i) }));
   const cands = strong.map((i) => ({ name: nm(i) }));
   test("with an open roster spot an add needs no drop", () => {
-    const o = analyze({ league, roster: roster12, waiver: { candidates: cands, weeks: 1500, top: 6 } }, snapshot).waiver!;
+    // Fewer than 5 candidates: the open spot is valued from the data's free agents (issue #72), not from six of the league's best.
+    const o = analyze({ league, roster: roster12, waiver: { candidates: cands.slice(0, 4), weeks: 1500, top: 6 } }, snapshot).waiver!;
     expect(o.open_spots).toBe(1);
     expect(o.moves.some((m) => m.drop === null)).toBe(true);
   });

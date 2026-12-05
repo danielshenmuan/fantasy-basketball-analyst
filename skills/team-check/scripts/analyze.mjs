@@ -2435,7 +2435,7 @@ function resolveAvailability(a, players) {
   return out;
 }
 var STREAM_SPOT = { players: 5, games: 1.33 };
-function streamingSpot(freeAgents, like) {
+function streamingSpot(freeAgents, like, games = STREAM_SPOT.games) {
   const top = [...freeAgents].sort((a, b) => b.value - a.value).slice(0, STREAM_SPOT.players);
   if (top.length === 0)
     return like;
@@ -2451,7 +2451,7 @@ function streamingSpot(freeAgents, like) {
   const base = top.every((e) => e.base) ? Object.fromEntries(Object.keys(top[0].base).map((k) => [k, mean((e) => e.base[k] ?? 0)])) : undefined;
   const avg2 = { ...like, id: -1, name: "Open roster spot (streaming)", value: mean((e) => e.value), averages, ...base ? { base } : {} };
   delete avg2.avail;
-  return scaleEntry(avg2, STREAM_SPOT.games);
+  return games === 1 ? avg2 : scaleEntry(avg2, games);
 }
 function poolFreeAgents(pool, rostered, named) {
   return pool.slice(rostered).filter((e) => !named.has(e.id)).slice(0, STREAM_SPOT.players * 4);
@@ -2852,7 +2852,11 @@ function eachWording(s) {
 // src/moves.ts
 var objective = (s) => s.each?.score ?? s.weekWin;
 var lineupOf = (env) => env.slotList ?? env.slots;
-var fillerOf = (env) => env.slotList ? { ...env.replacement, positions: [ANY_POSITION] } : env.replacement;
+var fillerOf = (env, e = env.replacement) => env.slotList ? { ...e, positions: [ANY_POSITION] } : e;
+var padding = (env, pad) => {
+  const k = env.openFill ? Math.min(pad, env.openFill.count) : 0;
+  return [...Array(k).fill(fillerOf(env, env.openFill?.entry)), ...Array(pad - k).fill(fillerOf(env))];
+};
 var gamesIn = (w) => (e) => w.gamesOf ? w.gamesOf(e) : w.gamesFor(e.team);
 var plusWeekly = (a, b) => {
   const o = { ...a };
@@ -2897,7 +2901,7 @@ function fielded(roster, env) {
     size = Math.max(size, env.rosterSpots);
   }
   const pad = Math.max(0, size - r.length);
-  return pad > 0 ? [...r, ...Array(pad).fill(fillerOf(env))] : r;
+  return pad > 0 ? [...r, ...padding(env, pad)] : r;
 }
 var activeIn = (roster, w) => roster.some((e) => e.il) ? roster.filter((e) => !e.il || w.start !== null && gamesIn(w)(e) > 0) : roster;
 function scoreRoster(roster, env, simWeeks = env.simWeeks) {
@@ -2943,7 +2947,7 @@ var diff = (a, b) => Object.fromEntries(Object.keys(a.categories).map((c) => [c,
 var pointsDiff = (a, b) => a.points !== undefined && b.points !== undefined ? a.points - b.points : undefined;
 function entersLineup(roster, entry, env) {
   const pad = Math.max(0, env.slots - roster.length);
-  const list = pad > 0 ? [...roster, ...Array(pad).fill(fillerOf(env))] : roster;
+  const list = pad > 0 ? [...roster, ...padding(env, pad)] : roster;
   if (env.weeks.some((w) => w.daily)) {
     const list2 = fielded(roster, env);
     if (!list2.includes(entry))
@@ -4681,7 +4685,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const horizon = Math.max(1, Math.min(4, common.horizon_weeks ?? 2));
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1];
-  const openSpot = openSpotValue(input, snapshot, pool, estimated);
+  const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
@@ -4705,7 +4709,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, engine, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
   const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
-  return { env, openSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  return { env, openSpot, waiverSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 var ZERO_BASE = () => ({
   minutes: 0,
@@ -7088,15 +7092,17 @@ function horizonWording(assumptions, season) {
 function openSpotValue(input, snapshot, pool, estimated) {
   const { teams, roster_spots } = input.league;
   const replacement = pool[teams * roster_spots - 1];
-  if (input.league.lineup_lock !== "daily")
-    return replacement;
   const idOf = (n) => {
     const h = resolvePlayer(n, snapshot.players);
     return h.status === "matched" ? h.player.id : undefined;
   };
   const named = new Set([...input.roster, ...input.trade?.other_roster ?? [], ...input.matchup?.opponent ?? []].map((r) => idOf(r.name)).filter((x) => x !== undefined));
   const cands = (input.waiver?.candidates ?? []).map((c) => idOf(c.name)).filter((x) => x !== undefined && !named.has(x)).map((id) => estimated.get(id)).filter((e) => Boolean(e));
-  return streamingSpot(cands.length >= STREAM_SPOT.players ? cands : poolFreeAgents(pool, teams * roster_spots, named), replacement);
+  const fas = cands.length >= STREAM_SPOT.players ? cands : poolFreeAgents(pool, teams * roster_spots, named);
+  return {
+    trade: input.league.lineup_lock === "daily" ? streamingSpot(fas, replacement) : replacement,
+    waiver: streamingSpot(fas, replacement, 1)
+  };
 }
 function moveSetup(input, common, snapshot, reference, currentSeason, baseline, basisHorizon) {
   const { teams, roster_spots } = input.league;
@@ -7108,7 +7114,7 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   if (pool.length < teams * roster_spots)
     throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1];
-  const openSpot = openSpotValue(input, snapshot, pool, estimated);
+  const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
   const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
   const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
@@ -7133,7 +7139,7 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
   const season = seasonSetup(input, snapshot, env, mk, assumptions);
   horizonWording(assumptions, season);
-  return { env, openSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  return { env, openSpot, waiverSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 function dailyMoves(input, snapshot, scheduled, assumptions) {
   if (input.league.lineup_lock !== "daily")
@@ -7351,7 +7357,11 @@ function waiverWith(input, snapshot, st, status, live) {
   const each = st.env.eachCategory;
   const punted = each ? undefined : parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES);
   const eachPunt = each ? parsePunt(w.punt, st.env.engine?.codes ?? CATEGORIES) : undefined;
-  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...punted ? { punt: punted } : {} };
+  const spot = plan.openSpots > 0 ? cands.length >= STREAM_SPOT.players ? streamingSpot(cands, st.env.replacement, 1) : st.waiverSpot : undefined;
+  const env = { ...st.env, openSpots: plan.openSpots, checkSlots, ...punted ? { punt: punted } : {}, ...spot ? { openFill: { entry: spot, count: plan.openSpots } } : {} };
+  const ilCount = input.roster.filter((r) => r.status === "IL").length;
+  if (input.league.il_slots !== undefined && ilCount > 0 && input.league.roster_spots === input.roster.length)
+    extra.unshift(PHANTOM_SPOTS);
   const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
   const winPct = (x) => Math.round(x * 100);
   const puntOf = (after) => punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined;
@@ -7428,7 +7438,7 @@ function waiverWith(input, snapshot, st, status, live) {
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     names,
-    assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
@@ -7533,6 +7543,8 @@ function inheritRefs(list, roster, snapshot) {
     return out;
   });
 }
+var PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
+var openSpotWording = (a) => a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
 var streamWording = (a, st) => st && st.openSpot === st.env.replacement ? a : a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));
 function tradeWith(input, snapshot, st) {
   const t0 = input.trade;

@@ -13,7 +13,7 @@ This skill is read-only. Never ask for a password and never send adds, drops, tr
 
 ## What you need
 
-1. **League settings**: number of teams, starters (players who count each week) and active roster spots. Use the user's **league card** (a pasted "FANTASY LEAGUE CARD", or `~/.fantasy-analyst/league.json`) if there is one; otherwise suggest the `setup` skill, and ask directly in the meantime.
+1. **League settings**: number of teams, starters (players who count each week) and active roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`). Use the user's **league card** (a pasted "FANTASY LEAGUE CARD", or `~/.fantasy-analyst/league.json`) if there is one; otherwise suggest the `setup` skill, and ask directly in the meantime.
 2. **The user's roster**, IL players marked.
 3. **The opponent's roster** for the week: find who the user plays this week on the matchup page, then that team's roster page. If the opponent is not known or cannot be read, run without one: the script then uses typical opponents, and you must say so.
 4. **Which week, and how long the matchup period is.** Default is the current week (Monday to Sunday). For a future week, pass its Monday as `week_start`; the data covers about four weeks. Read the date range in the host's matchup header. When it spans more than 7 days (the NBA Cup knockout week and the All-Star week, when the host merges two NBA weeks into one matchup), pass its first Monday as `week_start` and its last day as `"period_end"` inside `matchup` (or send the league card's `matchup_periods` as `league.matchup_periods`; either works). Everything then covers the whole period: each player's games, the games left, the share left, the daily lineups, streaming and the luck.

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { analyzeLeague, type AnalyzeInput, type Snapshot } from "../src";
-import type { TradeOutput } from "../src/analyze";
+import type { TradeOutput, WaiverOutput } from "../src/analyze";
 import { streamingSpot, STREAM_SPOT } from "../src/pool";
 import { evaluateTrade, type Entry, type MoveEnv } from "../src/moves";
 import { weeklyTotals } from "../src/matchup";
 import type { SeasonAverages } from "../src/types";
-import { day, EARLY, LATE, earlyBench, mine, other, ref, snapshot as base, starters, lateBench } from "./daily-moves.fixture";
+import { day, EARLY, LATE, earlyBench, free, mine, other, ref, snapshot as base, starters, lateBench } from "./daily-moves.fixture";
 
 /** Issue #72: an open roster spot is valued as the average of the top 5 free agents with 1.33 times their games. */
 const avg = (o: Partial<SeasonAverages>): SeasonAverages => ({ pts: 10, reb: 4, ast: 2, stl: 1, blk: 0.5, fg3m: 1, fg_pct: 0.45, ft_pct: 0.8, turnovers: 1, fga: 10, fta: 2, fgm: 4.5, ftm: 1.6, ...o });
@@ -56,4 +56,31 @@ describe("open roster spots in trades (#72)", () => {
     expect(evaluateTrade(roster, [roster[0]!], [get], env(high))).toEqual(evaluateTrade(roster, [roster[0]!], [get], env(low)));
     expect(evaluateTrade(roster, [roster[0]!, roster[9]!], [get], env(high)).delta).toBeGreaterThan(evaluateTrade(roster, [roster[0]!, roster[9]!], [get], env(low)).delta);
   }, 60000);
+});
+
+describe("open roster spots in the waiver (#72)", () => {
+  // `roster_spots` is the non-IL count (starters plus bench). Two players on IL, 12 active against 13 spots: one real open spot.
+  const ilP = [lateBench[0]!, lateBench[1]!].map((i) => ({ name: ref(i).name, status: "IL" as const, injury: "OUT" }));
+  const lg = { teams: 12, roster_spots: 13, format: "h2h_each_category" as const, lineup_lock: "daily" as const, il_slots: 2, il_eligible_statuses: ["OUT"] };
+  const waiver = (roster: { name: string; status?: "IL"; injury?: string }[]) =>
+    (analyzeLeague({ league: lg, roster, as_of: day(0), waiver: { candidates: free.map(ref), horizon_weeks: 2, weeks: 300, lineup_slots: 10, top: 20 } } as never, snapshot) as { waiver: WaiverOutput }).waiver;
+  test("one truly empty spot is filled at the top-5 free-agent average, and real pickups still rank", () => {
+    const w = waiver([...mine.slice(0, 12).map(ref), ...ilP]);
+    expect(w.open_spots).toBe(1);
+    expect(w.assumptions.join(" ")).toContain("An open roster spot is valued at the average of the top 5 free agents.");
+    expect(w.assumptions.join(" ")).not.toContain("Roster spots may include IL slots");
+    expect(w.moves.length).toBeGreaterThan(0);
+    expect(w.moves[0]!.delta_categories!).toBeGreaterThan(0);
+  }, 120000);
+  test("the #71 shape, 13 active and 2 IL against 13 spots, has no open spot; 15 spots for the same roster draws the warning", () => {
+    const full = waiver([...mine.map(ref), ...ilP]);
+    expect(full.open_spots).toBe(0);
+    expect(full.assumptions.join(" ")).not.toContain("Roster spots may include IL slots");
+    const counted = (analyzeLeague({ league: { ...lg, roster_spots: 15 }, roster: [...mine.map(ref), ...ilP], as_of: day(0), waiver: { candidates: free.map(ref), weeks: 300, lineup_slots: 10 } } as never, snapshot) as { waiver: WaiverOutput }).waiver;
+    expect(counted.assumptions).toContain("WARNING: Roster spots may include IL slots: open spots may be wrong.");
+  }, 120000);
+  test("the waiver spot is the plain top-5 average: no 1.33", () => {
+    const fas = [1, 2, 3, 4, 5].map((i) => e(400 + i, i, { pts: 10 + i }));
+    expect(streamingSpot(fas, fas[0]!, 1).averages.pts).toBeCloseTo(13, 10);
+  });
 });

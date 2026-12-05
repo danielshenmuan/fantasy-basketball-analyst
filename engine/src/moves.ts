@@ -90,6 +90,11 @@ export interface MoveEnv {
    * players (as it could from waivers). Absent (weekly model): only the lineup spots are padded.
    */
   rosterSpots?: number;
+  /**
+   * Waivers (issue #72): the roster's real open spots (`count`, `roster_spots` minus active players) and what each is worth (the
+   * top-5 free-agent average). Padding fills them first; any further spot (one a drop leaves) gets `replacement`.
+   */
+  openFill?: { entry: Entry; count: number };
   /** Simulated weeks per week for a quick screening pass (search, waiver ranking). Default: min(simWeeks, 2000 or 3000). */
   quickWeeks?: number;
   /**
@@ -113,7 +118,12 @@ export const objective = (s: Score): number => s.each?.score ?? s.weekWin;
 /** Weekly win chance and per-category win chance of a roster, averaged over the environment's weeks. */
 const lineupOf = (env: MoveEnv): Slots => env.slotList ?? env.slots;
 /** The replacement-level filler fits any slot. */
-const fillerOf = (env: MoveEnv): Entry => (env.slotList ? { ...env.replacement, positions: [ANY_POSITION] } : env.replacement);
+const fillerOf = (env: MoveEnv, e: Entry = env.replacement): Entry => (env.slotList ? { ...e, positions: [ANY_POSITION] } : e);
+/** `pad` filler players: the roster's own open spots first (`env.openFill`, issue #72), then replacement-level players. */
+const padding = (env: MoveEnv, pad: number): Entry[] => {
+  const k = env.openFill ? Math.min(pad, env.openFill.count) : 0;
+  return [...Array<Entry>(k).fill(fillerOf(env, env.openFill?.entry)), ...Array<Entry>(pad - k).fill(fillerOf(env))];
+};
 const gamesIn = (w: WeekEnv) => (e: Entry): number => (w.gamesOf ? w.gamesOf(e) : w.gamesFor(e.team));
 
 const plusWeekly = (a: WeeklyTotals, b: WeeklyTotals): WeeklyTotals => {
@@ -158,7 +168,7 @@ function fielded(roster: Entry[], env: MoveEnv): Entry[] {
     size = Math.max(size, env.rosterSpots);
   }
   const pad = Math.max(0, size - r.length);
-  return pad > 0 ? [...r, ...Array<Entry>(pad).fill(fillerOf(env))] : r;
+  return pad > 0 ? [...r, ...padding(env, pad)] : r;
 }
 
 /** The roster a week fields (issue #61): a player on the injured list counts only in a week he plays (never without a schedule). */
@@ -231,7 +241,7 @@ export interface Unranked {
 /** Does `entry` count in the lineup of `roster` (padded with the replacement player like scoreRoster)? Same pick as weeklyTotals. */
 export function entersLineup(roster: Entry[], entry: Entry, env: MoveEnv): boolean {
   const pad = Math.max(0, env.slots - roster.length);
-  const list = pad > 0 ? [...roster, ...Array<Entry>(pad).fill(fillerOf(env))] : roster;
+  const list = pad > 0 ? [...roster, ...padding(env, pad)] : roster;
   // Daily-lock league: he counts if, on some day of some week, he is placed in one of the counted slots.
   if (env.weeks.some((w) => w.daily)) {
     const list = fielded(roster, env);

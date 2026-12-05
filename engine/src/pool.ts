@@ -135,10 +135,10 @@ export const STREAM_SPOT = { players: 5, games: 1.33 } as const;
 
 /**
  * The open-spot filler (issue #72): the average per-game line of the best `STREAM_SPOT.players` free agents by value, times
- * `STREAM_SPOT.games`. Shooting percentages are made / attempted over the five. It keeps `like`'s team (the schedule the old
+ * `games` (default `STREAM_SPOT.games`; 1 for a waiver open spot, issue #72). Shooting percentages are made / attempted over the five. It keeps `like`'s team (the schedule the old
  * replacement-level filler had); with no free agents it is `like` itself.
  */
-export function streamingSpot<E extends { id: number; name: string; value: number; team?: string; averages: import("./types").SeasonAverages; base?: Record<string, number> }>(freeAgents: E[], like: E): E {
+export function streamingSpot<E extends { id: number; name: string; value: number; team?: string; averages: import("./types").SeasonAverages; base?: Record<string, number> }>(freeAgents: E[], like: E, games: number = STREAM_SPOT.games): E {
   const top = [...freeAgents].sort((a, b) => b.value - a.value).slice(0, STREAM_SPOT.players);
   if (top.length === 0) return like;
   const mean = (f: (e: E) => number) => top.reduce((s, e) => s + f(e), 0) / top.length;
@@ -149,7 +149,7 @@ export function streamingSpot<E extends { id: number; name: string; value: numbe
   const base = top.every((e) => e.base) ? Object.fromEntries(Object.keys(top[0]!.base!).map((k) => [k, mean((e) => e.base![k] ?? 0)])) : undefined;
   const avg = { ...like, id: -1, name: "Open roster spot (streaming)", value: mean((e) => e.value), averages: averages as unknown as import("./types").SeasonAverages, ...(base ? { base } : {}) } as E;
   delete (avg as { avail?: unknown }).avail;
-  return scaleEntry(avg, STREAM_SPOT.games);
+  return games === 1 ? avg : scaleEntry(avg, games);
 }
 
 /** Issue #72: free agents for the open-spot value when no candidates are given: the pool past what a league this size rosters, minus named rostered players. */
