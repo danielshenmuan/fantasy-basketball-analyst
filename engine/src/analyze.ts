@@ -87,6 +87,13 @@ export interface AnalyzeInput {
     adds_effective?: "same_day" | "next_day";
     /** Injured-list slots in the league, and the statuses the league lets into one (read from the league settings), e.g. ["OUT"]. */
     il_slots?: number; il_eligible_statuses?: string[];
+    /**
+     * Issue #83: the last day of the fantasy season (the last playoff day, YYYY-MM-DD). Trade, waiver and outlook horizons stop at
+     * it; without it the rest of the season runs to the NBA regular season's end.
+     */
+    season_end?: string;
+    /** Issue #83: the league's playoffs as the league card reads them: the first playoff week (a Monday) and the teams in them. */
+    playoffs?: { first_week?: string; teams?: number };
     categories?: string[];
     /**
      * The league's scoring format (issue #51): "h2h_each_category" (every category is its own win, loss or tie in the standings:
@@ -314,6 +321,8 @@ export interface TradeOutput {
   /** What the headline numbers cover (issue #39): the rest of the regular season, or the next `horizon_weeks`. */
   horizon: "rest_of_season" | "next_weeks";
   weeks_used: string[];
+  /** Issue #83: matchups of the rest-of-season headline in the fantasy playoffs (with `league.playoffs.first_week`). */
+  playoff_weeks?: number;
   /** With the rest-of-season headline: the same trade over the next `horizon_weeks` only. */
   next_weeks?: { weeks_used: string[]; you?: TradeSide; other_team?: TradeSide };
   games_source: "schedule" | "assumed";
@@ -553,10 +562,23 @@ function check(input: AnalyzeInput): void {
   if (input.roster.length > 40) throw new Error("roster has more than 40 players");
 }
 
+/**
+ * Issue #83: the outlook reads the league card's season end and playoffs. Weeks listed in `outlook.remaining` after
+ * `league.season_end` are left out, and `league.playoffs` fills `outlook.playoffs` (first week, teams) where it leaves them out.
+ */
+function leagueEnd(input: AnalyzeInput): AnalyzeInput {
+  const o = input.outlook;
+  if (!o) return input;
+  const end = seasonEndOf(input), lp = input.league.playoffs;
+  const remaining = end && o.remaining ? o.remaining.filter((w) => w.week_start <= end) : o.remaining;
+  const playoffs = lp && (lp.first_week || lp.teams) ? { ...(lp.teams ? { teams: lp.teams } : {}), ...(lp.first_week ? { first_week: lp.first_week } : {}), ...o.playoffs } : o.playoffs;
+  return { ...input, outlook: { ...o, remaining, ...(playoffs ? { playoffs } : {}) } as typeof o };
+}
+
 /** The entry point: the standard nine take the original path, any other category list goes to the any-category engine. */
 export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutput | AnyAnalyzeOutput | RotoOutput {
   // Issue #79: give / get / add / drop as a name or {name}, everywhere.
-  const input = normalizeMoves(inputIn);
+  const input = leagueEnd(normalizeMoves(inputIn));
   check(input);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
@@ -879,6 +901,19 @@ export function regularSeasonEnd(snapshot: Snapshot): string {
   return addDays(apr12, -new Date(apr12 + "T00:00:00Z").getUTCDay());
 }
 
+/** Issue #83: `league.season_end` when given (checked), else undefined. */
+export function seasonEndOf(input: AnalyzeInput): string | undefined {
+  const e = input.league.season_end;
+  if (e === undefined) return undefined;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(e)) throw new Error("league.season_end must be a date (YYYY-MM-DD): the last day of the fantasy playoffs");
+  return e;
+}
+/** Issue #83: weeks or matchup periods that start on or before the fantasy season's last day (all of them without one). */
+export const untilSeasonEnd = <T extends { start: string }>(input: AnalyzeInput, list: T[]): T[] => {
+  const e = seasonEndOf(input);
+  return e ? list.filter((w) => w.start <= e) : list;
+};
+
 /**
  * The matchup period at `weekStartIn` (issue #43): an ordinary week, or a longer period from `matchup.period_end` or
  * `league.matchup_periods`, with its games per team and TBD slots. A week inside a longer period moves to the period's start.
@@ -1082,7 +1117,7 @@ function runMatchup(
     const guard = m.daily.stream ? () => {
       const w = { lineup_slots: m.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
       const st = moveSetup({ ...input, league: { ...input.league, lineup_lock: "daily" }, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end, input.league.season_end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),
@@ -1212,7 +1247,7 @@ export interface MoveSetup {
   firstPeriod?: { start: string; end: string };
 }
 
-export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomplete: boolean; note: string }
+export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomplete: boolean; note: string; /** Issue #83: matchups of the horizon in the fantasy playoffs (from `league.playoffs.first_week`). */ playoffWeeks?: number }
 
 /**
  * Trades are scored over the rest of the regular season (issue #39) when the data has a day-by-day schedule: every week from
@@ -1226,14 +1261,17 @@ export function seasonSetup(
 ): SeasonSetup | undefined {
   if (!input.trade || input.trade.horizon === "weeks") return undefined;
   const first = mondayOf(snapshot.generated_at);
-  const list = movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list;
+  // Issue #83: never past the fantasy season's last day.
+  const list = untilSeasonEnd(input, movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list);
   if (list.length === 0) return undefined;
+  const end = seasonEndOf(input);
   // Issue #66: say so when the schedule stops before the regular season does, and never let the headline cover fewer matchups
   // than `next_weeks` (the headline is then the next weeks).
   const short = list.length < near.weeks.length;
-  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0]!.start + "T00:00:00Z")) / (7 * 86400000)) + 1);
+  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(end ?? regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0]!.start + "T00:00:00Z")) / (7 * 86400000)) + 1);
   const scored = short ? near.weeks.reduce((a, w) => a + (w.periodWeeks ?? 1), 0) : Math.round(list.reduce((a, w) => a + (w.weeks ?? 1), 0));
   if (scored < seasonLeft) assumptions?.unshift(`WARNING: Only ${scored} of ${seasonLeft} weeks scored: schedule missing after ${shortDate(scheduleEnd(snapshot))}.`);
+  if (!end) assumptions?.push(`Rest of season counted to the NBA season end, ${shortDate(regularSeasonEnd(snapshot))}.`);
   if (short) return undefined;
   const sims = Math.max(300, Math.ceil((near.simWeeks * near.weeks.length) / list.length));
   // The search's quick screening pass gets the near-term screening budget spread the same way.
@@ -1242,10 +1280,11 @@ export function seasonSetup(
   const tbd = list.filter((w) => (w.tbd_slots ?? 0) > 0);
   const merged = list.filter((w) => w.weeks !== 1);
   const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") +
-    `Headline numbers are the average week win chance over the ${list.length} week(s) left in the NBA regular season (weeks of ${list[0]!.start} to ${list[list.length - 1]!.start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` +
+    `Headline numbers are the average week win chance over the ${list.length} week(s) left in the ${end ? `fantasy season, to ${shortDate(end)}` : "NBA regular season"} (weeks of ${list[0]!.start} to ${list[list.length - 1]!.start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` +
     `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` +
     (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
-  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note };
+  const pf = input.league.playoffs?.first_week;
+  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note, ...(pf ? { playoffWeeks: list.filter((w) => w.start >= pf).length } : {}) };
 }
 
 /**
@@ -1299,7 +1338,7 @@ export function moveSetup(
   const replacement = pool[teams * roster_spots - 1]!;
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
 
-  const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
+  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
   const assumptions: string[] = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
@@ -1813,7 +1852,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   const env = st.season ? { ...st.season.env, ...extra, replacement: st.openSpot } : nearEnv;
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = {
-    horizon: st.season ? "rest_of_season" as const : "next_weeks" as const,
+    horizon: st.season ? "rest_of_season" as const : "next_weeks" as const, ...(st.season?.playoffWeeks !== undefined ? { playoff_weeks: st.season.playoffWeeks } : {}),
     weeks_used: st.season ? st.season.weeksUsed : st.weeksUsed, games_source: st.gamesSource,
     schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete, injury_notes: notes, names,
   };

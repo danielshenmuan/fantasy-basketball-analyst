@@ -3,7 +3,7 @@ import {
   type AnyPlayer, type AnyTotals, type AnySide, type Baseline, type BaseKey, type BaseTotals, type PlayerBase,
 } from "./anycat";
 import {
-  asOfOf, openSpotValue, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, liveWaiverOf, resolveList, sitOne, tradeWith, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
+  asOfOf, openSpotValue, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, liveWaiverOf, resolveList, sitOne, tradeWith, untilSeasonEnd, waiverWith, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
   playersBasis, testPool, injuredList,
@@ -269,7 +269,7 @@ function anyMoveSetup(
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1]!;
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
-  const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
+  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
   const assumptions: string[] = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
@@ -486,7 +486,7 @@ function runAnyMatchup(
     };
     const guard = m.daily.stream && rosSetup ? () => {
       const st = rosSetup(afterMatchup(snapshot, mp.period.end));
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end, input.league.season_end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...(categoryStatus ? { categoryStatus: categoryStatus.categories } : {}),

@@ -42,8 +42,12 @@ export interface DropGuard {
   weeks_left: number;
 }
 
-/** Weeks of the season after a matchup ending `periodEnd`: the day-by-day schedule's weeks from the Monday after. */
-export const weeksAfter = (snapshot: Snapshot, periodEnd: string): number => seasonWeeks(snapshot, mondayOf(addDays(periodEnd, 1))).length;
+/**
+ * Weeks of the season after a matchup ending `periodEnd`: the day-by-day schedule's weeks from the Monday after, up to the fantasy
+ * season's last day when given (issue #83).
+ */
+export const weeksAfter = (snapshot: Snapshot, periodEnd: string, seasonEnd?: string): number =>
+  seasonWeeks(snapshot, mondayOf(addDays(periodEnd, 1))).filter((w) => !seasonEnd || w.start <= seasonEnd).length;
 
 /**
  * The season check: does what the drop costs over the rest of the season outweigh what the move gains this matchup? `gain` is

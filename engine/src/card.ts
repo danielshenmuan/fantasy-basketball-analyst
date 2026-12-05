@@ -567,7 +567,9 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
-  const headLabel = o.horizon === "rest_of_season" ? (c.each ? `rest of season (${headN} matchups)` : "rest of season") : c.each ? matchupsLabel(headN) : weeksLabel(headN);
+  // Issue #83: the playoff weeks in the rest of the season, when the league card gave them.
+  const pw = o.horizon === "rest_of_season" && o.playoff_weeks ? `incl. ${o.playoff_weeks} playoff week${o.playoff_weeks === 1 ? "" : "s"}` : "";
+  const headLabel = o.horizon === "rest_of_season" ? (c.each ? `rest of season (${headN} matchups${pw ? `, ${pw}` : ""})` : pw ? `rest of season (${pw})` : "rest of season") : c.each ? matchupsLabel(headN) : weeksLabel(headN);
   const nearLabel = c.each ? matchupsLabel(nearN) : weeksLabel(nearN);
   const W = (d: number, n: number) => Math.round(d * n * 100) / 100;
   // Each-category leagues (issue #51): the same fields, in expected categories won.

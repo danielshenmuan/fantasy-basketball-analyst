@@ -55,7 +55,7 @@ Read the whole settings page, not just the roster size. Write down what is there
 - Matchup length (usually one week) **and every matchup period longer than a week**, with its first and last day. Hosts merge two NBA weeks into one matchup when the NBA schedule is thin: the **NBA Cup knockout week** (2026-27: Mon 2026-11-30 to Sun 2026-12-13) and the **All-Star break week**. Read them from the league's schedule page (Yahoo shows each matchup's date range in the week header and on the schedule; ESPN lists matchup periods with their scoring periods), never from memory: leagues differ. Save them as `matchup_periods`; tell the user which periods are two weeks long, and that the matchup, waiver, trade and outlook numbers treat each one as a single matchup with all its games.
 
 **Season end**
-- Playoffs: how many teams, which week they start, how many weeks they last
+- Playoffs: how many teams, which week they start (and that week's Monday), how many weeks they last, and the last day of the playoffs (the fantasy season's end)
 - Tiebreakers (for a tied category and for the standings)
 - Waiver type and the trade deadline
 - **Trade review**: how the league reviews trades, from the trade settings (Yahoo: "Trade Review" says League Votes, Commissioner or None; ESPN: "Trade Review" / veto votes). Save it as `trade_review`: `league_vote`, `commissioner` or `none`. The trade skill uses it only for its note on how a deal may look to the league.
@@ -96,7 +96,7 @@ Tie rule: equal categories won = a tied week
 Teams: 14   Starters: 10   Bench: 3   IL: 4
 Slots: PG SG G SF PF F C C UTIL UTIL   IL accepts: OUT
 Lineup: daily   Weekly adds: 4   Matchup: 1 week (two weeks: 2026-11-30 to 2026-12-13 NBA Cup; the All-Star period as read)
-Playoffs: 8 teams, from week 21, 3 weeks
+Playoffs: 8 teams, from week 21 (Mon Mar 8), 3 weeks, season ends Mar 28
 Tiebreakers: category tie = no win for either side
 Waivers: priority   Trade deadline: Feb 20   Trade review: league vote
 Stated strategy: none
@@ -130,7 +130,8 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
   "weekly_add_limit": 4,
   "adds_effective": "same_day",
   "matchup_periods": [{ "start": "2026-11-30", "end": "2026-12-13" }],
-  "playoffs": { "teams": 8, "start_week": 21, "weeks": 3 },
+  "playoffs": { "teams": 8, "start_week": 21, "weeks": 3, "first_week": "2027-03-08" },
+  "season_end": "2027-03-28",
   "tiebreakers": "...",
   "waivers": "priority",
   "trade_deadline": "2027-02-20",
@@ -140,6 +141,6 @@ If you can write files (Claude Code, Cowork), also save the same facts as JSON t
 }
 ```
 
-`format` is `h2h_each_category`, `h2h_one_win`, `points` or `roto`; send it as `league.format` with every request (and `tie_value` as `league.tie_value` when it is not 0.5). An older card that says only "head-to-head" or `"format": "h2h"`, or has no format, is read as one win per week, and every answer then carries the engine's warning; run setup again (or check the standings as above) and save the real format. `slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `adds_effective` is when a free agent added today can play: `same_day` (Yahoo and ESPN free agents; the default) or `next_day` (read it from the league's transaction settings; send it as `league.adds_effective`). `trade_review` is `league_vote`, `commissioner` or `none` (send it as `league.trade_review` with every trade request; an older card without it: leave it out, and the trade note shows as a general caution). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
+`format` is `h2h_each_category`, `h2h_one_win`, `points` or `roto`; send it as `league.format` with every request (and `tie_value` as `league.tie_value` when it is not 0.5). An older card that says only "head-to-head" or `"format": "h2h"`, or has no format, is read as one win per week, and every answer then carries the engine's warning; run setup again (or check the standings as above) and save the real format. `slots` are the starting lineup slots exactly as the host lists them (bench and IL are not lineup slots); `il_eligible_statuses` are the injury statuses this league lets into an injured-list slot (Yahoo: IL takes players the host marks OUT or INJ, IL+ also day-to-day; ESPN: OUT). Read both from the league settings page, never from memory: each league sets its own. If the league changes them, the user tells the analyst and setup is run again; the card shows the date it was read. `lineup` is `daily` or `weekly` (send it as `league.lineup_lock`). `adds_effective` is when a free agent added today can play: `same_day` (Yahoo and ESPN free agents; the default) or `next_day` (read it from the league's transaction settings; send it as `league.adds_effective`). `trade_review` is `league_vote`, `commissioner` or `none` (send it as `league.trade_review` with every trade request; an older card without it: leave it out, and the trade note shows as a general caution). `strategy` is `null` unless the user stated a punt (`{"punt": [...]}`, see step 7). `matchup_periods` lists only the periods longer than a week (an empty list when there are none); send it as `league.matchup_periods` in every request, so the engine models those weeks as one matchup (older cards with `matchup_weeks` instead: read the periods from the host and save them). `season_end` is the last day of the fantasy playoffs and `playoffs.first_week` the Monday of the first playoff week (YYYY-MM-DD, read from the league's schedule page); send both as `league.season_end` and `league.playoffs` (`{"first_week": ..., "teams": ...}`) with every trade, waiver and outlook request, so rest-of-season numbers stop when the fantasy season does (an older card without them: read them from the host and save them). `roster_spots` is the number of non-IL players on the roster (starters plus bench); `starters` is how many count each week. **Do not save the roster**: it changes daily, so read it fresh each time. Do not save passwords or tokens.
 
 Finish with one line: what was saved and where, and that they can now ask about their team, matchup, pickups or trades.

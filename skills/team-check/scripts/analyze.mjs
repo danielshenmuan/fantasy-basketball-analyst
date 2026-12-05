@@ -4,16 +4,31 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 // src/ilroom.ts
+var normTag = (t) => {
+  const x = (t ?? "").trim().toUpperCase();
+  return /\bSEASON\b/.test(x) ? "OFS" : x === "DAY-TO-DAY" ? "DTD" : x === "QUESTIONABLE" ? "Q" : x;
+};
+var GENERIC = { OUT: ["O", "INJ", "OFS", "IL"], DTD: ["D", "Q", "GTD"], GTD: ["D", "Q", "DTD"] };
+function ilEligible(tag, eligible) {
+  const t = normTag(tag);
+  if (!t || !eligible?.length)
+    return false;
+  const list = new Set(eligible.map(normTag));
+  if (list.has(t))
+    return true;
+  if (GENERIC[t]?.some((x) => list.has(x)))
+    return true;
+  return [...list].some((g) => GENERIC[g]?.includes(t));
+}
 function placeReceived(list, ownRoster, sentIL, league) {
   const slots = league.il_slots;
-  const ok = new Set((league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
   let used = ownRoster.filter((r) => r.status === "IL").length - sentIL;
   const full = [];
   const il = list.map((e) => {
     const wasIL = e.ref?.status === "IL";
     if (!e.out && !wasIL)
       return false;
-    if (!wasIL && !ok.has((e.ref?.injury ?? "").trim().toUpperCase()))
+    if (!wasIL && !ilEligible(e.ref?.injury, league.il_eligible_statuses))
       return false;
     if (slots === undefined ? wasIL : used < slots) {
       used++;
@@ -1302,7 +1317,8 @@ function buildTradeCard(o, c) {
   if (o.schedule_incomplete)
     notes.push(TBD_NOTE);
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
-  const headLabel = o.horizon === "rest_of_season" ? c.each ? `rest of season (${headN} matchups)` : "rest of season" : c.each ? matchupsLabel(headN) : weeksLabel(headN);
+  const pw = o.horizon === "rest_of_season" && o.playoff_weeks ? `incl. ${o.playoff_weeks} playoff week${o.playoff_weeks === 1 ? "" : "s"}` : "";
+  const headLabel = o.horizon === "rest_of_season" ? c.each ? `rest of season (${headN} matchups${pw ? `, ${pw}` : ""})` : pw ? `rest of season (${pw})` : "rest of season" : c.each ? matchupsLabel(headN) : weeksLabel(headN);
   const nearLabel = c.each ? matchupsLabel(nearN) : weeksLabel(nearN);
   const W = (d, n) => Math.round(d * n * 100) / 100;
   const D = (x) => c.each ? x.delta_categories ?? 0 : x.delta_points;
@@ -3214,7 +3230,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
 
 // src/dropguard.ts
 var DROP_MARGIN = 1.5;
-var weeksAfter = (snapshot, periodEnd) => seasonWeeks(snapshot, mondayOf(addDays(periodEnd, 1))).length;
+var weeksAfter = (snapshot, periodEnd, seasonEnd) => seasonWeeks(snapshot, mondayOf(addDays(periodEnd, 1))).filter((w) => !seasonEnd || w.start <= seasonEnd).length;
 function costsMoreThanItGains(c, gain, weeksLeft) {
   if (!c || weeksLeft <= 0)
     return false;
@@ -4783,7 +4799,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1];
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
-  const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
+  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   const mk = (start, games, p) => {
@@ -5026,7 +5042,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     };
     const guard = m.daily.stream && rosSetup ? () => {
       const st = rosSetup(afterMatchup(snapshot, mp.period.end));
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end, input.league.season_end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...categoryStatus ? { categoryStatus: categoryStatus.categories } : {},
@@ -6627,8 +6643,17 @@ function check(input) {
   if (input.roster.length > 40)
     throw new Error("roster has more than 40 players");
 }
+function leagueEnd(input) {
+  const o = input.outlook;
+  if (!o)
+    return input;
+  const end = seasonEndOf(input), lp = input.league.playoffs;
+  const remaining = end && o.remaining ? o.remaining.filter((w) => w.week_start <= end) : o.remaining;
+  const playoffs = lp && (lp.first_week || lp.teams) ? { ...lp.teams ? { teams: lp.teams } : {}, ...lp.first_week ? { first_week: lp.first_week } : {}, ...o.playoffs } : o.playoffs;
+  return { ...input, outlook: { ...o, remaining, ...playoffs ? { playoffs } : {} } };
+}
 function analyzeLeague(inputIn, snapshotIn) {
-  const input = normalizeMoves(inputIn);
+  const input = leagueEnd(normalizeMoves(inputIn));
   check(input);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
@@ -6949,6 +6974,18 @@ function regularSeasonEnd(snapshot) {
   const apr12 = `${y}-04-12`;
   return addDays(apr12, -new Date(apr12 + "T00:00:00Z").getUTCDay());
 }
+function seasonEndOf(input) {
+  const e = input.league.season_end;
+  if (e === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(e))
+    throw new Error("league.season_end must be a date (YYYY-MM-DD): the last day of the fantasy playoffs");
+  return e;
+}
+var untilSeasonEnd = (input, list) => {
+  const e = seasonEndOf(input);
+  return e ? list.filter((w) => w.start <= e) : list;
+};
 function matchupPeriod(input, snapshot, weekStartIn, fallback) {
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
   const period = periodAt(weekStartIn, periods, input.matchup?.period_end);
@@ -7158,7 +7195,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     const guard = m.daily.stream ? () => {
       const w = { lineup_slots: m.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
       const st = moveSetup({ ...input, league: { ...input.league, lineup_lock: "daily" }, waiver: w, trade: undefined }, w, afterMatchup(snapshot, mp.period.end), reference, currentSeason, baseline, "rest_of_season");
-      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end));
+      return dropGuard(st.env, resolveList(input.roster, snapshot, st.estimated, []), st.estimated, weeksAfter(snapshot, mp.period.end, input.league.season_end));
     } : undefined;
     daily = runDaily(input, snapshot, m, {
       ...categoryStatus ? { categoryStatus: categoryStatus.categories } : {},
@@ -7289,14 +7326,17 @@ function seasonSetup(input, snapshot, near, mk, assumptions) {
   if (!input.trade || input.trade.horizon === "weeks")
     return;
   const first = mondayOf(snapshot.generated_at);
-  const list = movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list;
+  const list = untilSeasonEnd(input, movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list);
   if (list.length === 0)
     return;
+  const end = seasonEndOf(input);
   const short4 = list.length < near.weeks.length;
-  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0].start + "T00:00:00Z")) / (7 * 86400000)) + 1);
+  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(end ?? regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0].start + "T00:00:00Z")) / (7 * 86400000)) + 1);
   const scored = short4 ? near.weeks.reduce((a, w) => a + (w.periodWeeks ?? 1), 0) : Math.round(list.reduce((a, w) => a + (w.weeks ?? 1), 0));
   if (scored < seasonLeft)
     assumptions?.unshift(`WARNING: Only ${scored} of ${seasonLeft} weeks scored: schedule missing after ${shortDate(scheduleEnd(snapshot))}.`);
+  if (!end)
+    assumptions?.push(`Rest of season counted to the NBA season end, ${shortDate(regularSeasonEnd(snapshot))}.`);
   if (short4)
     return;
   const sims = Math.max(300, Math.ceil(near.simWeeks * near.weeks.length / list.length));
@@ -7304,8 +7344,9 @@ function seasonSetup(input, snapshot, near, mk, assumptions) {
   const weeks = list.map((w) => mk(w.start, w.games, w));
   const tbd = list.filter((w) => (w.tbd_slots ?? 0) > 0);
   const merged = list.filter((w) => w.weeks !== 1);
-  const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") + `Headline numbers are the average week win chance over the ${list.length} week(s) left in the NBA regular season (weeks of ${list[0].start} to ${list[list.length - 1].start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
-  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note };
+  const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") + `Headline numbers are the average week win chance over the ${list.length} week(s) left in the ${end ? `fantasy season, to ${shortDate(end)}` : "NBA regular season"} (weeks of ${list[0].start} to ${list[list.length - 1].start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
+  const pf = input.league.playoffs?.first_week;
+  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note, ...pf ? { playoffWeeks: list.filter((w) => w.start >= pf).length } : {} };
 }
 function horizonWording(assumptions, season) {
   if (!season)
@@ -7343,7 +7384,7 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
     throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1];
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
-  const scheduled = movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list.slice(0, horizon);
+  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
   const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
@@ -7502,10 +7543,9 @@ function explainUnranked(u, roster, slots, daily = false) {
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord2(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord2(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
 }
 function injuredList(input, snapshot) {
-  const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
   const eligible2 = new Set;
   for (const r of input.roster) {
-    if (r.status === "IL" || !ok.has((r.injury ?? "").trim().toUpperCase()))
+    if (r.status === "IL" || !ilEligible(r.injury, input.league.il_eligible_statuses))
       continue;
     const h = resolvePlayer(r.name, snapshot.players);
     if (h.status === "matched")
@@ -7515,10 +7555,10 @@ function injuredList(input, snapshot) {
 }
 function planIL(input, ilOpenGiven) {
   const { roster_spots, il_slots, il_eligible_statuses } = input.league;
-  const eligible2 = new Set((il_eligible_statuses ?? []).map((s) => s.trim().toUpperCase()));
+  const hasRule = (il_eligible_statuses ?? []).length > 0;
   const activate = [];
   const back = input.roster.map((r) => {
-    if (r.status !== "IL" || eligible2.size === 0 || !r.injury?.trim() || eligible2.has(r.injury.trim().toUpperCase()))
+    if (r.status !== "IL" || !hasRule || !r.injury?.trim() || ilEligible(r.injury, il_eligible_statuses))
       return r;
     activate.push(r.name);
     const rest = { ...r };
@@ -7529,7 +7569,7 @@ function planIL(input, ilOpenGiven) {
   let open = ilOpenGiven ?? (il_slots !== undefined ? Math.max(0, il_slots - inIL) : 0);
   const moved = [];
   const roster = back.map((r) => {
-    if (r.status !== "IL" && open > 0 && r.injury && eligible2.has(r.injury.trim().toUpperCase())) {
+    if (r.status !== "IL" && open > 0 && ilEligible(r.injury, il_eligible_statuses)) {
       open--;
       moved.push(r.name);
       return { ...r, status: "IL" };
@@ -7839,6 +7879,7 @@ function tradeWith(input, snapshot, st) {
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = {
     horizon: st.season ? "rest_of_season" : "next_weeks",
+    ...st.season?.playoffWeeks !== undefined ? { playoff_weeks: st.season.playoffWeeks } : {},
     weeks_used: st.season ? st.season.weeksUsed : st.weeksUsed,
     games_source: st.gamesSource,
     schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete,
