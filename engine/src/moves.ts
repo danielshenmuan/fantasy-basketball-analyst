@@ -150,14 +150,33 @@ function rosterTotals(list: Entry[], w: WeekEnv, env: MoveEnv): unknown {
 }
 
 /**
+ * Issue #81, daily-lock weeks: the first day of the week an injured-list player is back (his return date, or his first game when
+ * no return date is known); undefined when he is out all week.
+ */
+function backOn(e: Entry, w: WeekEnv): string | undefined {
+  const days = w.daily!.days;
+  if (e.avail) { const r = e.avail.returnDate; return r === null ? undefined : days.find((d) => d >= r); }
+  const on = w.daily!.gamesOn(e);
+  return days.find((d) => (on.get(d) ?? 0) > 0);
+}
+/** Issue #81: injured-list players back on some day of the environment's daily weeks. */
+const returning = (roster: Entry[], env: MoveEnv): Entry[] => roster.filter((e) => e.il && env.weeks.some((w) => w.daily && backOn(e, w) !== undefined));
+
+/**
  * Daily-lock leagues: who the roster-size rule leaves off a roster (its lowest-valued players past the roster spots) and how
  * many open spots it fills with replacement-level players. Weekly model, or no roster spots set: nothing.
+ * Issue #81: injured-list players who come back count: `filled` is the spots open once they are back, `back` names them and
+ * `sit` the players then left off (lowest-valued first), beyond `dropped` (left off all along).
  */
-export function rosterFit(roster: Entry[], env: MoveEnv): { dropped: Entry[]; filled: number } {
-  if (env.rosterSpots === undefined || !env.weeks.some((w) => w.daily)) return { dropped: [], filled: 0 };
-  roster = roster.filter((e) => !e.il);
-  const dropped = roster.length > env.rosterSpots ? [...roster].sort((a, b) => b.value - a.value).slice(env.rosterSpots) : [];
-  return { dropped, filled: Math.max(0, env.rosterSpots - roster.length) };
+export function rosterFit(roster: Entry[], env: MoveEnv): { dropped: Entry[]; filled: number; back: Entry[]; sit: Entry[] } {
+  if (env.rosterSpots === undefined || !env.weeks.some((w) => w.daily)) return { dropped: [], filled: 0, back: [], sit: [] };
+  const spots = env.rosterSpots;
+  const active = roster.filter((e) => !e.il), back = returning(roster, env);
+  const past = (list: Entry[]) => (list.length > spots ? [...list].sort((a, b) => b.value - a.value).slice(spots) : []);
+  const dropped = past(active);
+  const gone = new Set(dropped);
+  const sit = back.length ? past([...active, ...back]).filter((e) => !gone.has(e)) : [];
+  return { dropped, filled: Math.max(0, spots - active.length - back.length), back, sit };
 }
 
 /** The players a roster fields: padded to the lineup with replacement-level players (daily leagues: sized to the roster spots). */
@@ -174,6 +193,30 @@ function fielded(roster: Entry[], env: MoveEnv): Entry[] {
 /** The roster a week fields (issue #61): a player on the injured list counts only in a week he plays (never without a schedule). */
 const activeIn = (roster: Entry[], w: WeekEnv): Entry[] => (roster.some((e) => e.il) ? roster.filter((e) => !e.il || (w.start !== null && gamesIn(w)(e) > 0)) : roster);
 
+/**
+ * A week's totals for a roster with injured-list players. Weekly model: a player on the injured list counts in a week he plays.
+ * Daily-lock weeks (issue #81): day by day. Until an injured player's return day his roster spot is free, so the bench and any open
+ * spot play; from that day he is active and the roster-size rule leaves the lowest-valued players past the roster spots off.
+ */
+function ilWeekTotals(roster: Entry[], w: WeekEnv, env: MoveEnv): unknown {
+  if (!w.daily || env.rosterSpots === undefined) return rosterTotals(fielded(activeIn(roster, w), env), w, env);
+  const active = roster.filter((e) => !e.il), il = roster.filter((e) => e.il).map((e) => ({ e, from: backOn(e, w) }));
+  // Days grouped by who is back (the return days split the week).
+  const groups = new Map<string, { list: Entry[]; days: string[] }>();
+  for (const day of w.daily.days) {
+    const back = il.filter((x) => x.from !== undefined && x.from <= day).map((x) => x.e);
+    const key = back.map((e) => e.id).join(",");
+    if (!groups.has(key)) groups.set(key, { list: fielded([...active, ...back], env), days: [] });
+    groups.get(key)!.days.push(day);
+  }
+  let tot: unknown;
+  for (const g of groups.values()) {
+    const t = rosterTotals(g.list, { ...w, daily: { days: g.days, gamesOn: w.daily.gamesOn } }, env);
+    tot = tot === undefined ? t : env.engine ? env.engine.plus(tot, t) : plusWeekly(tot as WeeklyTotals, t as WeeklyTotals);
+  }
+  return tot;
+}
+
 export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWeeks): Score {
   const all = roster.some((e) => e.il) ? undefined : fielded(roster, env);
   let week = 0, pts: number | undefined, puntWin = 0;
@@ -183,7 +226,7 @@ export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWee
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats: Record<string, number> = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
-    const mine = rosterTotals(all ?? fielded(activeIn(roster, w), env), w, env);
+    const mine = all ? rosterTotals(all, w, env) : ilWeekTotals(roster, w, env);
     const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
     const r = env.engine
       ? env.engine.simulate(mine, w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt })
@@ -366,6 +409,8 @@ export interface TradeResult {
   before: Score; after: Score; delta: number; categoryDelta: Record<string, number>; /** Points leagues: change in expected week points. */ pointsDelta?: number; /** Required slots nobody can fill after the trade (empty: none, or slots not checked). */ emptySlots: string[];
   /** Daily-lock leagues: what the roster-size rule does because of the trade (players left off, open spots filled), beyond what it already did before. */
   rosterRule?: { dropped: string[]; filled: number };
+  /** Issue #81, daily-lock leagues: injured-list players back during the horizon, and who then sits (past the roster spots, lowest-valued first). */
+  onReturn?: { back: string[]; over: number; sit: string[] };
 }
 
 /** What a trade does to one side: remove `give`, add `get`. */
@@ -377,9 +422,12 @@ export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env:
   const fb = rosterFit(roster, env), fa = rosterFit(next, env);
   const wasDropped = new Set(fb.dropped.map((p) => p.id));
   const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
+  // Issue #81: once the injured players are back, who sits on the roster after the trade.
+  const onReturn = fa.back.length && fa.sit.length ? { back: fa.back.map((p) => p.name), over: fa.sit.length, sit: fa.sit.map((p) => p.name) } : undefined;
   return {
     before, after, delta: objective(after) - objective(before), categoryDelta: diff(after, before), ...(pointsDiff(after, before) !== undefined ? { pointsDelta: pointsDiff(after, before) } : {}), emptySlots: slotsBroken(roster, next, env),
     ...(dropped.length || filled ? { rosterRule: { dropped, filled } } : {}),
+    ...(onReturn ? { onReturn } : {}),
   };
 }
 

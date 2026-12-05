@@ -1280,6 +1280,7 @@ var cap = (s) => s[0].toUpperCase() + s.slice(1);
 var signed = (x) => x > 0 ? `+${x.toFixed(1)}` : x < 0 ? `−${(-x).toFixed(1)}` : "0.0";
 var weeksLabel = (n) => n === 1 ? "next week" : `next ${n} weeks`;
 var toneOfDelta = (d) => d > 0 ? "win" : d < 0 ? "loss" : "even";
+var onReturnLine = (r) => `When ${r.back.join(" and ")} return${r.back.length === 1 ? "s" : ""}: ${r.over} over, ${r.sit.join(" and ")} sit${r.sit.length === 1 ? "s" : ""}.`;
 function rosterRuleLine(you, them) {
   const part = (who, r) => {
     if (!r)
@@ -1372,6 +1373,8 @@ function buildTradeCard(o, c) {
     notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled)
     notes.push("Their open roster spot: valued as a streaming spot.");
+  if (you.on_return)
+    notes.push(onReturnLine(you.on_return));
   if (o.il_full?.you?.length)
     notes.push(ilFullNote(o.il_full.you));
   if (o.veto_note)
@@ -2921,12 +2924,26 @@ function rosterTotals(list, w, env) {
   }
   return tot ?? one([], () => 0);
 }
+function backOn(e, w) {
+  const days = w.daily.days;
+  if (e.avail) {
+    const r = e.avail.returnDate;
+    return r === null ? undefined : days.find((d) => d >= r);
+  }
+  const on = w.daily.gamesOn(e);
+  return days.find((d) => (on.get(d) ?? 0) > 0);
+}
+var returning = (roster, env) => roster.filter((e) => e.il && env.weeks.some((w) => w.daily && backOn(e, w) !== undefined));
 function rosterFit(roster, env) {
   if (env.rosterSpots === undefined || !env.weeks.some((w) => w.daily))
-    return { dropped: [], filled: 0 };
-  roster = roster.filter((e) => !e.il);
-  const dropped = roster.length > env.rosterSpots ? [...roster].sort((a, b) => b.value - a.value).slice(env.rosterSpots) : [];
-  return { dropped, filled: Math.max(0, env.rosterSpots - roster.length) };
+    return { dropped: [], filled: 0, back: [], sit: [] };
+  const spots = env.rosterSpots;
+  const active = roster.filter((e) => !e.il), back = returning(roster, env);
+  const past = (list) => list.length > spots ? [...list].sort((a, b) => b.value - a.value).slice(spots) : [];
+  const dropped = past(active);
+  const gone = new Set(dropped);
+  const sit = back.length ? past([...active, ...back]).filter((e) => !gone.has(e)) : [];
+  return { dropped, filled: Math.max(0, spots - active.length - back.length), back, sit };
 }
 function fielded(roster, env) {
   let r = roster, size = env.slots;
@@ -2939,6 +2956,25 @@ function fielded(roster, env) {
   return pad > 0 ? [...r, ...padding(env, pad)] : r;
 }
 var activeIn = (roster, w) => roster.some((e) => e.il) ? roster.filter((e) => !e.il || w.start !== null && gamesIn(w)(e) > 0) : roster;
+function ilWeekTotals(roster, w, env) {
+  if (!w.daily || env.rosterSpots === undefined)
+    return rosterTotals(fielded(activeIn(roster, w), env), w, env);
+  const active = roster.filter((e) => !e.il), il = roster.filter((e) => e.il).map((e) => ({ e, from: backOn(e, w) }));
+  const groups = new Map;
+  for (const day2 of w.daily.days) {
+    const back = il.filter((x) => x.from !== undefined && x.from <= day2).map((x) => x.e);
+    const key = back.map((e) => e.id).join(",");
+    if (!groups.has(key))
+      groups.set(key, { list: fielded([...active, ...back], env), days: [] });
+    groups.get(key).days.push(day2);
+  }
+  let tot;
+  for (const g of groups.values()) {
+    const t = rosterTotals(g.list, { ...w, daily: { days: g.days, gamesOn: w.daily.gamesOn } }, env);
+    tot = tot === undefined ? t : env.engine ? env.engine.plus(tot, t) : plusWeekly(tot, t);
+  }
+  return tot;
+}
 function scoreRoster(roster, env, simWeeks = env.simWeeks) {
   const all = roster.some((e) => e.il) ? undefined : fielded(roster, env);
   let week = 0, pts, puntWin = 0;
@@ -2948,7 +2984,7 @@ function scoreRoster(roster, env, simWeeks = env.simWeeks) {
   const codes = env.engine?.codes ?? [...CATEGORIES];
   const cats = Object.fromEntries(codes.map((c) => [c, 0]));
   for (const w of env.weeks) {
-    const mine = rosterTotals(all ?? fielded(activeIn(roster, w), env), w, env);
+    const mine = all ? rosterTotals(all, w, env) : ilWeekTotals(roster, w, env);
     const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
     const r = env.engine ? env.engine.simulate(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt }) : simulateWeeks(mine, w.opponents, { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt });
     week += r.weekWin;
@@ -3111,6 +3147,7 @@ function evaluateTrade(roster, give, get, env) {
   const fb = rosterFit(roster, env), fa = rosterFit(next, env);
   const wasDropped = new Set(fb.dropped.map((p) => p.id));
   const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
+  const onReturn = fa.back.length && fa.sit.length ? { back: fa.back.map((p) => p.name), over: fa.sit.length, sit: fa.sit.map((p) => p.name) } : undefined;
   return {
     before,
     after,
@@ -3118,7 +3155,8 @@ function evaluateTrade(roster, give, get, env) {
     categoryDelta: diff(after, before),
     ...pointsDiff(after, before) !== undefined ? { pointsDelta: pointsDiff(after, before) } : {},
     emptySlots: slotsBroken(roster, next, env),
-    ...dropped.length || filled ? { rosterRule: { dropped, filled } } : {}
+    ...dropped.length || filled ? { rosterRule: { dropped, filled } } : {},
+    ...onReturn ? { onReturn } : {}
   };
 }
 function searchTrades(mine, theirs, env, opts = {}) {
@@ -7370,7 +7408,7 @@ function resolveList(list, snapshot, estimated, names, suffix = "", ctx) {
 }
 var pct1 = (x) => Math.round(x * 1000) / 10;
 var catDelta = (d) => Object.fromEntries(Object.keys(d).map((c) => [c, pct1(d[c])]));
-var sideOf = (r, punted) => ({ ...side(r.before, r.after, r.delta, r.categoryDelta, r.emptySlots, r.pointsDelta, punted), ...r.rosterRule ? { roster_rule: r.rosterRule } : {} });
+var sideOf = (r, punted) => ({ ...side(r.before, r.after, r.delta, r.categoryDelta, r.emptySlots, r.pointsDelta, punted), ...r.rosterRule ? { roster_rule: r.rosterRule } : {}, ...r.onReturn ? { on_return: r.onReturn } : {} });
 var eachCatDelta = (a, b, tieValue) => {
   const x = categoryScores(a.categories, a.ties, tieValue), y = categoryScores(b.categories, b.ties, tieValue);
   return Object.fromEntries(Object.keys(x).map((c) => [c, r2(x[c] - y[c])]));

@@ -303,6 +303,8 @@ export interface NotRanked {
 export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
   /** Daily-lock leagues: what the roster-size rule does because of the trade. `dropped`: players left off for being past the roster spots (lowest-valued first out); `filled`: open roster spots, each valued as a streaming spot (issue #72). Absent when it does nothing. */
   roster_rule?: { dropped: string[]; filled: number };
+  /** Issue #81, daily-lock leagues: injured-list players back during the horizon (`back`), and the players who then sit (`sit`, lowest-valued first; `over` of them). Until each return day the bench and any open spot play. */
+  on_return?: { back: string[]; over: number; sit: string[] };
   /** Each-category leagues (issue #51): expected categories won a week before and after, the change (the headline), and each category's part of it. */
   before_expected_categories?: number; after_expected_categories?: number; delta_categories?: number; categories_delta?: MoveCategoryDelta }
 /** Punt fit (issue #38): the week win chance with the user's stated punt categories counted as lost every week, and the change in each category not punted. */
@@ -1383,7 +1385,7 @@ export function resolveList(
 
 export const pct1 = (x: number) => Math.round(x * 1000) / 10;
 const catDelta = (d: Record<string, number>): MoveCategoryDelta => Object.fromEntries(Object.keys(d).map((c) => [c, pct1(d[c]!)]));
-const sideOf = (r: TradeResult, punted?: string[]): TradeSide => ({ ...side(r.before, r.after, r.delta, r.categoryDelta, r.emptySlots, r.pointsDelta, punted), ...(r.rosterRule ? { roster_rule: r.rosterRule } : {}) });
+const sideOf = (r: TradeResult, punted?: string[]): TradeSide => ({ ...side(r.before, r.after, r.delta, r.categoryDelta, r.emptySlots, r.pointsDelta, punted), ...(r.rosterRule ? { roster_rule: r.rosterRule } : {}), ...(r.onReturn ? { on_return: r.onReturn } : {}) });
 /** Each category's change in expected categories won (win chance plus tie value x tie chance), rounded: they add up to the headline change. */
 export const eachCatDelta = (a: Score, b: Score, tieValue: number): MoveCategoryDelta => {
   const x = categoryScores(a.categories, a.ties, tieValue), y = categoryScores(b.categories, b.ties, tieValue);

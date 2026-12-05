@@ -541,6 +541,10 @@ export interface TradeCardContext {
 const weeksLabel = (n: number) => (n === 1 ? "next week" : `next ${n} weeks`);
 const toneOfDelta = (d: number): "win" | "loss" | "even" => (d > 0 ? "win" : d < 0 ? "loss" : "even");
 
+/** Issue #81: "When Boozer and Lillard return: 2 over, Thomas and Brown sit." */
+export const onReturnLine = (r: { back: string[]; over: number; sit: string[] }): string =>
+  `When ${r.back.join(" and ")} return${r.back.length === 1 ? "s" : ""}: ${r.over} over, ${r.sit.join(" and ")} sit${r.sit.length === 1 ? "s" : ""}.`;
+
 function rosterRuleLine(you?: TradeSide, them?: TradeSide): string | undefined {
   const part = (who: "you" | "they", r?: { dropped: string[]; filled: number }) => {
     if (!r) return [];
@@ -619,6 +623,8 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   // Issue #72: the side left with an open roster spot.
   if (you.roster_rule?.filled) notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled) notes.push("Their open roster spot: valued as a streaming spot.");
+  // Issue #81: who sits once your injured players are back.
+  if (you.on_return) notes.push(onReturnLine(you.on_return));
   if (o.il_full?.you?.length) notes.push(ilFullNote(o.il_full.you));
   if (o.veto_note) notes.push(o.veto_note.text);
   for (const l of o.low_confidence ?? []) notes.push(`${l}.`);
