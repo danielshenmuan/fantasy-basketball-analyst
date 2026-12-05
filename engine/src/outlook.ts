@@ -1,6 +1,7 @@
 import type { PlayerRef } from "./analyze";
 import { addDays } from "./availability";
 import { mulberry32 } from "./simulate";
+import { nameOf, namesOf, refOf, refsOf } from "./refs";
 import type { EachCategoryResult } from "./matchup";
 
 /**
@@ -24,8 +25,13 @@ export interface OutlookInput {
   };
   /** Every other team's current record. Needed for seeding and the playoff chance; without it only your wins are projected. */
   standings?: { team: string; wins: number; losses: number; ties?: number; /** Current value of the league's tiebreaker (higher is better), e.g. category wins or points for. */ tiebreak_value?: number }[];
-  /** Compare the outlook with this change to your roster. */
-  move?: { add?: PlayerRef; drop?: string; give?: string[]; get?: PlayerRef[] };
+  /**
+   * Issue #78: the live score of the matchup period under way (same shape as `matchup.so_far`, with `games_left`). The first
+   * remaining matchup is then scored as the matchup does: what is banked plus the games left. Needs that week's `opponent`.
+   */
+  so_far?: NonNullable<import("./analyze").MatchupInput["so_far"]>;
+  /** Compare the outlook with this change to your roster. Each player a name or {name, ...} (issue #79). */
+  move?: { add?: PlayerRef | string; drop?: string | PlayerRef; give?: (string | PlayerRef)[]; get?: (PlayerRef | string)[] };
   /** Simulated weeks per week's win chance (default 2000). */
   weeks?: number;
   /** Simulated seasons (default 5000). */
@@ -52,20 +58,27 @@ export interface OutlookOutput extends OutlookSummary {
   weeks_left: number;
   per_week: { week_start: string; opponent: "roster" | "typical"; win_pct: number; tie_pct: number; games_source: "schedule" | "assumed" | "unknown"; /** The week's NBA schedule still has games with a team to be announced. */ schedule_incomplete?: true;
     /** Each-category leagues (issue #51): expected categories won that week (a tie as the league counts it) and the most likely result. */
-    expected_categories?: number; most_likely?: string }[];
+    expected_categories?: number; most_likely?: string;
+    /** Issue #78: the matchup period under way: scored from the live score (`outlook.so_far`) or, without it, from 0-0. */
+    current?: "live" | "fresh" }[];
   /** Each-category leagues (issue #51): standings are category records; a tied category is worth `tie_value`; `categories` per week. */
   each_category?: { categories: number; tie_value: number };
   /** True when a remaining week's NBA schedule still has games with a team to be announced: some game counts may be low (issue #34). */
   schedule_incomplete: boolean;
   /** Chance of each final regular-season win total. */
   final_wins_pct: Record<string, number>;
-  move?: { label: string; expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number; /** Each-category leagues: the projected final category record with the move. */ expected_final_record?: { wins: number; losses: number; ties: number } };
+  move?: OutlookMoveResult & { label: string;
+    /**
+     * Issue #77: the move brings in a player tagged OUT with no return date. The numbers above assume him back next week
+     * (`back_next_week`); these, back on `out_a_month`. Your own roster is as in the headline either way.
+     */
+    if_out_a_month?: OutlookMoveResult & { players: string[]; back_next_week: string; out_a_month: string } };
   tiebreaker?: string;
   /**
-   * Issue #52: your players tagged OUT with no return date. The numbers above assume each back next week (`back_next_week`);
+   * Issue #52: your players tagged OUT with no return date (a player the move brings in is in `move.if_out_a_month`, issue #77). The numbers above assume each back next week (`back_next_week`);
    * `if_out_a_month` plays the season out with them back on `out_a_month`. A return date in the request replaces both.
    */
-  out_no_date?: { players: string[]; back_next_week: string; out_a_month: string; if_out_a_month: { expected_final_wins: number; expected_final_record?: { wins: number; losses: number; ties: number }; playoffs_make_pct?: number; title_pct?: number; move?: OutlookOutput["move"] } };
+  out_no_date?: { players: string[]; back_next_week: string; out_a_month: string; if_out_a_month: { expected_final_wins: number; expected_final_record?: { wins: number; losses: number; ties: number }; playoffs_make_pct?: number; title_pct?: number } };
   /** Issue #61: your players marked IL assumed back, each from `date`: the host's or your return date ("given"), or next week for one with no date ("assumed", also scored out a month in `out_no_date`). */
   back_from_il?: { name: string; date: string; source: "given" | "assumed" }[];
   /** Issue #61: your players marked IL that the host lists out for the season: out of every week left. */
@@ -75,8 +88,12 @@ export interface OutlookOutput extends OutlookSummary {
   card?: import("./card-outlook").OutlookCard;
 }
 
+/** The season with a move, against the headline (no move). */
+export interface OutlookMoveResult { expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number; /** Each-category leagues: the projected final category record with the move. */ expected_final_record?: { wins: number; losses: number; ties: number } }
+
 /** What the weekly simulation says for one week and roster: win and tie chance (0 to 1). */
-export type WeekWin = (weekStart: string, roster: PlayerRef[], opponent: PlayerRef[] | undefined, weeks: number) => { win: number; tie: number; source: "schedule" | "assumed"; /** The week's schedule still has TBD games. */ incomplete?: boolean; /** Each-category leagues (issue #51): the week's category result. */ each?: EachCategoryResult };
+export type WeekWin = (weekStart: string, roster: PlayerRef[], opponent: PlayerRef[] | undefined, weeks: number) => { win: number; tie: number; source: "schedule" | "assumed"; /** The week's schedule still has TBD games. */ incomplete?: boolean; /** Each-category leagues (issue #51): the week's category result. */ each?: EachCategoryResult;
+  /** Issue #78: the matchup period under way, scored from its live score ("live") or from 0-0 ("fresh"). */ current?: "live" | "fresh" };
 
 /** How each week adds to a team's record: one result (one win per week), or one per category (issue #51). */
 type MyWeek = (rand: () => number) => readonly [number, number, number];
@@ -181,7 +198,10 @@ function playOut(
 /** Each-category leagues (issue #51): the categories a week adds to the record, and what a tied category is worth. */
 export interface OutlookEach { categories: number; tieValue: number }
 
-export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: WeekWin, seed = 1, each?: OutlookEach): OutlookOutput {
+/** Issue #77: the move scored again with the received players tagged OUT with no return date back on `out_a_month`. */
+export interface MoveIfOutAMonth { move: NonNullable<OutlookInput["move"]>; players: string[]; back_next_week: string; out_a_month: string }
+
+export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: WeekWin, seed = 1, each?: OutlookEach, opts?: { moveIfOutAMonth?: MoveIfOutAMonth }): OutlookOutput {
   if (!inp.record || ![inp.record.wins, inp.record.losses].every((x) => Number.isInteger(x) && x >= 0)) throw new Error("outlook.record needs whole wins and losses");
   if (!Array.isArray(inp.remaining) || inp.remaining.length === 0) throw new Error("outlook.remaining must list the weeks you still play (week_start, and the opponent's roster when known)");
   if (inp.remaining.length > 30) throw new Error("outlook.remaining has more than 30 weeks");
@@ -207,6 +227,7 @@ export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: Week
     per_week: base.per.map((x) => ({
       week_start: x.w.week_start, opponent: x.w.opponent && x.w.opponent.length > 0 ? "roster" : "typical",
       win_pct: Math.round(x.win * 100), tie_pct: Math.round(x.tie * 100), games_source: x.source, ...(x.incomplete ? { schedule_incomplete: true as const } : {}),
+      ...(x.current ? { current: x.current } : {}),
       ...(each && x.each ? { expected_categories: Math.round(x.each.score * 100) / 100, most_likely: x.each.results[0]?.[0] ?? "" } : {}),
     })),
     ...(each ? { each_category: { categories: each.categories, tie_value: each.tieValue } } : {}),
@@ -214,20 +235,35 @@ export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: Week
     final_wins_pct: finalWinsPct, ...(inp.playoffs.tiebreaker ? { tiebreaker: inp.playoffs.tiebreaker } : {}), assumptions,
   };
   if (inp.move) {
-    const mv = inp.move;
-    const drop = new Set([...(mv.drop ? [mv.drop] : []), ...(mv.give ?? [])].map((s) => s.toLowerCase()));
-    const next = [...roster.filter((p) => !drop.has(p.name.toLowerCase())), ...(mv.add ? [mv.add] : []), ...(mv.get ?? [])];
-    const m = sim(next);
-    const label = [mv.add ? `add ${mv.add.name}` : "", mv.drop ? `drop ${mv.drop}` : "", mv.give?.length ? `give ${mv.give.join(", ")}` : "", mv.get?.length ? `get ${mv.get.map((g) => g.name).join(", ")}` : ""].filter(Boolean).join(", ");
-    out.move = {
-      label, expected_final_wins: m.summary.expected_final_wins, delta_wins: Math.round((m.summary.expected_final_wins - base.summary.expected_final_wins) * 100) / 100,
-      ...(m.summary.expected_final_record ? { expected_final_record: m.summary.expected_final_record } : {}),
-      ...(m.summary.playoffs ? {
-        playoffs_make_pct: m.summary.playoffs.make_pct, title_pct: m.summary.playoffs.title_pct,
-        delta_playoff_points: Math.round((m.summary.playoffs.make_pct - base.summary.playoffs!.make_pct) * 10) / 10,
-        delta_title_points: Math.round((m.summary.playoffs.title_pct - base.summary.playoffs!.title_pct) * 10) / 10,
-      } : {}),
+    // Issue #79: a name or {name} for each player.
+    const norm = (mv: NonNullable<OutlookInput["move"]>) => ({
+      ...(mv.add !== undefined ? { add: refOf("outlook.move.add", mv.add) } : {}),
+      ...(mv.drop !== undefined ? { drop: nameOf("outlook.move.drop", mv.drop) } : {}),
+      ...(mv.give !== undefined ? { give: namesOf("outlook.move.give", mv.give) } : {}),
+      ...(mv.get !== undefined ? { get: refsOf("outlook.move.get", mv.get) } : {}),
+    });
+    const score = (raw: NonNullable<OutlookInput["move"]>) => {
+      const mv = norm(raw);
+      const drop = new Set([...(mv.drop ? [mv.drop] : []), ...(mv.give ?? [])].map((s) => s.toLowerCase()));
+      const next = [...roster.filter((p) => !drop.has(p.name.toLowerCase())), ...(mv.add ? [mv.add] : []), ...(mv.get ?? [])];
+      const m = sim(next).summary;
+      const label = [mv.add ? `add ${mv.add.name}` : "", mv.drop ? `drop ${mv.drop}` : "", mv.give?.length ? `give ${mv.give.join(", ")}` : "", mv.get?.length ? `get ${mv.get.map((g) => g.name).join(", ")}` : ""].filter(Boolean).join(", ");
+      return {
+        label, expected_final_wins: m.expected_final_wins, delta_wins: Math.round((m.expected_final_wins - base.summary.expected_final_wins) * 100) / 100,
+        ...(m.expected_final_record ? { expected_final_record: m.expected_final_record } : {}),
+        ...(m.playoffs ? {
+          playoffs_make_pct: m.playoffs.make_pct, title_pct: m.playoffs.title_pct,
+          delta_playoff_points: Math.round((m.playoffs.make_pct - base.summary.playoffs!.make_pct) * 10) / 10,
+          delta_title_points: Math.round((m.playoffs.title_pct - base.summary.playoffs!.title_pct) * 10) / 10,
+        } : {}),
+      };
     };
+    out.move = score(inp.move);
+    // Issue #77: a received player tagged OUT with no return date, out a month; your own roster as in the headline.
+    if (opts?.moveIfOutAMonth) {
+      const { label: _l, ...alt } = score(opts.moveIfOutAMonth.move);
+      out.move.if_out_a_month = { players: opts.moveIfOutAMonth.players, back_next_week: opts.moveIfOutAMonth.back_next_week, out_a_month: opts.moveIfOutAMonth.out_a_month, ...alt };
+    }
   }
   assumptions.push(
     `Each remaining week's win chance is the weekly simulation for your roster as it stands (${weeks} simulated weeks each): no future adds, drops, trades or injuries are assumed.`,

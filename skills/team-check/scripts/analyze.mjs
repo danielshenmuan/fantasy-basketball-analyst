@@ -6118,6 +6118,7 @@ function buildOutlookCard(o, inp, c) {
         opponent: name ?? (typical ? "Typical team" : "Opponent"),
         typical,
         win_pct: w.win_pct,
+        ...w.current ? { current: w.current } : {},
         tone: each && w.expected_categories !== undefined ? toneOf(Math.round(w.expected_categories / each.categories * 100)) : toneOf(w.win_pct),
         ...each && w.expected_categories !== undefined ? { expected_categories: w.expected_categories, categories: each.categories, most_likely: w.most_likely } : {}
       };
@@ -6153,13 +6154,17 @@ function buildOutlookCard(o, inp, c) {
     };
   }
   if (o.move) {
-    const m = o.move;
+    const rows = (m2) => ({
+      wins: { before: o.expected_final_wins, after: m2.expected_final_wins, delta: m2.delta_wins },
+      ...o.expected_final_record && m2.expected_final_record ? { records: { before: recordText(o.expected_final_record), after: recordText(m2.expected_final_record) } } : {},
+      ...o.playoffs && m2.playoffs_make_pct !== undefined ? { playoff: { before: o.playoffs.make_pct, after: m2.playoffs_make_pct, delta: m2.delta_playoff_points } } : {},
+      ...o.playoffs && m2.title_pct !== undefined ? { title: { before: o.playoffs.title_pct, after: m2.title_pct, delta: m2.delta_title_points } } : {}
+    });
+    const m = o.move, x = m.if_out_a_month;
     card.move = {
       label: m.label,
-      wins: { before: o.expected_final_wins, after: m.expected_final_wins, delta: m.delta_wins },
-      ...o.expected_final_record && m.expected_final_record ? { records: { before: recordText(o.expected_final_record), after: recordText(m.expected_final_record) } } : {},
-      ...o.playoffs && m.playoffs_make_pct !== undefined ? { playoff: { before: o.playoffs.make_pct, after: m.playoffs_make_pct, delta: m.delta_playoff_points } } : {},
-      ...o.playoffs && m.title_pct !== undefined ? { title: { before: o.playoffs.title_pct, after: m.title_pct, delta: m.delta_title_points } } : {}
+      ...rows(m),
+      ...x ? { out_a_month: { players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, ...rows(x) } } : {}
     };
   }
   return card;
@@ -6187,6 +6192,7 @@ var OUTLOOK_CSS = `
 .fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
 .fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
 .fa-card .fa-mv span:nth-child(3n){text-align:right}
+.fa-card .fa-mvh{font-size:13px;font-weight:500;margin-top:10px}
 `;
 function renderOutlookCard(card) {
   const h = card.header;
@@ -6210,16 +6216,65 @@ function renderOutlookCard(card) {
     const cats = card.weeks.some((w) => w.expected_categories !== undefined);
     html += `<div class="fa-rowlabel">${cats ? "Expected categories won each remaining matchup" : "Win chance each remaining matchup"}${typ ? " (in italics: a typical team, roster not read)" : ""}</div><div class="fa-weeks">${card.weeks.map((w) => {
       const dates = w.end > addDays(w.start, 6) ? `${short3(w.start)}–${short3(w.end)}` : short3(w.start);
-      return `<div class="fa-wk fa-wk-${w.tone}"><small>${dates}</small><span class="fa-opp${w.typical ? " fa-typ" : ""}" title="${esc2(w.opponent)}">${esc2(w.opponent)}</span><b>${w.expected_categories !== undefined ? `${w.expected_categories.toFixed(1)} of ${w.categories}` : `${w.win_pct}%`}</b></div>`;
+      const tag = w.current === "live" ? " · live" : w.current === "fresh" ? " · fresh week" : "";
+      return `<div class="fa-wk fa-wk-${w.tone}"><small>${dates}${tag}</small><span class="fa-opp${w.typical ? " fa-typ" : ""}" title="${esc2(w.opponent)}">${esc2(w.opponent)}</span><b>${w.expected_categories !== undefined ? `${w.expected_categories.toFixed(1)} of ${w.categories}` : `${w.win_pct}%`}</b></div>`;
     }).join("")}</div>`;
   }
   const m = card.move;
   if (m) {
     const row = (label, x, unit) => `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass2(x.delta)}">${signed(x.delta)}</span>`;
-    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div><div class="fa-mv">` + (m.playoff ? row("Playoff chance", m.playoff, "%") : "") + (m.records ? `<span>Projected record</span><span>${m.records.before} → ${m.records.after}</span><span class="${dirClass2(m.wins.delta)}">${signedWins(m.wins.delta)} category wins</span>` : row("Projected wins", m.wins, "")) + (m.title ? row("Title chance", m.title, "%") : "") + `</div></div>`;
+    const grid = (r) => `<div class="fa-mv">` + (r.playoff ? row("Playoff chance", r.playoff, "%") : "") + (r.records ? `<span>Projected record</span><span>${r.records.before} → ${r.records.after}</span><span class="${dirClass2(r.wins.delta)}">${signedWins(r.wins.delta)} category wins</span>` : row("Projected wins", r.wins, "")) + (r.title ? row("Title chance", r.title, "%") : "") + `</div>`;
+    const oa2 = m.out_a_month;
+    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div>` + (oa2 ? `<div class="fa-mvh">${esc2(oa2.players.join(", "))} back ${short3(oa2.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc2(oa2.players.join(", "))} out a month (back ${short3(oa2.return_date)})</div>${grid(oa2)}` : grid(m)) + `</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc2(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;
+}
+
+// src/refs.ts
+var isRef = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && typeof x.name === "string" && x.name.trim() !== "";
+function refOf(field, x) {
+  if (typeof x === "string" && x.trim() !== "")
+    return { name: x };
+  if (isRef(x))
+    return x;
+  throw new Error(`${field}: must be a name or {name}`);
+}
+function refsOf(field, x) {
+  if (!Array.isArray(x))
+    throw new Error(`${field}: must be a list of names or {name}`);
+  return x.map((v) => {
+    if (typeof v === "string" && v.trim() !== "")
+      return { name: v };
+    if (isRef(v))
+      return v;
+    throw new Error(`${field}: each item must be a name or {name}`);
+  });
+}
+var nameOf = (field, x) => refOf(field, x).name;
+var namesOf = (field, x) => refsOf(field, x).map((r) => r.name);
+function normalizeMoves(input) {
+  let out = input;
+  const t = input.trade;
+  if (t && (t.give !== undefined || t.get !== undefined))
+    out = { ...out, trade: { ...t, ...t.give !== undefined ? { give: refsOf("trade.give", t.give) } : {}, ...t.get !== undefined ? { get: refsOf("trade.get", t.get) } : {} } };
+  const w = input.waiver;
+  if (w && w.candidates !== undefined && Array.isArray(w.candidates))
+    out = { ...out, waiver: { ...w, candidates: refsOf("waiver.candidates", w.candidates) } };
+  const m = input.outlook?.move;
+  if (m !== undefined) {
+    if (typeof m !== "object" || m === null || Array.isArray(m))
+      throw new Error("outlook.move: must be an object with add/drop or give/get");
+    const mv = {
+      ...m,
+      ...m.add !== undefined ? { add: refOf("outlook.move.add", m.add) } : {},
+      ...m.drop !== undefined ? { drop: nameOf("outlook.move.drop", m.drop) } : {},
+      ...m.give !== undefined ? { give: namesOf("outlook.move.give", m.give) } : {},
+      ...m.get !== undefined ? { get: refsOf("outlook.move.get", m.get) } : {}
+    };
+    out = { ...out, outlook: { ...input.outlook, move: mv } };
+  }
+  return out;
 }
 
 // src/outlook.ts
@@ -6349,7 +6404,7 @@ function playOut(inp, chances2, playoffChances, runs, seed, each) {
     }
   };
 }
-function runOutlook(inp, roster, weekWin, seed = 1, each) {
+function runOutlook(inp, roster, weekWin, seed = 1, each, opts) {
   if (!inp.record || ![inp.record.wins, inp.record.losses].every((x) => Number.isInteger(x) && x >= 0))
     throw new Error("outlook.record needs whole wins and losses");
   if (!Array.isArray(inp.remaining) || inp.remaining.length === 0)
@@ -6388,6 +6443,7 @@ function runOutlook(inp, roster, weekWin, seed = 1, each) {
       tie_pct: Math.round(x.tie * 100),
       games_source: x.source,
       ...x.incomplete ? { schedule_incomplete: true } : {},
+      ...x.current ? { current: x.current } : {},
       ...each && x.each ? { expected_categories: Math.round(x.each.score * 100) / 100, most_likely: x.each.results[0]?.[0] ?? "" } : {}
     })),
     ...each ? { each_category: { categories: each.categories, tie_value: each.tieValue } } : {},
@@ -6397,23 +6453,36 @@ function runOutlook(inp, roster, weekWin, seed = 1, each) {
     assumptions
   };
   if (inp.move) {
-    const mv = inp.move;
-    const drop = new Set([...mv.drop ? [mv.drop] : [], ...mv.give ?? []].map((s) => s.toLowerCase()));
-    const next = [...roster.filter((p) => !drop.has(p.name.toLowerCase())), ...mv.add ? [mv.add] : [], ...mv.get ?? []];
-    const m = sim(next);
-    const label = [mv.add ? `add ${mv.add.name}` : "", mv.drop ? `drop ${mv.drop}` : "", mv.give?.length ? `give ${mv.give.join(", ")}` : "", mv.get?.length ? `get ${mv.get.map((g) => g.name).join(", ")}` : ""].filter(Boolean).join(", ");
-    out.move = {
-      label,
-      expected_final_wins: m.summary.expected_final_wins,
-      delta_wins: Math.round((m.summary.expected_final_wins - base.summary.expected_final_wins) * 100) / 100,
-      ...m.summary.expected_final_record ? { expected_final_record: m.summary.expected_final_record } : {},
-      ...m.summary.playoffs ? {
-        playoffs_make_pct: m.summary.playoffs.make_pct,
-        title_pct: m.summary.playoffs.title_pct,
-        delta_playoff_points: Math.round((m.summary.playoffs.make_pct - base.summary.playoffs.make_pct) * 10) / 10,
-        delta_title_points: Math.round((m.summary.playoffs.title_pct - base.summary.playoffs.title_pct) * 10) / 10
-      } : {}
+    const norm3 = (mv) => ({
+      ...mv.add !== undefined ? { add: refOf("outlook.move.add", mv.add) } : {},
+      ...mv.drop !== undefined ? { drop: nameOf("outlook.move.drop", mv.drop) } : {},
+      ...mv.give !== undefined ? { give: namesOf("outlook.move.give", mv.give) } : {},
+      ...mv.get !== undefined ? { get: refsOf("outlook.move.get", mv.get) } : {}
+    });
+    const score = (raw) => {
+      const mv = norm3(raw);
+      const drop = new Set([...mv.drop ? [mv.drop] : [], ...mv.give ?? []].map((s) => s.toLowerCase()));
+      const next = [...roster.filter((p) => !drop.has(p.name.toLowerCase())), ...mv.add ? [mv.add] : [], ...mv.get ?? []];
+      const m = sim(next).summary;
+      const label = [mv.add ? `add ${mv.add.name}` : "", mv.drop ? `drop ${mv.drop}` : "", mv.give?.length ? `give ${mv.give.join(", ")}` : "", mv.get?.length ? `get ${mv.get.map((g) => g.name).join(", ")}` : ""].filter(Boolean).join(", ");
+      return {
+        label,
+        expected_final_wins: m.expected_final_wins,
+        delta_wins: Math.round((m.expected_final_wins - base.summary.expected_final_wins) * 100) / 100,
+        ...m.expected_final_record ? { expected_final_record: m.expected_final_record } : {},
+        ...m.playoffs ? {
+          playoffs_make_pct: m.playoffs.make_pct,
+          title_pct: m.playoffs.title_pct,
+          delta_playoff_points: Math.round((m.playoffs.make_pct - base.summary.playoffs.make_pct) * 10) / 10,
+          delta_title_points: Math.round((m.playoffs.title_pct - base.summary.playoffs.title_pct) * 10) / 10
+        } : {}
+      };
     };
+    out.move = score(inp.move);
+    if (opts?.moveIfOutAMonth) {
+      const { label: _l, ...alt } = score(opts.moveIfOutAMonth.move);
+      out.move.if_out_a_month = { players: opts.moveIfOutAMonth.players, back_next_week: opts.moveIfOutAMonth.back_next_week, out_a_month: opts.moveIfOutAMonth.out_a_month, ...alt };
+    }
   }
   assumptions.push(`Each remaining week's win chance is the weekly simulation for your roster as it stands (${weeks} simulated weeks each): no future adds, drops, trades or injuries are assumed.`, `Season simulated ${runs} times with a fixed seed. Weeks with no schedule in the data use an average week of games and are marked "assumed".`);
   if (each) {
@@ -6459,7 +6528,8 @@ function check(input) {
   if (input.roster.length > 40)
     throw new Error("roster has more than 40 players");
 }
-function analyzeLeague(input, snapshotIn) {
+function analyzeLeague(inputIn, snapshotIn) {
+  const input = normalizeMoves(inputIn);
   check(input);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
@@ -6490,20 +6560,6 @@ function analyzeLeague(input, snapshotIn) {
   return out;
 }
 function outlookFor(input, snapshot) {
-  const weekWin = (weekStart, roster, opponent, weeks) => {
-    const o = analyzeLeague({
-      ...input,
-      outlook: undefined,
-      waiver: undefined,
-      trade: undefined,
-      leagues: 30,
-      roster,
-      basis_horizon: "rest_of_season",
-      il_returns: true,
-      matchup: { week_start: weekStart, weeks, ...opponent ? { opponent } : {}, ...input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {} }
-    }, snapshot);
-    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {}, ...o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {} };
-  };
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
   const seen = new Set;
   const remaining = (input.outlook.remaining ?? []).filter((w) => {
@@ -6513,19 +6569,48 @@ function outlookFor(input, snapshot) {
     seen.add(start);
     return true;
   });
+  const asOf0 = asOfOf(input, snapshot);
+  const first = remaining[0], firstP = first ? periodAt(first.week_start, periods) : undefined;
+  const current = first && firstP && firstP.start < asOf0 && asOf0 <= firstP.end ? first : undefined;
+  const sfIn = input.outlook.so_far;
+  const preAssume = [];
+  if (sfIn) {
+    if (!current)
+      preAssume.push(`outlook.so_far not used: the first week in outlook.remaining (${first?.week_start ?? "none"}) is not a matchup period under way on ${asOf0}.`);
+    else if (!current.opponent?.length)
+      throw new Error("outlook.so_far needs the current opponent's roster: outlook.remaining[0].opponent");
+  }
+  const weekWin = (weekStart, roster, opponent, weeks) => {
+    const isCurrent = current !== undefined && weekStart === current.week_start && Boolean(opponent?.length);
+    const live = isCurrent && sfIn ? sfIn : undefined;
+    const o = analyzeLeague({
+      ...input,
+      outlook: undefined,
+      waiver: undefined,
+      trade: undefined,
+      leagues: 30,
+      roster,
+      basis_horizon: "rest_of_season",
+      il_returns: true,
+      matchup: { week_start: weekStart, weeks, ...opponent ? { opponent } : {}, ...live ? { so_far: live } : {}, ...input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {} }
+    }, snapshot);
+    const cur = current !== undefined && weekStart === current.week_start ? { current: live && o.matchup.live_score !== "fresh-week" ? "live" : "fresh" } : {};
+    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {}, ...o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}, ...cur };
+  };
   const asOf = asOfOf(input, snapshot), backNext = nextMonday(asOf), backMonth = addDays(asOf, OUT_A_MONTH_DAYS);
   const noDate = (r) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
   const pin = (d) => (r) => noDate(r) ? { ...r, return_date: d } : r;
   const pinned = remaining.map((w) => w.opponent ? { ...w, opponent: w.opponent.map(pin(backNext)) } : w);
   const mv = input.outlook.move;
   const withMove = (d) => mv ? { ...mv, ...mv.add ? { add: pin(d)(mv.add) } : {}, ...mv.get ? { get: mv.get.map(pin(d)) } : {} } : undefined;
-  const outs = [...input.roster, ...mv?.add ? [mv.add] : [], ...mv?.get ?? []].filter(noDate).map((r) => r.name);
+  const outs = input.roster.filter(noDate).map((r) => r.name);
+  const received = [...mv?.add ? [mv.add] : [], ...mv?.get ?? []].filter(noDate).map((r) => r.name);
   const fmtEach = formatOf(input.league).each;
   const each = fmtEach ? { categories: input.league.categories ? parseCategories(input.league.categories).length : CATEGORIES.length, tieValue: fmtEach.tieValue } : undefined;
-  const run = (d) => runOutlook({ ...input.outlook, remaining: pinned, ...mv ? { move: withMove(d) } : {} }, input.roster.map(pin(d)), weekWin, input.seed ?? 1, each);
-  const out = run(backNext);
+  const out = runOutlook({ ...input.outlook, remaining: pinned, ...mv ? { move: withMove(backNext) } : {} }, input.roster.map(pin(backNext)), weekWin, input.seed ?? 1, each, received.length ? { moveIfOutAMonth: { move: withMove(backMonth), players: received, back_next_week: backNext, out_a_month: backMonth } } : undefined);
   if (outs.length) {
-    const alt = run(backMonth);
+    const { move: _m, ...noMove } = input.outlook;
+    const alt = runOutlook({ ...noMove, remaining: pinned }, input.roster.map(pin(backMonth)), weekWin, input.seed ?? 1, each);
     out.out_no_date = {
       players: outs,
       back_next_week: backNext,
@@ -6533,23 +6618,25 @@ function outlookFor(input, snapshot) {
       if_out_a_month: {
         expected_final_wins: alt.expected_final_wins,
         ...alt.expected_final_record ? { expected_final_record: alt.expected_final_record } : {},
-        ...alt.playoffs ? { playoffs_make_pct: alt.playoffs.make_pct, title_pct: alt.playoffs.title_pct } : {},
-        ...alt.move ? { move: alt.move } : {}
+        ...alt.playoffs ? { playoffs_make_pct: alt.playoffs.make_pct, title_pct: alt.playoffs.title_pct } : {}
       }
     };
     out.assumptions.unshift(`${outs.join(", ")} ${outs.length === 1 ? "is" : "are"} tagged OUT with no return date. The numbers above assume ${outs.length === 1 ? "him" : "them"} back next week (${backNext}); \`out_no_date.if_out_a_month\` plays the season out with ${outs.length === 1 ? "him" : "them"} out a month (back ${backMonth}). Both are assumptions; a return date in the request replaces them.`);
   }
+  if (received.length)
+    out.assumptions.unshift(`${received.join(", ")} (from the move) ${received.length === 1 ? "is" : "are"} tagged OUT with no return date. \`move\` assumes ${received.length === 1 ? "him" : "them"} back next week (${backNext}); \`move.if_out_a_month\` is the same move with ${received.length === 1 ? "him" : "them"} out a month (back ${backMonth}), your own roster as in the headline. Both are assumptions; a return date in the request replaces them.`);
+  out.assumptions.unshift(...preAssume);
   if (remaining.length < (input.outlook.remaining ?? []).length)
     out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
   const format = input.league.scoring ? "points" : `${input.league.categories?.length ?? 9} categories`;
   out.card = buildOutlookCard(out, { ...input.outlook, remaining }, { ...input.team_name ? { teamName: input.team_name } : {}, format, periods });
   const il = input.roster.filter((r) => r.status === "IL");
-  const nameOf = (r) => {
+  const nameOf2 = (r) => {
     const h = resolvePlayer(r.name, snapshot.players);
     return h.status === "matched" ? h.player.name : r.name;
   };
-  const backIL = il.filter((r) => !(outForSeason(r.injury) && !r.return_date)).map((r) => ({ name: nameOf(r), date: r.return_date ?? backNext, source: r.return_date ? "given" : "assumed" }));
-  const seasonOut = il.filter((r) => outForSeason(r.injury) && !r.return_date).map(nameOf);
+  const backIL = il.filter((r) => !(outForSeason(r.injury) && !r.return_date)).map((r) => ({ name: nameOf2(r), date: r.return_date ?? backNext, source: r.return_date ? "given" : "assumed" }));
+  const seasonOut = il.filter((r) => outForSeason(r.injury) && !r.return_date).map(nameOf2);
   if (backIL.length || seasonOut.length) {
     if (backIL.length)
       out.back_from_il = backIL;
@@ -7662,7 +7749,7 @@ function tradeWith(input, snapshot, st) {
   });
   const got = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);
   const ilFull = { you: [], other_team: [] };
-  const refOf = (refs) => {
+  const refOf2 = (refs) => {
     const by = new Map;
     for (const r of refs) {
       const h = resolvePlayer(r.name, snapshot.players);
@@ -7671,7 +7758,7 @@ function tradeWith(input, snapshot, st) {
     }
     return by;
   };
-  const giveRef = refOf(t.give), getRef = refOf(t.get);
+  const giveRef = refOf2(t.give), getRef = refOf2(t.get);
   const receive = (list, refs, ownRoster, sent, who) => {
     const slots = input.league.il_slots;
     const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));

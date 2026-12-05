@@ -40,7 +40,9 @@ export interface OutlookCard {
   /** One box per remaining matchup, in order. A two-week period is one box with both weeks' dates. */
   weeks: { start: string; end: string; opponent: string; typical: boolean; win_pct: number; tone: "win" | "loss" | "even";
     /** Each-category leagues (issue #51): expected categories won that week, of `categories`, and the most likely result. */
-    expected_categories?: number; categories?: number; most_likely?: string }[];
+    expected_categories?: number; categories?: number; most_likely?: string;
+    /** Issue #78: the matchup period under way: from the live score ("live") or from 0-0 ("fresh", shown "fresh week"). */
+    current?: "live" | "fresh" }[];
   /** `outlook.move`: before → after, with the engine's own deltas. */
   move?: {
     label: string;
@@ -49,6 +51,12 @@ export interface OutlookCard {
     records?: { before: string; after: string };
     playoff?: { before: number; after: number; delta: number };
     title?: { before: number; after: number; delta: number };
+    /**
+     * Issue #77: the move brings in a player tagged OUT with no return date. The rows above assume him back `back_next_week`;
+     * these, back `return_date` (out a month). Your own roster is as in the headline either way.
+     */
+    out_a_month?: { players: string[]; back_next_week: string; return_date: string; wins: { before: number; after: number; delta: number };
+      records?: { before: string; after: string }; playoff?: { before: number; after: number; delta: number }; title?: { before: number; after: number; delta: number } };
   };
   /** Issue #52: your players tagged OUT with no return date: the headline assumes them back next week; the same numbers with them out a month. */
   out_a_month?: { players: string[]; back_next_week: string; return_date: string; projected_wins: number; projected_record?: string; make_pct?: number; title_pct?: number };
@@ -111,7 +119,7 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
       const typical = w.opponent === "typical";
       return {
         start: w.week_start, end: periodAt(w.week_start, c.periods ?? []).end,
-        opponent: name ?? (typical ? "Typical team" : "Opponent"), typical, win_pct: w.win_pct,
+        opponent: name ?? (typical ? "Typical team" : "Opponent"), typical, win_pct: w.win_pct, ...(w.current ? { current: w.current } : {}),
         // Each category: the tone follows expected categories won against half of them.
         tone: each && w.expected_categories !== undefined ? toneOf(Math.round((w.expected_categories / each.categories) * 100)) : toneOf(w.win_pct),
         ...(each && w.expected_categories !== undefined ? { expected_categories: w.expected_categories, categories: each.categories, most_likely: w.most_likely } : {}),
@@ -141,13 +149,17 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
     };
   }
   if (o.move) {
-    const m = o.move;
-    card.move = {
-      label: m.label,
+    type R = { expected_final_wins: number; delta_wins: number; expected_final_record?: { wins: number; losses: number; ties: number }; playoffs_make_pct?: number; title_pct?: number; delta_playoff_points?: number; delta_title_points?: number };
+    const rows = (m: R) => ({
       wins: { before: o.expected_final_wins, after: m.expected_final_wins, delta: m.delta_wins },
       ...(o.expected_final_record && m.expected_final_record ? { records: { before: recordText(o.expected_final_record), after: recordText(m.expected_final_record) } } : {}),
       ...(o.playoffs && m.playoffs_make_pct !== undefined ? { playoff: { before: o.playoffs.make_pct, after: m.playoffs_make_pct, delta: m.delta_playoff_points! } } : {}),
       ...(o.playoffs && m.title_pct !== undefined ? { title: { before: o.playoffs.title_pct, after: m.title_pct, delta: m.delta_title_points! } } : {}),
+    });
+    const m = o.move, x = m.if_out_a_month;
+    card.move = {
+      label: m.label, ...rows(m),
+      ...(x ? { out_a_month: { players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, ...rows(x) } } : {}),
     };
   }
   return card;
@@ -178,6 +190,7 @@ const OUTLOOK_CSS = `
 .fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
 .fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
 .fa-card .fa-mv span:nth-child(3n){text-align:right}
+.fa-card .fa-mvh{font-size:13px;font-weight:500;margin-top:10px}
 `;
 
 /** The outlook card as a self-contained HTML fragment (one root element with scoped styles; no script, no external files). */
@@ -208,16 +221,22 @@ export function renderOutlookCard(card: OutlookCard): string {
     const cats = card.weeks.some((w) => w.expected_categories !== undefined);
     html += `<div class="fa-rowlabel">${cats ? "Expected categories won each remaining matchup" : "Win chance each remaining matchup"}${typ ? " (in italics: a typical team, roster not read)" : ""}</div><div class="fa-weeks">${card.weeks.map((w) => {
       const dates = w.end > addDays(w.start, 6) ? `${short(w.start)}–${short(w.end)}` : short(w.start);
-      return `<div class="fa-wk fa-wk-${w.tone}"><small>${dates}</small><span class="fa-opp${w.typical ? " fa-typ" : ""}" title="${esc(w.opponent)}">${esc(w.opponent)}</span><b>${w.expected_categories !== undefined ? `${w.expected_categories.toFixed(1)} of ${w.categories}` : `${w.win_pct}%`}</b></div>`;
+      const tag = w.current === "live" ? " · live" : w.current === "fresh" ? " · fresh week" : "";
+      return `<div class="fa-wk fa-wk-${w.tone}"><small>${dates}${tag}</small><span class="fa-opp${w.typical ? " fa-typ" : ""}" title="${esc(w.opponent)}">${esc(w.opponent)}</span><b>${w.expected_categories !== undefined ? `${w.expected_categories.toFixed(1)} of ${w.categories}` : `${w.win_pct}%`}</b></div>`;
     }).join("")}</div>`;
   }
   const m = card.move;
   if (m) {
     const row = (label: string, x: { before: number; after: number; delta: number }, unit: string) =>
       `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass(x.delta)}">${signed(x.delta)}</span>`;
-    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc(m.label)}</div><div class="fa-mv">` +
-      (m.playoff ? row("Playoff chance", m.playoff, "%") : "") +
-      (m.records ? `<span>Projected record</span><span>${m.records.before} → ${m.records.after}</span><span class="${dirClass(m.wins.delta)}">${signedWins(m.wins.delta)} category wins</span>` : row("Projected wins", m.wins, "")) + (m.title ? row("Title chance", m.title, "%") : "") + `</div></div>`;
+    type Rows = Pick<NonNullable<OutlookCard["move"]>, "wins" | "records" | "playoff" | "title">;
+    const grid = (r: Rows) => `<div class="fa-mv">` + (r.playoff ? row("Playoff chance", r.playoff, "%") : "") +
+      (r.records ? `<span>Projected record</span><span>${r.records.before} → ${r.records.after}</span><span class="${dirClass(r.wins.delta)}">${signedWins(r.wins.delta)} category wins</span>` : row("Projected wins", r.wins, "")) + (r.title ? row("Title chance", r.title, "%") : "") + `</div>`;
+    const oa = m.out_a_month;
+    // Issue #77: a received player OUT with no date: the move both ways, each under its own line.
+    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc(m.label)}</div>` + (oa
+      ? `<div class="fa-mvh">${esc(oa.players.join(", "))} back ${short(oa.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc(oa.players.join(", "))} out a month (back ${short(oa.return_date)})</div>${grid(oa)}`
+      : grid(m)) + `</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CARD_CSS.trim()}${TEAM_CARD_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;

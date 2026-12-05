@@ -30,6 +30,7 @@ import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardCon
 import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine, type DailyOutput, type IlInfo } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
+import { normalizeMoves } from "./refs";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
@@ -160,7 +161,7 @@ interface MoveCommon {
 }
 export interface WaiverInput extends MoveCommon {
   /** Available players to consider (names read from the league's free-agent list, with positions when the league has slots). */
-  candidates?: { name: string; positions?: string | string[]; injury?: string; return_date?: string }[];
+  candidates?: { name: string; positions?: string | string[]; injury?: string; return_date?: string }[]; // a bare name is also accepted (issue #79)
   /**
    * Instead of `candidates` (issue #48): the host's free-agent list read once per sort (each deciding category's stat, last 7 or
    * 15 days where the host has them, and percent rostered as a fallback). Merged by buildPool (pool.ts) into at most 60 candidates.
@@ -183,7 +184,7 @@ export interface WaiverInput extends MoveCommon {
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
   partner?: string;
-  /** Players you would give / get (names). Omit both to search offers. */
+  /** Players you would give / get: each a name or {name, ...} (issue #79). Omit both to search offers. */
   give?: PlayerRef[];
   get?: PlayerRef[];
   /** The other team's roster: needed to search offers and to score their side. */
@@ -545,7 +546,9 @@ function check(input: AnalyzeInput): void {
 }
 
 /** The entry point: the standard nine take the original path, any other category list goes to the any-category engine. */
-export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutput | AnyAnalyzeOutput | RotoOutput {
+export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutput | AnyAnalyzeOutput | RotoOutput {
+  // Issue #79: give / get / add / drop as a name or {name}, everywhere.
+  const input = normalizeMoves(inputIn);
   check(input);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
@@ -577,13 +580,6 @@ export function analyzeLeague(input: AnalyzeInput, snapshotIn: Snapshot): Analyz
 
 /** Rest of season and playoffs: each week's win chance from the weekly simulation, then the season played out (outlook.ts). */
 function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
-  const weekWin: WeekWin = (weekStart, roster, opponent, weeks) => {
-    const o = analyzeLeague({
-      ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season", il_returns: true,
-      matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
-    }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean; each_category_prob?: import("./matchup").EachCategoryResult } };
-    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}), ...(o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}) };
-  };
   // A two-week matchup period is one matchup (issue #43): a second listed week inside a period already listed is left out.
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
   const seen = new Set<string>();
@@ -593,6 +589,27 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
     seen.add(start);
     return true;
   });
+  // Issue #78: the matchup period under way (as_of inside it, after its first day) is scored from its live score, as the
+  // matchup does, when `outlook.so_far` is given; otherwise it is a fresh week, and the card says so.
+  const asOf0 = asOfOf(input, snapshot);
+  const first = remaining[0], firstP = first ? periodAt(first.week_start, periods) : undefined;
+  const current = first && firstP && firstP.start < asOf0 && asOf0 <= firstP.end ? first : undefined;
+  const sfIn = input.outlook!.so_far;
+  const preAssume: string[] = [];
+  if (sfIn) {
+    if (!current) preAssume.push(`outlook.so_far not used: the first week in outlook.remaining (${first?.week_start ?? "none"}) is not a matchup period under way on ${asOf0}.`);
+    else if (!current.opponent?.length) throw new Error("outlook.so_far needs the current opponent's roster: outlook.remaining[0].opponent");
+  }
+  const weekWin: WeekWin = (weekStart, roster, opponent, weeks) => {
+    const isCurrent = current !== undefined && weekStart === current.week_start && Boolean(opponent?.length);
+    const live = isCurrent && sfIn ? sfIn : undefined;
+    const o = analyzeLeague({
+      ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season", il_returns: true,
+      matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(live ? { so_far: live } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
+    }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean; each_category_prob?: import("./matchup").EachCategoryResult; live_score: LiveScore } };
+    const cur = current !== undefined && weekStart === current.week_start ? { current: live && o.matchup.live_score !== "fresh-week" ? "live" as const : "fresh" as const } : {};
+    return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}), ...(o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}), ...cur };
+  };
   // Issue #52: a player tagged OUT with no return date is pinned back next week (from today, not from each future week's start,
   // which would keep him out every week). Your own such players are also played out with them out a month, beside it.
   const asOf = asOfOf(input, snapshot), backNext = nextMonday(asOf), backMonth = addDays(asOf, OUT_A_MONTH_DAYS);
@@ -600,25 +617,32 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
   const noDate = (r: PlayerRef) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
   const pin = (d: string) => (r: PlayerRef): PlayerRef => (noDate(r) ? { ...r, return_date: d } : r);
   const pinned = remaining.map((w) => (w.opponent ? { ...w, opponent: w.opponent.map(pin(backNext)) } : w));
-  const mv = input.outlook!.move;
+  // Normalised by normalizeMoves (issue #79): add / get as objects, drop / give as names.
+  const mv = input.outlook!.move as { add?: PlayerRef; drop?: string; give?: string[]; get?: PlayerRef[] } | undefined;
   const withMove = (d: string): OutlookInput["move"] => (mv ? { ...mv, ...(mv.add ? { add: pin(d)(mv.add) } : {}), ...(mv.get ? { get: mv.get.map(pin(d)) } : {}) } : undefined);
-  const outs = [...input.roster, ...(mv?.add ? [mv.add] : []), ...(mv?.get ?? [])].filter(noDate).map((r) => r.name);
+  // Issue #77: your own players and the players the move brings in are two scenarios. Yours out a month is `out_no_date`
+  // (no move); a received player out a month is `move.if_out_a_month`, with your roster as in the headline.
+  const outs = input.roster.filter(noDate).map((r) => r.name);
+  const received = [...(mv?.add ? [mv.add] : []), ...(mv?.get ?? [])].filter(noDate).map((r) => r.name);
   const fmtEach = formatOf(input.league).each;
   const each = fmtEach ? { categories: input.league.categories ? parseCategories(input.league.categories).length : CATEGORIES.length, tieValue: fmtEach.tieValue } : undefined;
-  const run = (d: string) => runOutlook({ ...input.outlook!, remaining: pinned, ...(mv ? { move: withMove(d) } : {}) }, input.roster.map(pin(d)), weekWin, input.seed ?? 1, each);
-  const out = run(backNext);
+  const out = runOutlook({ ...input.outlook!, remaining: pinned, ...(mv ? { move: withMove(backNext) } : {}) }, input.roster.map(pin(backNext)), weekWin, input.seed ?? 1, each,
+    received.length ? { moveIfOutAMonth: { move: withMove(backMonth)!, players: received, back_next_week: backNext, out_a_month: backMonth } } : undefined);
   if (outs.length) {
-    const alt = run(backMonth);
+    const { move: _m, ...noMove } = input.outlook!;
+    const alt = runOutlook({ ...noMove, remaining: pinned }, input.roster.map(pin(backMonth)), weekWin, input.seed ?? 1, each);
     out.out_no_date = {
       players: outs, back_next_week: backNext, out_a_month: backMonth,
       if_out_a_month: {
         expected_final_wins: alt.expected_final_wins, ...(alt.expected_final_record ? { expected_final_record: alt.expected_final_record } : {}),
         ...(alt.playoffs ? { playoffs_make_pct: alt.playoffs.make_pct, title_pct: alt.playoffs.title_pct } : {}),
-        ...(alt.move ? { move: alt.move } : {}),
       },
     };
     out.assumptions.unshift(`${outs.join(", ")} ${outs.length === 1 ? "is" : "are"} tagged OUT with no return date. The numbers above assume ${outs.length === 1 ? "him" : "them"} back next week (${backNext}); \`out_no_date.if_out_a_month\` plays the season out with ${outs.length === 1 ? "him" : "them"} out a month (back ${backMonth}). Both are assumptions; a return date in the request replaces them.`);
   }
+  if (received.length)
+    out.assumptions.unshift(`${received.join(", ")} (from the move) ${received.length === 1 ? "is" : "are"} tagged OUT with no return date. \`move\` assumes ${received.length === 1 ? "him" : "them"} back next week (${backNext}); \`move.if_out_a_month\` is the same move with ${received.length === 1 ? "him" : "them"} out a month (back ${backMonth}), your own roster as in the headline. Both are assumptions; a return date in the request replaces them.`);
+  out.assumptions.unshift(...preAssume);
   if (remaining.length < (input.outlook!.remaining ?? []).length)
     out.assumptions.unshift(`Matchup periods longer than a week count as one matchup: ${(input.outlook!.remaining ?? []).length - remaining.length} listed week(s) inside one were left out.`);
   const format = input.league.scoring ? "points" : `${input.league.categories?.length ?? 9} categories`;
