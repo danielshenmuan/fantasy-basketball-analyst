@@ -1,3 +1,4 @@
+import { ilFullNote } from "./ilroom";
 import { addDays, gameWeights } from "./availability";
 import type { LiveScore } from "./banked";
 import type { DailyOutput } from "./daily";
@@ -618,6 +619,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   // Issue #72: the side left with an open roster spot.
   if (you.roster_rule?.filled) notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled) notes.push("Their open roster spot: valued as a streaming spot.");
+  if (o.il_full?.you?.length) notes.push(ilFullNote(o.il_full.you));
   if (o.veto_note) notes.push(o.veto_note.text);
   for (const l of o.low_confidence ?? []) notes.push(`${l}.`);
   if (you.empty_slots?.length) notes.push(`After the trade nobody on your roster can fill your ${you.empty_slots.join(", ")} slot${you.empty_slots.length === 1 ? "" : "s"}.`);

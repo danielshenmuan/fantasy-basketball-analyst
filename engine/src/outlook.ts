@@ -68,6 +68,8 @@ export interface OutlookOutput extends OutlookSummary {
   /** Chance of each final regular-season win total. */
   final_wins_pct: Record<string, number>;
   move?: OutlookMoveResult & { label: string;
+    /** Issue #80: received players OUT or IL with every IL slot taken: counted in an active roster spot, as in a trade. */
+    il_full?: string[];
     /**
      * Issue #77: the move brings in a player tagged OUT with no return date. The numbers above assume him back next week
      * (`back_next_week`); these, back on `out_a_month`. Your own roster is as in the headline either way.

@@ -3,6 +3,30 @@
 // src/cli.ts
 import { readFileSync, writeFileSync } from "node:fs";
 
+// src/ilroom.ts
+function placeReceived(list, ownRoster, sentIL, league) {
+  const slots = league.il_slots;
+  const ok = new Set((league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
+  let used = ownRoster.filter((r) => r.status === "IL").length - sentIL;
+  const full = [];
+  const il = list.map((e) => {
+    const wasIL = e.ref?.status === "IL";
+    if (!e.out && !wasIL)
+      return false;
+    if (!wasIL && !ok.has((e.ref?.injury ?? "").trim().toUpperCase()))
+      return false;
+    if (slots === undefined ? wasIL : used < slots) {
+      used++;
+      return true;
+    }
+    if (slots !== undefined)
+      full.push(e.name);
+    return false;
+  });
+  return { il, full };
+}
+var ilFullNote = (names) => `IL full: you'd need to free a spot for ${names.join(", ")}.`;
+
 // src/types.ts
 var CATEGORIES = ["PTS", "REB", "AST", "STL", "BLK", "3PM", "FG%", "FT%", "TO"];
 
@@ -1348,6 +1372,8 @@ function buildTradeCard(o, c) {
     notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled)
     notes.push("Their open roster spot: valued as a streaming spot.");
+  if (o.il_full?.you?.length)
+    notes.push(ilFullNote(o.il_full.you));
   if (o.veto_note)
     notes.push(o.veto_note.text);
   for (const l of o.low_confidence ?? [])
@@ -6164,6 +6190,7 @@ function buildOutlookCard(o, inp, c) {
     card.move = {
       label: m.label,
       ...rows(m),
+      ...m.il_full?.length ? { il_full: ilFullNote(m.il_full) } : {},
       ...x ? { out_a_month: { players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, ...rows(x) } } : {}
     };
   }
@@ -6192,6 +6219,7 @@ var OUTLOOK_CSS = `
 .fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
 .fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
 .fa-card .fa-mv span:nth-child(3n){text-align:right}
+.fa-card .fa-mvnote{margin:8px 0 0}
 .fa-card .fa-mvh{font-size:13px;font-weight:500;margin-top:10px}
 `;
 function renderOutlookCard(card) {
@@ -6225,7 +6253,7 @@ function renderOutlookCard(card) {
     const row = (label, x, unit) => `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass2(x.delta)}">${signed(x.delta)}</span>`;
     const grid = (r) => `<div class="fa-mv">` + (r.playoff ? row("Playoff chance", r.playoff, "%") : "") + (r.records ? `<span>Projected record</span><span>${r.records.before} → ${r.records.after}</span><span class="${dirClass2(r.wins.delta)}">${signedWins(r.wins.delta)} category wins</span>` : row("Projected wins", r.wins, "")) + (r.title ? row("Title chance", r.title, "%") : "") + `</div>`;
     const oa2 = m.out_a_month;
-    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div>` + (oa2 ? `<div class="fa-mvh">${esc2(oa2.players.join(", "))} back ${short3(oa2.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc2(oa2.players.join(", "))} out a month (back ${short3(oa2.return_date)})</div>${grid(oa2)}` : grid(m)) + `</div>`;
+    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div>` + (oa2 ? `<div class="fa-mvh">${esc2(oa2.players.join(", "))} back ${short3(oa2.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc2(oa2.players.join(", "))} out a month (back ${short3(oa2.return_date)})</div>${grid(oa2)}` : grid(m)) + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc2(m.il_full)}</div>` : "") + `</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc2(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;
@@ -6601,7 +6629,28 @@ function outlookFor(input, snapshot) {
   const noDate = (r) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
   const pin = (d) => (r) => noDate(r) ? { ...r, return_date: d } : r;
   const pinned = remaining.map((w) => w.opponent ? { ...w, opponent: w.opponent.map(pin(backNext)) } : w);
-  const mv = input.outlook.move;
+  const mv0 = input.outlook.move;
+  let ilFullMove = [];
+  const mv = (() => {
+    if (!mv0 || !mv0.add && !mv0.get?.length)
+      return mv0;
+    const recv = [...mv0.add ? [mv0.add] : [], ...mv0.get ?? []];
+    const sentNames = new Set([...mv0.drop ? [mv0.drop] : [], ...mv0.give ?? []].map((x) => x.toLowerCase()));
+    const sentIL = input.roster.filter((r) => r.status === "IL" && sentNames.has(r.name.toLowerCase())).length;
+    const p = placeReceived(recv.map((r) => ({ name: r.name, ref: r, out: Boolean(availabilityFromHost(r.status === "IL" && !r.injury ? "OUT" : r.injury, r.return_date, asOf0, null).av) })), input.roster, sentIL, input.league);
+    ilFullMove = p.full;
+    const place = (r, i) => {
+      if (p.il[i])
+        return { ...r, status: "IL" };
+      if (r.status === "IL") {
+        const { status: _s, ...rest } = r;
+        return rest.injury ? rest : { ...rest, injury: "OUT" };
+      }
+      return r;
+    };
+    const nAdd = mv0.add ? 1 : 0;
+    return { ...mv0, ...mv0.add ? { add: place(mv0.add, 0) } : {}, ...mv0.get ? { get: mv0.get.map((g, i) => place(g, nAdd + i)) } : {} };
+  })();
   const withMove = (d) => mv ? { ...mv, ...mv.add ? { add: pin(d)(mv.add) } : {}, ...mv.get ? { get: mv.get.map(pin(d)) } : {} } : undefined;
   const outs = input.roster.filter(noDate).map((r) => r.name);
   const received = [...mv?.add ? [mv.add] : [], ...mv?.get ?? []].filter(noDate).map((r) => r.name);
@@ -6622,6 +6671,10 @@ function outlookFor(input, snapshot) {
       }
     };
     out.assumptions.unshift(`${outs.join(", ")} ${outs.length === 1 ? "is" : "are"} tagged OUT with no return date. The numbers above assume ${outs.length === 1 ? "him" : "them"} back next week (${backNext}); \`out_no_date.if_out_a_month\` plays the season out with ${outs.length === 1 ? "him" : "them"} out a month (back ${backMonth}). Both are assumptions; a return date in the request replaces them.`);
+  }
+  if (ilFullMove.length && out.move) {
+    out.move.il_full = ilFullMove;
+    out.assumptions.unshift(`${ilFullNote(ilFullMove)} Your injured-list slots are all taken, so with the move ${ilFullMove.length === 1 ? "he is" : "they are"} counted in an active roster spot.`);
   }
   if (received.length)
     out.assumptions.unshift(`${received.join(", ")} (from the move) ${received.length === 1 ? "is" : "are"} tagged OUT with no return date. \`move\` assumes ${received.length === 1 ? "him" : "them"} back next week (${backNext}); \`move.if_out_a_month\` is the same move with ${received.length === 1 ? "him" : "them"} out a month (back ${backMonth}), your own roster as in the headline. Both are assumptions; a return date in the request replaces them.`);
@@ -7760,24 +7813,9 @@ function tradeWith(input, snapshot, st) {
   };
   const giveRef = refOf2(t.give), getRef = refOf2(t.get);
   const receive = (list, refs, ownRoster, sent, who) => {
-    const slots = input.league.il_slots;
-    const ok = new Set((input.league.il_eligible_statuses ?? []).map((x) => x.trim().toUpperCase()));
-    let used = ownRoster.filter((r) => r.status === "IL").length - sent.filter((e) => e.il).length;
-    return list.map((e) => {
-      const r = refs.get(e.id);
-      const wasIL = r?.status === "IL";
-      if (!e.avail && !wasIL)
-        return { ...e, il: false };
-      if (!wasIL && !ok.has((r?.injury ?? "").trim().toUpperCase()))
-        return { ...e, il: false };
-      if (slots === undefined ? wasIL : used < slots) {
-        used++;
-        return { ...e, il: true };
-      }
-      if (slots !== undefined)
-        ilFull[who].push(e.name);
-      return { ...e, il: false };
-    });
+    const p = placeReceived(list.map((e) => ({ name: e.name, out: Boolean(e.avail), ...refs.get(e.id) ? { ref: refs.get(e.id) } : {} })), ownRoster, sent.filter((e) => e.il).length, input.league);
+    ilFull[who].push(...p.full);
+    return list.map((e, i) => ({ ...e, il: p.il[i] }));
   };
   const get = receive(got, getRef, input.roster, given, "you");
   const giveToThem = receive(given, giveRef, t.other_roster ?? [], got, "other_team");
@@ -7818,7 +7856,7 @@ function tradeWith(input, snapshot, st) {
   if (ilFull.you.length || ilFull.other_team.length) {
     out.il_full = { ...ilFull.you.length ? { you: ilFull.you } : {}, ...ilFull.other_team.length ? { other_team: ilFull.other_team } : {} };
     if (ilFull.you.length)
-      out.assumptions.unshift(`IL full: you'd need to free a spot for ${ilFull.you.join(", ")}. Your injured-list slots are all taken, so ${ilFull.you.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and your lowest-valued player is left off (see `you.roster_rule`)" : ""}.`);
+      out.assumptions.unshift(`${ilFullNote(ilFull.you)} Your injured-list slots are all taken, so ${ilFull.you.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and your lowest-valued player is left off (see `you.roster_rule`)" : ""}.`);
     if (ilFull.other_team.length)
       out.assumptions.unshift(`IL full for the other team: they'd need to free a spot for ${ilFull.other_team.join(", ")}, so ${ilFull.other_team.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and their lowest-valued player is left off (see `other_team.roster_rule`)" : ""}.`);
   }

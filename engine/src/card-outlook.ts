@@ -1,5 +1,6 @@
 import { CARD_CSS, TBD_NOTE, TEAM_CARD_CSS, signed, signedWins, toneOf } from "./card";
 import { addDays } from "./availability";
+import { ilFullNote } from "./ilroom";
 import { periodAt, type MatchupPeriod } from "./period";
 import type { OutlookInput, OutlookOutput } from "./outlook";
 
@@ -55,6 +56,8 @@ export interface OutlookCard {
      * Issue #77: the move brings in a player tagged OUT with no return date. The rows above assume him back `back_next_week`;
      * these, back `return_date` (out a month). Your own roster is as in the headline either way.
      */
+    /** Issue #80: the trade card's IL-full line. */
+    il_full?: string;
     out_a_month?: { players: string[]; back_next_week: string; return_date: string; wins: { before: number; after: number; delta: number };
       records?: { before: string; after: string }; playoff?: { before: number; after: number; delta: number }; title?: { before: number; after: number; delta: number } };
   };
@@ -158,7 +161,7 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
     });
     const m = o.move, x = m.if_out_a_month;
     card.move = {
-      label: m.label, ...rows(m),
+      label: m.label, ...rows(m), ...(m.il_full?.length ? { il_full: ilFullNote(m.il_full) } : {}),
       ...(x ? { out_a_month: { players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, ...rows(x) } } : {}),
     };
   }
@@ -190,6 +193,7 @@ const OUTLOOK_CSS = `
 .fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
 .fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
 .fa-card .fa-mv span:nth-child(3n){text-align:right}
+.fa-card .fa-mvnote{margin:8px 0 0}
 .fa-card .fa-mvh{font-size:13px;font-weight:500;margin-top:10px}
 `;
 
@@ -236,7 +240,7 @@ export function renderOutlookCard(card: OutlookCard): string {
     // Issue #77: a received player OUT with no date: the move both ways, each under its own line.
     html += `<div class="fa-move"><div class="fa-label">With the move: ${esc(m.label)}</div>` + (oa
       ? `<div class="fa-mvh">${esc(oa.players.join(", "))} back ${short(oa.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc(oa.players.join(", "))} out a month (back ${short(oa.return_date)})</div>${grid(oa)}`
-      : grid(m)) + `</div>`;
+      : grid(m)) + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc(m.il_full)}</div>` : "") + `</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CARD_CSS.trim()}${TEAM_CARD_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;
