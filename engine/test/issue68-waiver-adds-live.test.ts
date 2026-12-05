@@ -39,3 +39,45 @@ describe("issue #68: a live score the waiver numbers do not start from", () => {
     expect(o.waiver!.card!.notes).not.toContain(FRESH_PERIOD);
   }, 60000);
 });
+
+describe("issue #68: live waiver, two numbers per move", () => {
+  // Thursday of the week (day 3): Mon-Wed already played and banked.
+  const req = (extra: object = {}) => ({
+    league, roster: mine.map(ref), as_of: day(3), team_name: "Downtown Splash",
+    waiver: { ...waiver, horizon_weeks: 1, top: 4, ...extra },
+    matchup: { week_start: day(0), weeks: 300, lineup_slots: 10, opponent: other.map(ref), so_far: { you: banked, opponent: banked, games_left }, daily: {} },
+  });
+  const o = analyze(req() as never, snapshot);
+  const w = o.waiver!;
+  test("the same baseline in waiver and matchup", () => {
+    expect(w.this_matchup_baseline!.expected_categories).toBe(o.matchup!.daily!.each_category!.expected_categories_won);
+    expect(w.this_matchup_baseline!.week_win_pct).toBe(o.matchup!.daily!.baseline_week_win_pct);
+  }, 120000);
+  test("this matchup counts only games from as_of, and equals the streaming number for the same move", () => {
+    expect(w.moves.length).toBeGreaterThan(0);
+    for (const m of w.moves) {
+      const t = m.this_matchup!;
+      expect(t.days_played.every((d) => d >= day(3))).toBe(true);
+      expect(t.games).toBe(t.days_played.length);
+      const s = analyze({ ...req(), waiver: undefined, matchup: { ...req().matchup, daily: { stream: { candidates: [{ name: m.add }], droppable: m.drop ? [m.drop] : [], ...(m.drop ? {} : { open_spot: true }) } } } } as never, snapshot)
+        .matchup!.daily!.streaming!.moves.find((x) => x.add === m.add && x.drop === m.drop)!;
+      expect(t.delta_categories).toBe(s.delta_categories!);
+      expect(t.delta_points).toBe(s.delta_points);
+      expect(t.games).toBe(s.days_played.length);
+    }
+  }, 300000);
+  test("the move's own number covers the weeks after this matchup", () => {
+    expect(w.weeks_used[0]! > day(6)).toBe(true);
+    expect(w.card!.header.horizon).toBe("next week");
+    expect(w.card!.notes).not.toContain(FRESH_PERIOD);
+    const html = renderWaiverCard(w.card!);
+    expect(html).toContain("This matchup now");
+    expect(html).toContain(`This matchup <b`);
+    expect(html).toContain("Category wins added, next matchup");
+  }, 120000);
+  test("rank_by this_matchup orders by this matchup's number", () => {
+    const r = analyze(req({ rank_by: "this_matchup" }) as never, snapshot).waiver!;
+    const d = r.moves.map((m) => m.this_matchup!.delta_categories!);
+    expect(d).toEqual([...d].sort((a, b) => b - a));
+  }, 120000);
+});

@@ -9,6 +9,7 @@ import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { periodOver } from "./periodover";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { gtdChecks, type GtdCheck } from "./gtd";
+import { liveBaseline, liveMoveInput, thisMatchupOf, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
@@ -27,7 +28,7 @@ import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-stream
 import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
 import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { buildWaiverCard } from "./card-waiver";
-import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine, type IlInfo } from "./daily";
+import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, type DailyEngine, type DailyOutput, type IlInfo } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { resolveSide, type SideResult } from "./sideutil";
@@ -173,6 +174,11 @@ export interface WaiverInput extends MoveCommon {
   il_open?: number;
   /** How many moves to return. Default 8. */
   top?: number;
+  /**
+   * Issue #68, live waiver only: "horizon" (default) ranks the moves by the weeks after this matchup; "this_matchup" by this
+   * matchup's number, when the user asks about this matchup only.
+   */
+  rank_by?: "horizon" | "this_matchup";
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -228,9 +234,16 @@ export interface WaiverOutput {
     expected_week_points_delta?: number;
     /** When you stated a punt: this move's week win chance and change with the punted categories counted as lost, and the change in each category not punted. */
     punt_fit?: { week_win_pct: number; delta_points: number; categories_delta_points: MoveCategoryDelta };
+    /** Issue #68: this matchup on the live model, the streaming plan's number for the same move (live score, real opponent, games from as_of). */
+    this_matchup?: ThisMatchup;
   } & Partial<EachMoveFields>)[];
   /** When you stated a punt: the categories, and the week win chance as it stands with them counted as lost every week. Moves are still ranked on the overall numbers. */
   punt_fit?: { punted: string[]; baseline_week_win_pct: number };
+  /**
+   * Issue #68: with a live score (`matchup.so_far`) and daily lineups, the live matchup as it stands (the matchup's own daily
+   * numbers). Each move's `this_matchup` is measured against it; the move's other numbers cover the weeks after this matchup.
+   */
+  this_matchup_baseline?: ThisMatchupBaseline;
   /**
    * Candidates not ranked. This is a limit of the model, not a verdict on the player: it counts only the best
    * `lineup_slots` players each week and treats everyone else as sitting all week; it does not model days when starters are off.
@@ -705,7 +718,10 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const ranking = CATEGORIES.map((c) => ({ category: c, band: result.categories[c].band, percentile: Math.round(result.categories[c].percentile) }))
     .sort((a, b) => b.percentile - a.percentile);
   const matchup = input.matchup ? runMatchup(input, snapshot, reference, currentSeason, baseline, names) : undefined;
-  const waiver = input.waiver ? runWaiver(input, snapshot, reference, currentSeason, baseline, matchup?.category_status?.categories) : undefined;
+  // Issue #68: with a live score and daily lineups, each waiver move also gets this matchup's number from the streaming model.
+  const live = input.waiver && matchup ? liveWaiverOf(input, matchup, (add, drop) =>
+    thisMatchupOf(runMatchup(liveMoveInput(input, add, drop), snapshot, reference, currentSeason, baseline, [], true).daily, add.name, drop)) : undefined;
+  const waiver = input.waiver ? runWaiver(input, snapshot, reference, currentSeason, baseline, matchup?.category_status?.categories, live) : undefined;
   const trade = input.trade ? runTrade(input, snapshot, reference, currentSeason, baseline) : undefined;
   return {
     ...result,
@@ -1333,14 +1349,28 @@ export function parsePunt(punt: unknown, codes: readonly string[], pointsLeague 
   return codes.filter((c) => mapped.includes(c));
 }
 /** Each-category leagues (issue #51): a stated punt changes nothing in the ranking; it is a category you expect to lose. */
+/** Issue #68. */
+export const LIVE_WAIVER_NOTE = "Two numbers per move, never blended: `this_matchup` is this matchup on the live score (the streaming plan's number for the same move, games from as_of only); the other numbers cover the weeks after this matchup, against typical opponents.";
 export const EACH_PUNT_NOTE = "In this league every category is its own win or loss, so a punted category is one you expect to lose: no separate punt fit is given. Each move's change in every category is listed (`categories_delta`), the punted ones included.";
 const puntNote = (punted: string[]): string =>
   `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
 
-function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, status?: CategoryStatus[]): WaiverOutput {
+function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>, status?: CategoryStatus[], live?: LiveWaiver): WaiverOutput {
   const w = input.waiver!;
   checkWaiverCandidates(w);
-  return waiverWith(input, snapshot, moveSetup(input, w, snapshot, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status);
+  // Issue #68: live, the waiver's own numbers cover the weeks after this matchup (this matchup's number comes from `live`).
+  const snap = live ? afterMatchup(snapshot, live.periodEnd) : snapshot;
+  return waiverWith(input, snapshot, moveSetup(input, w, snap, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status, live);
+}
+
+/**
+ * Issue #68: the live waiver, when the matchup ran with a counted live score and a daily section (a daily-lock league with a
+ * schedule). `score` re-runs that matchup with one move as the only streaming option.
+ */
+export function liveWaiverOf(input: AnalyzeInput, m: { so_far_counted: boolean; daily?: DailyOutput; week_start: string | null; matchup_period?: { end: string } }, score: LiveWaiver["score"]): LiveWaiver | undefined {
+  const base = liveBaseline(m.daily);
+  if (!m.so_far_counted || !base || !m.week_start || input.league.lineup_lock === "weekly") return undefined;
+  return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score };
 }
 
 const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
@@ -1420,7 +1450,7 @@ export function checkWaiverCandidates(w: WaiverInput): void {
 }
 
 /** The waiver ranking for a prepared environment (shared by the nine-category and any-category paths). */
-export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup, status?: CategoryStatus[]): WaiverOutput {
+export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup, status?: CategoryStatus[], live?: LiveWaiver): WaiverOutput {
   const w = input.waiver!;
   const names: NameResult[] = [];
   const notes: string[] = [];
@@ -1525,6 +1555,20 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
     names, assumptions: [...st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
+  if (live) {
+    // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
+    out.this_matchup_baseline = live.baseline;
+    for (let i = 0; i < out.moves.length; i++) {
+      const e = moves[i]!.add;
+      const t = live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, out.moves[i]!.drop);
+      if (t) out.moves[i]!.this_matchup = t;
+    }
+    if (w.rank_by === "this_matchup") {
+      const key = (m: WaiverOutput["moves"][number]) => (m.this_matchup ? (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) : -Infinity);
+      out.moves.sort((a, b) => key(b) - key(a));
+    }
+    out.assumptions.unshift(LIVE_WAIVER_NOTE);
+  }
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked) n.explanation = eachWording(n.explanation);
@@ -1533,7 +1577,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   out.card = buildWaiverCard(out, {
     categoryOrder: [...(st.env.engine?.codes ?? CATEGORIES)], points: Boolean(input.league.scoring), daily: st.env.weeks.some((w) => w.daily), each: Boolean(each),
     teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1),
-    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}), ...(input.matchup?.so_far ? { liveScore: true } : {}), ...(eachPunt ? { eachPunt } : {}),
+    leftOut: leftOutWarnings([names]).map((x) => x.replace(/^WARNING: /, "")), ...(status ? { status } : {}), ...(live ? { live: true } : input.matchup?.so_far ? { liveScore: true } : {}), ...(eachPunt ? { eachPunt } : {}),
   });
   const streaming_card = buildWaiverStreamingCard(out, { teamName: input.team_name, periodWeeks: st.env.weeks.map((w) => w.periodWeeks ?? 1), each: Boolean(each), ...(eachPunt ? { eachPunt } : {}) });
   if (streaming_card) out.streaming_card = streaming_card;
