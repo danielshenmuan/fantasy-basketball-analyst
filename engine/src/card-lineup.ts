@@ -28,7 +28,11 @@ export interface LineupCard {
   /** Counted games over the days shown. */
   counted_total: number;
   /** Only when a lineup set on the site was sent: games your lineup plays as set vs the best lineup each day (the engine's `set_vs_best`). */
-  set_vs_best?: { games_as_set: number; games_best: number };
+  set_vs_best?: {
+    games_as_set: number; games_best: number;
+    /** Each-category leagues (issue #92): expected categories won as set vs with your best lineup each day (the opponent as set). */
+    expected_categories_as_set?: number; expected_categories_best?: number;
+  };
   /** The states that appear on this card, for the legend (in a fixed order); `set` when any cell is in a set lineup. */
   legend: (LineupCell["state"] | "set")[];
   /** Only warnings that change what a number means. */
@@ -65,7 +69,12 @@ export function buildLineupCard(d: DailyOutput, c: LineupCardContext): LineupCar
       slots: typeof c.slots === "number" ? `${c.slots} counted slots` : c.slots.join(" "),
     },
     days, rows, counted_by_day, counted_total: counted_by_day.reduce((t, x) => t + x, 0),
-    ...(d.set_vs_best ? { set_vs_best: { games_as_set: d.set_vs_best.you.games_as_set, games_best: d.set_vs_best.you.games_best } } : {}),
+    ...(d.set_vs_best ? { set_vs_best: {
+      games_as_set: d.set_vs_best.you.games_as_set, games_best: d.set_vs_best.you.games_best,
+      ...(d.set_vs_best.as_set_expected_categories !== undefined && d.set_vs_best.your_best_expected_categories !== undefined
+        ? { expected_categories_as_set: d.set_vs_best.as_set_expected_categories, expected_categories_best: d.set_vs_best.your_best_expected_categories }
+        : {}),
+    } } : {}),
     legend: ORDER.filter((s) => seen.has(s)),
     notes,
   };
@@ -108,6 +117,8 @@ export function renderLineupCard(card: LineupCard): string {
   let html = `<div class="fa-head"><span>${esc(h.team)} · ${title}</span><span class="fa-pill">${esc(h.slots)}</span></div>`;
   const sub = [`<span>Counted games <b>${num(card.counted_total)}</b></span>`];
   if (card.set_vs_best && card.set_vs_best.games_as_set !== card.set_vs_best.games_best) sub.push(`<span>Games as set <b>${num(card.set_vs_best.games_as_set)}</b>, with the best lineup each day <b>${num(card.set_vs_best.games_best)}</b></span>`);
+  const sv = card.set_vs_best;
+  if (sv?.expected_categories_as_set !== undefined && sv.expected_categories_best !== undefined && sv.expected_categories_as_set !== sv.expected_categories_best) sub.push(`<span>Expected categories as set <b>${num(sv.expected_categories_as_set)}</b>, with the best lineup each day <b>${num(sv.expected_categories_best)}</b></span>`);
   html += `<div class="fa-sub" style="margin-bottom:0">${sub.join("")}</div>`;
   const n = card.days.length, size = BLOCK(n), compact = size > 7;
   for (let s = 0; s < n; s += size) {

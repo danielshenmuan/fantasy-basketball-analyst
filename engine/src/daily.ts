@@ -329,6 +329,13 @@ export interface SetVsBest {
   your_best_week_win_pct: number;
   /** Both sides at their best each day. */
   best_week_win_pct: number;
+  /**
+   * Each-category leagues (issue #92): expected categories won in the same simulated weeks, as set, your best, both best. The
+   * numbers to quote there: the week win chances read 0% or 99% in a lopsided week and hide what a lineup mistake costs.
+   */
+  as_set_expected_categories?: number;
+  your_best_expected_categories?: number;
+  best_expected_categories?: number;
   /** Games your lineup plays in the days modelled: as set vs best. */
   you: { games_as_set: number; games_best: number };
   /** The same for the opponent, when his roster was given. */
@@ -599,9 +606,10 @@ export function runDaily<T>(
       mySet.clear(); oppSet.clear();
       if (keepMine) for (const [k, v] of savedMy) mySet.set(k, v);
       if (keepOpp) for (const [k, v] of savedOpp) oppSet.set(k, v);
-      return evaluate(base, a.weeks, fullGamesOf(), oppFielded()).win;
+      return evaluate(base, a.weeks, fullGamesOf(), oppFielded()).outcome;
     };
-    const asSet = winWith(true, true), yourBest = winWith(false, true), best = winWith(false, false);
+    const asSetO = winWith(true, true), yourBestO = winWith(false, true), bestO = winWith(false, false);
+    const asSet = asSetO.win, yourBest = yourBestO.win, best = bestO.win;
     const round1 = (x: number) => Math.round(x * 10) / 10;
     const missed: SetVsBest["missed"] = [];
     const sideGames = (rows: Row[], set: Map<string, Set<number>>, side: "you" | "opponent") => {
@@ -631,6 +639,9 @@ export function runDaily<T>(
     };
     const v: SetVsBest = {
       as_set_week_win_pct: Math.round(asSet * 100), your_best_week_win_pct: Math.round(yourBest * 100), best_week_win_pct: Math.round(best * 100),
+      ...(asSetO.each && yourBestO.each && bestO.each
+        ? { as_set_expected_categories: r2(asSetO.each.score), your_best_expected_categories: r2(yourBestO.each.score), best_expected_categories: r2(bestO.each.score) }
+        : {}),
       you: sideGames(base, savedMy, "you"), missed,
     };
     if (orows) v.opponent = sideGames(orows, savedOpp, "opponent");
@@ -641,7 +652,10 @@ export function runDaily<T>(
     for (const [k, v2] of savedB) benches.set(k, v2);
     out.set_vs_best = v;
     if (oppSet.size > 0 && !orows) notes.push("opponent_set_lineup was given without the opponent's roster (matchup.opponent), so it is not used.");
-    notes.push(`Lineups as set on the site: ${v.as_set_week_win_pct}% to win the week; with your best lineup each day ${v.your_best_week_win_pct}%; with both sides at their best each day ${v.best_week_win_pct}%. ${missed.length > 0 ? `${missed.length} day(s) have a starter slot left to a player with no game while a benched player has one: see set_vs_best.missed.` : "No day has a starter slot left to a player with no game while a benched player has one."} This is a measurement only: the lineup is not changed.`);
+    const headline = v.as_set_expected_categories !== undefined
+      ? `Lineups as set on the site: ${v.as_set_expected_categories} expected categories won; with your best lineup each day ${v.your_best_expected_categories}; with both sides at their best each day ${v.best_expected_categories}.`
+      : `Lineups as set on the site: ${v.as_set_week_win_pct}% to win the week; with your best lineup each day ${v.your_best_week_win_pct}%; with both sides at their best each day ${v.best_week_win_pct}%.`;
+    notes.push(`${headline} ${missed.length > 0 ? `${missed.length} day(s) have a starter slot left to a player with no game while a benched player has one: see set_vs_best.missed.` : "No day has a starter slot left to a player with no game while a benched player has one."} This is a measurement only: the lineup is not changed.`);
   }
 
   if (d.stream) {
