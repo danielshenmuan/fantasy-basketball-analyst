@@ -34,7 +34,7 @@ import { normalizeMoves } from "./refs";
 import { ilEligible, ilFullNote, placeReceived } from "./ilroom";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
 import { countedGames, countedLeft, resolveSide, type SideResult } from "./sideutil";
-import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
+import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
 import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
 import { luckScale, type EachCategory } from "./matchup";
@@ -426,7 +426,7 @@ export interface MatchupOutput {
   weeks: number;
   /** True when the stats already banked this week were counted (`so_far`). */
   so_far_counted: boolean;
-  /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0). */
+  /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0); "not_started" (issue #89) when the period starts after as_of and no live score was given. */
   live_score: import("./banked").LiveScore;
   /** Whole percent of simulated weeks you win each category. */
   categories: Record<Category, number>;
@@ -651,7 +651,7 @@ function outlookFor(input: AnalyzeInput, snapshot: Snapshot): OutlookOutput {
       ...input, outlook: undefined, waiver: undefined, trade: undefined, leagues: 30, roster, basis_horizon: "rest_of_season", il_returns: true,
       matchup: { week_start: weekStart, weeks, ...(opponent ? { opponent } : {}), ...(live ? { so_far: live } : {}), ...(input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {}) },
     }, snapshot) as { matchup: { week_win_prob: number; week_tie_prob?: number; games_source: "schedule" | "assumed"; schedule_incomplete: boolean; each_category_prob?: import("./matchup").EachCategoryResult; live_score: LiveScore } };
-    const cur = current !== undefined && weekStart === current.week_start ? { current: live && o.matchup.live_score !== "fresh-week" ? "live" as const : "fresh" as const } : {};
+    const cur = current !== undefined && weekStart === current.week_start ? { current: live && liveScoreRead(o.matchup.live_score) ? "live" as const : "fresh" as const } : {};
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...(o.matchup.schedule_incomplete ? { incomplete: true } : {}), ...(o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}), ...cur };
   };
   // Issue #52: a player tagged OUT with no return date is pinned back next week (from today, not from each future week's start,
@@ -976,9 +976,11 @@ function runMatchup(
   // The live score: exact (counts), estimated (only FG% / FT%) or fresh-week (not usable: the whole week is simulated from 0-0).
   const countKeys = ["pts", "reb", "ast", "stl", "blk", "fg3m", "tov"] as const;
   const usable = Boolean(sfIn) && (["you", "opponent"] as const).every((w) => countKeys.every((k) => typeof sfIn![w]?.[k] === "number"));
-  const liveScore: LiveScore = sfIn && usable ? liveScoreOf([sfIn.you, sfIn.opponent], { fg: true, ft: true }) : "fresh-week";
-  const sf = liveScore === "fresh-week" ? undefined : sfIn;
-  if (sfIn && !sf) assumptions.push(FRESH_WEEK_NOTE);
+  // Issue #89: a period that starts after as_of has no live score: "not_started", not "fresh-week".
+  const notStarted = mp.period.start > asOfOf(input, snapshot);
+  const liveScore: LiveScore = sfIn && usable ? liveScoreOf([sfIn.you, sfIn.opponent], { fg: true, ft: true }) : notStarted ? "not_started" : "fresh-week";
+  const sf = liveScoreRead(liveScore) ? sfIn : undefined;
+  if (sfIn && !sf && !notStarted) assumptions.push(FRESH_WEEK_NOTE);
 
   // Games per team this matchup period, from the schedule in the snapshot.
   const weekStart = mp.weekStart;

@@ -54,6 +54,7 @@ If the helper cannot run, use `"remaining_share"` instead of `games_left` (the p
   `"you":{"pts":154,"reb":40,"ast":36,"stl":2,"blk":7,"fg3m":22,"tov":14,"fg_pct":0.421,"ft_pct":0.973}`
   The engine estimates each side's banked attempts as the sum over the counted players of per-game attempts x games already played, and turns them into made shots with your percentage. Say plainly that the live score is **estimated**; do not present it as exact. If the user asks how far off it can be: measured on 2025-26 weeks, it moves the week's final FG% by typically under 0.1 points and FT% by about 0.2 (9 weeks in 10 within 0.4 and 1.0 points). A side can mix: counts for one shot type, a percentage for the other.
 - **`fresh-week`**: neither counts nor percentages (or other banked stats) were usable, so the engine ignores `so_far` and simulates the whole week from 0-0. Say so first, and that what is already banked is not in the number. Ask the user for the percentages before settling for it.
+- **`not_started`** (issue #89): the period starts after `as_of`, so there is no live score yet; the whole week is simulated from 0-0 and nothing was missed. Do not mention a live score; the card says when the period starts and shows "Games" instead of "Games left".
 
 In a league with custom categories, Points and made-shot categories are counted from made shots, so on the `estimated` route they are rougher than the other banked stats; the assumptions say so.
 
@@ -104,7 +105,7 @@ If the script cannot run at all, say the analysis is unavailable. Do not estimat
 - **When the chat app can draw inline visuals or artifacts** (Claude.ai, the Claude desktop app): show the fragment from the file **exactly as written**, first, then give the usual text answer below it. Do not edit it, restyle it or retype any number in it: every number on the card comes from the engine (`matchup.card` in the JSON holds the same numbers).
 - **Everywhere else** (Claude Code in a terminal, ChatGPT, or when the file cannot be read or shown): skip the card and give the text answer only. The text answer is always complete on its own.
 
-What it shows: the week and opponent with the live-score label (`exact`, `estimated` or `fresh-week`); the headline week win chance (with daily lineups in a daily-lineup league); the most likely final category score, or expected points in a points league; games left (you, them); each category's win chance (green at 60% or more, red at 40% or less, gray between); and a strip of the period's days with games per day (you / them), past days marked done and today highlighted.
+What it shows: the week and opponent with the live-score label (`exact`, `estimated` or `fresh-week`; for a period not started yet, its start day instead); the headline week win chance (with daily lineups in a daily-lineup league); the most likely final category score, or expected points in a points league; games left (you, them); each category's win chance (green at 60% or more, red at 40% or less, gray between); and a strip of the period's days with games per day (you / them), past days marked done and today highlighted.
 
 ### The daily lineup card (daily-lock leagues)
 
