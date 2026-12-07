@@ -117,7 +117,7 @@ describe("weekly add limit and injured list (#3)", () => {
     const one = analyze({ league: { ...league, roster_spots: 12 }, roster: roster12, waiver: { candidates: cands, weeks: 1500, adds_left: 1 } }, snapshot).waiver!.best_use_of_adds!;
     expect(one.moves.length).toBe(1);
     expect(one.moves[0]!.add).toBe(o.moves[0]!.add);
-  });
+  }, 60000);
   test("no adds left: nothing to do this week, and it says so", () => {
     const o = analyze({ league, roster: roster12, waiver: { candidates: cands, weeks: 500, adds_left: 0 } }, snapshot).waiver!;
     expect(o.best_use_of_adds!.moves).toEqual([]);

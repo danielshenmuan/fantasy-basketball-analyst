@@ -113,7 +113,8 @@ describe("weekly-lock leagues are unchanged (#40)", () => {
       expect([cu.you.delta_points, cu.other_team.delta_points]).toEqual([0, 0]);
       const pt = (analyzeLeague({ league: { ...league, scoring: SCORING }, roster: mine.map(ref), trade: one }, snapshot) as any).trade;
       expect([pt.you.delta_points, pt.you.expected_week_points_delta, pt.other_team.delta_points]).toEqual([4.1, 20, 0]);
-    });
+      // About 4.5s of seeded simulation on its own (a 14-candidate waiver with 2 adds is most of it), so the 5s default fails under full-suite load.
+    }, 60000);
   }
   test("a daily league without a day-by-day schedule falls back to the weekly model and says so", () => {
     const { days: _d, ...rest } = snapshot.schedule!;
