@@ -15,7 +15,7 @@ import { buildLineupCard } from "./card-lineup";
 import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
-import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
+import { moveDays, opponentDays, runDaily, typicalOpponentDays, type DailyEngine } from "./daily";
 import { gtdChecks, type GtdCheck } from "./gtd";
 import { liveMoveInput, thisMatchupOf } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
@@ -397,8 +397,10 @@ function runAnyMatchup(
     opponents = [o.totals];
     names = [...me.names, ...o.names.map((n) => ({ ...n, input: `${n.input} (opponent)` }))];
   } else {
-    opponents = typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 300, seed: input.seed ?? 1 });
-    assumptions.push(`Typical opponents: ${opponents.length} teams from 300 simulated ${teams}-team drafts on this league's categories, each playing its best ${slots} players. Positions are ignored for them${slotList ? "; your team uses the league's real slots" : ""}.`);
+    // Issue #90: in a daily-lock league your side is fielded day by day (#87), so the typical opponents are too, as in waivers and trades.
+    const days = typicalOpponentDays(input, snapshot, week ? weekStart : null, gamesFor, mp.period.days);
+    opponents = typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 300, seed: input.seed ?? 1, ...(days ? { daily: days, chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {}) });
+    assumptions.push(`Typical opponents: ${opponents.length} teams from 300 simulated ${teams}-team drafts on this league's categories, each playing its best ${slots} players${days ? " each day among those with a game" : ""}. Positions are ignored for them${slotList ? "; your team uses the league's real slots" : ""}.`);
   }
   const weeks = m.weeks ?? DEFAULT_WEEKS;
   const bank = (b: AnyBanked): BaseTotals => ({ ...ZERO_BASE(), ...Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v === "number")) });
