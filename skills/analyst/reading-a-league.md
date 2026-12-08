@@ -26,6 +26,7 @@ Read what you need **in parallel where you can** (settings, roster, matchup, fre
 | This week's opponent and their roster | no | no | yes | no | for a trade partner |
 | Banked stats so far this week | no | no | mid-week | no | no |
 | Free-agent lists, sorted by the deciding categories (below) | no | no | streaming | yes | no |
+| Every team's roster (below, "All rosters") | no | yes (rank in the league) | no | no | for a search across the league |
 
 A saved league card replaces the settings read. Re-read settings only in `setup`, or if the user says the league changed.
 
@@ -43,6 +44,20 @@ Ask for the league name or URL only if the card does not give the id. With the u
 - **Rank and percent rostered (trades only):** for any trade, evaluate or search, read them for every player on both rosters (yours and the trade partner's) while reading the rosters. Each team page shows the overall rank and "% Rost" columns (use the current-season rank view when there is a choice; if the default stats view hides them, switch the page's stats view to the one that shows rank and % rostered, a choice this recipe did not verify). Send them as `rank` and `pct_rostered` on each player; they feed only the note on how the deal may look to the league, which without them falls back on the engine's own values and rarely fires. Leave them out only if the page does not show them.
 
 Yahoo shows the week's day-by-day totals on the matchup page; use the weekly totals row.
+
+### All rosters (team check rank, trade search across the league, outlook opponents; issue #99)
+
+First route, in the user's signed-in browser on any page of the league (same origin, the user's own session, read-only): one page script fetches every team page in parallel and reads the player links. Set `TEAMS` from the settings and `LEAGUE_ID` from the URL:
+
+```js
+await Promise.all(Array.from({length: TEAMS}, (_, i) =>
+  fetch(`/nba/${LEAGUE_ID}/${i + 1}`).then(r => r.text()).then(h => {
+    const d = new DOMParser().parseFromString(h, 'text/html');
+    return { team: i + 1, players: [...d.querySelectorAll('a.name')].map(a => a.textContent.trim()) };
+  })))
+```
+
+Tested on a 14-team league: all rosters in under a second, 14 to 17 players each including IL. Positions, injury tags and IL/BN slots are on the same rows: mark IL-slot players `"status":"IL"`. Fallback: open each team page in turn. Read once per session and reuse the rosters for team check, trade search and outlook. Send them to the team check as `league_rosters`: `[{"team":"<team name>","roster":[{"name":"..."},{"name":"...","status":"IL"}]}, ...]`, every team except the user's. Never put the league's or teams' names anywhere but the request.
 
 ## ESPN (fantasy.espn.com/basketball)
 
