@@ -4,7 +4,7 @@ import type { LiveScore } from "./banked";
 import type { DailyOutput } from "./daily";
 import { countedGames, countedLeft, type SideResult } from "./sideutil";
 import type { Snapshot } from "./snapshot";
-import type { AnalyzeOutput, TradeOutput, TradeSide } from "./analyze";
+import type { AnalyzeOutput, TradeOutput, TradeSide, UnresolvedTradeName } from "./analyze";
 import type { AnyAnalyzeOutput } from "./analyzeAny";
 import type { RotoOutput } from "./analyzeRoto";
 import { CATEGORIES, type Band } from "./types";
@@ -575,6 +575,11 @@ export interface TradeCard {
     other_delta_points?: number }[];
   /** Labels for the offers' two columns. */
   offer_labels?: { headline: string; next?: string };
+  /**
+   * Evaluate (issue #113): one question per give or get name that matched no single player. The trade is not scored, so the
+   * card then has no headline, bars, roster line or give / get lines: only these questions.
+   */
+  unresolved?: string[];
   /** Only warnings that change what a number means. */
   notes: string[];
 }
@@ -619,9 +624,15 @@ function rosterRuleLine(you?: TradeSide, them?: TradeSide): string | undefined {
 /** A player in a veto-risk note line: "ranked 27th and 95% rostered". */
 const lookOf = (p: VetoPlayer) => [...(p.rank !== undefined ? [`ranked ${ordinal(p.rank)}`] : []), ...(p.pct_rostered !== undefined ? [`${p.pct_rostered}% rostered`] : [])].join(" and ");
 
+/** Issue #113: the one question a trade card asks for an unresolved name, in place of any number. */
+export const unresolvedQuestion = (u: UnresolvedTradeName): string =>
+  `Can't score this trade yet: which player is "${u.input}"?${u.candidates.length ? ` (${u.candidates.join(", ")})` : ""}`;
+
 /** Builds the trade card from the engine's own trade output. */
 export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
+  // Issue #113: a name that matches no single player: no number at all, only the question.
+  if (o.unresolved?.length) return { kind: "trade", mode: "evaluate", header: { format }, unresolved: o.unresolved.map(unresolvedQuestion), notes: [] };
   const notes = [...(c.leftOut ?? [])];
   if (c.each && c.eachPunt?.length) {
     // Issue #98: beside the overall change, the change over the kept categories.
@@ -750,7 +761,8 @@ export function renderTradeCard(card: TradeCard): string {
   let html = `<div class="fa-head"><span>${title}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
   if (h.give && h.get) html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
   if (h.roster_rule) html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
-  if (card.mode === "evaluate" && card.headline) {
+  if (card.unresolved?.length) html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
+  else if (card.mode === "evaluate" && card.headline) {
     const hl = card.headline;
     const dw = (x: { delta_points: number; category_wins?: number }) => (cats ? x.category_wins ?? x.delta_points : x.delta_points);
     const side = (label: string, x: { delta_points: number; before_pct: number; after_pct: number; category_wins?: number }) =>

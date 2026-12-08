@@ -938,14 +938,17 @@ function resolveSide(list, label, side, ctx) {
   const names = [];
   const rows = [];
   const scenarioById = new Map;
+  const otherNames = [];
   for (const s of ctx.scenarios) {
     if ((s.side ?? "you") !== side)
       continue;
     const h = resolvePlayer(s.name, ctx.snapshot.players);
     if (h.status === "matched")
       scenarioById.set(h.player.id, s);
-    else
+    else {
       ctx.assumptions.push(`WARNING: scenario for "${s.name}" ignored: ${h.status === "ambiguous" ? "could be more than one player" : "not found"}.`);
+      otherNames.push(unmatchedName(`${s.name} (scenario)`, h));
+    }
   }
   const firstDay = ctx.weekStart ?? ctx.asOf;
   const windowStart = ctx.weekStart && ctx.asOf > ctx.weekStart ? ctx.asOf : firstDay;
@@ -999,6 +1002,7 @@ function resolveSide(list, label, side, ctx) {
   const missing = names.filter((n) => n.status !== "matched").length;
   if (missing > 0)
     ctx.assumptions.push(`${missing} player(s) in the ${label} roster could not be matched and are left out of the weekly totals.`);
+  names.push(...otherNames);
   const active = rows.filter((x) => x.active);
   const perDay = ctx.daily && !(ctx.lineup && ctx.lineup.length > 0) ? fieldDays(active, ctx) : undefined;
   if (perDay)
@@ -1012,8 +1016,10 @@ function resolveSide(list, label, side, ctx) {
       const h = resolvePlayer(n, ctx.snapshot.players);
       if (h.status === "matched")
         ids.add(h.player.id);
-      else
+      else {
         ctx.assumptions.push(`WARNING: lineup player "${n}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; left out of your lineup.`);
+        names.push(unmatchedName(`${n} (lineup)`, h));
+      }
     }
     const mine = active.filter((x) => ids.has(x.entry.id)).sort((a, b) => b.entry.value - a.entry.value);
     if (mine.length > slotCount(ctx.slots))
@@ -1508,8 +1514,11 @@ function rosterRuleLine(you, them) {
   return parts.length ? `Roster: ${parts.join("; ")}.` : undefined;
 }
 var lookOf = (p) => [...p.rank !== undefined ? [`ranked ${ordinal(p.rank)}`] : [], ...p.pct_rostered !== undefined ? [`${p.pct_rostered}% rostered`] : []].join(" and ");
+var unresolvedQuestion = (u) => `Can't score this trade yet: which player is "${u.input}"?${u.candidates.length ? ` (${u.candidates.join(", ")})` : ""}`;
 function buildTradeCard(o, c) {
   const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
+  if (o.unresolved?.length)
+    return { kind: "trade", mode: "evaluate", header: { format }, unresolved: o.unresolved.map(unresolvedQuestion), notes: [] };
   const notes = [...c.leftOut ?? []];
   if (c.each && c.eachPunt?.length) {
     const f = o.you?.each_punt_fit;
@@ -1651,7 +1660,9 @@ function renderTradeCard(card) {
     html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
   if (h.roster_rule)
     html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
-  if (card.mode === "evaluate" && card.headline) {
+  if (card.unresolved?.length)
+    html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
+  else if (card.mode === "evaluate" && card.headline) {
     const hl = card.headline;
     const dw = (x) => cats ? x.category_wins ?? x.delta_points : x.delta_points;
     const side = (label, x) => `<div><div class="fa-mid ${dirClass(dw(x))}">${pts(x.delta_points, x.category_wins)}</div><div class="fa-label">${esc(cap(label))}${cats ? "" : `: ${lvl(x.before_pct)} → ${lvl(x.after_pct)}`}</div></div>`;
@@ -5419,6 +5430,8 @@ function notesOf(o) {
 }
 function buildRotoTradeCard(o, give, get) {
   const t = o.trade;
+  if (t.unresolved?.length)
+    return { kind: "roto-trade", header: { partner: t.partner, teams: o.league.teams, categories: o.categories_used.length, give, get }, unresolved: t.unresolved.map(unresolvedQuestion), notes: [] };
   const y = t.you;
   const top = o.basis.top;
   return {
@@ -5502,6 +5515,8 @@ var wrap = (html, notes) => `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS
 function renderRotoTradeCard(card) {
   const h = card.header;
   let html = `<div class="fa-head"><span>Trade with ${esc(h.partner)}</span><span class="fa-pill">roto, ${h.categories} categories</span></div>`;
+  if (card.unresolved?.length)
+    return wrap(html + card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join(""), card.notes);
   html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
   const hl = card.headline;
   const placeDir = dir3(card.place.before - card.place.after);
@@ -6080,73 +6095,80 @@ function analyzeRoto(input, snapshotIn) {
       throw new Error("trade.partner must be the name of another team in league.standings (its roster is changed by the trade too)");
     if (!t.give?.length || !t.get?.length)
       throw new Error("trade needs give and get (names)");
-    const tNames = [];
-    const carry = (from) => (e) => {
-      if (e.avail)
-        return e;
-      const r = from.find((x) => x.id === e.id);
-      return r?.avail ? { ...e, avail: r.avail } : e;
-    };
-    const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx).map(carry(entries[meIdx])), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx).map(carry(entries[partnerIdx]));
-    names.push(...tNames);
-    tradeNames = { give: give.map((e) => e.name), get: get.map((e) => e.name) };
-    checkTradeSides(give, get, new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, estimated, []).map((e) => e.id)));
-    const wanted = (list, from, team) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
-    out.warnings.push(...wanted(get, entries[partnerIdx], teams[partnerIdx].name));
-    const gone = (rosterEntries, players, out_) => players.filter((_, i) => !out_.some((x) => x.id === rosterEntries[i].id));
-    const mineAfter = [...gone(entries[meIdx], teams[meIdx].players, give), ...get.map(toPlayer)];
-    const theirsAfter = [...gone(entries[partnerIdx], teams[partnerIdx].players, get), ...give.map(toPlayer)];
-    const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx], players: mineAfter }], [partnerIdx, { ...teams[partnerIdx], players: theirsAfter }]]));
-    out.trade = {
-      partner: teams[partnerIdx].name,
-      you: {
-        before: finish(moveBase, meIdx),
-        after: finish(r, meIdx),
-        ...delta(r, meIdx, moveBase),
-        categories_delta: catDelta(r, meIdx, moveBase),
-        ...tPunt ? { punt_fit: {
-          punted: tPunt,
-          expected_points_before: r12(withoutPunt(moveBase, meIdx, tPunt)),
-          expected_points_after: r12(withoutPunt(r, meIdx, tPunt)),
-          delta_expected_points: r22(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
-          categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c)))
-        } } : {}
-      },
-      partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) }
-    };
-    const outs = [...give, ...get].filter((e) => e.avail?.assumedReturn);
-    if (outs.length) {
-      const back = nextMonday(asOf), month = addDays(asOf, OUT_A_MONTH_DAYS);
-      const ids = new Set(outs.map((e) => e.id));
-      const L = (list) => list.map((e) => ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: month } } : e);
-      const team = (ti, list) => ({ ...teams[ti], players: L(list).map(toPlayer) });
-      const keep = (list, out_) => list.filter((e) => !out_.some((x) => x.id === e.id));
-      const b = moveSim.evaluate(new Map([[meIdx, team(meIdx, entries[meIdx])], [partnerIdx, team(partnerIdx, entries[partnerIdx])]]));
-      const a = moveSim.evaluate(new Map([[meIdx, team(meIdx, [...keep(entries[meIdx], give), ...get])], [partnerIdx, team(partnerIdx, [...keep(entries[partnerIdx], get), ...give])]]));
-      const players = outs.map((e) => e.name);
-      out.trade.out_no_date = {
-        players,
-        back_next_week: back,
-        out_a_month: month,
-        if_out_a_month: {
-          you: { before: finish(b, meIdx), after: finish(a, meIdx), ...delta(a, meIdx, b), categories_delta: catDelta(a, meIdx, b) },
-          partner_side: { before: finish(b, partnerIdx), after: finish(a, partnerIdx), ...delta(a, partnerIdx, b) }
-        }
+    const unresolved = unresolvedTradeNames(t, snapshot.players);
+    if (unresolved.length) {
+      for (const [list, sfx] of [[t.give, " (give)"], [t.get, " (get)"]])
+        resolveList(list, snapshot, estimated, names, sfx);
+      out.trade = { partner: teams[partnerIdx].name, unresolved };
+    } else {
+      const tNames = [];
+      const carry = (from) => (e) => {
+        if (e.avail)
+          return e;
+        const r = from.find((x) => x.id === e.id);
+        return r?.avail ? { ...e, avail: r.avail } : e;
       };
-      const one = players.length === 1;
-      assumptions.push(`${players.join(", ")} ${one ? "is" : "are"} tagged OUT with no return date. The trade numbers assume ${one ? "him" : "them"} back next week (${back}); \`trade.out_no_date.if_out_a_month\` scores the same trade with ${one ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`);
+      const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx).map(carry(entries[meIdx])), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx).map(carry(entries[partnerIdx]));
+      names.push(...tNames);
+      tradeNames = { give: give.map((e) => e.name), get: get.map((e) => e.name) };
+      checkTradeSides(give, get, new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, estimated, []).map((e) => e.id)));
+      const wanted = (list, from, team) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
+      out.warnings.push(...wanted(get, entries[partnerIdx], teams[partnerIdx].name));
+      const gone = (rosterEntries, players, out_) => players.filter((_, i) => !out_.some((x) => x.id === rosterEntries[i].id));
+      const mineAfter = [...gone(entries[meIdx], teams[meIdx].players, give), ...get.map(toPlayer)];
+      const theirsAfter = [...gone(entries[partnerIdx], teams[partnerIdx].players, get), ...give.map(toPlayer)];
+      const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx], players: mineAfter }], [partnerIdx, { ...teams[partnerIdx], players: theirsAfter }]]));
+      out.trade = {
+        partner: teams[partnerIdx].name,
+        you: {
+          before: finish(moveBase, meIdx),
+          after: finish(r, meIdx),
+          ...delta(r, meIdx, moveBase),
+          categories_delta: catDelta(r, meIdx, moveBase),
+          ...tPunt ? { punt_fit: {
+            punted: tPunt,
+            expected_points_before: r12(withoutPunt(moveBase, meIdx, tPunt)),
+            expected_points_after: r12(withoutPunt(r, meIdx, tPunt)),
+            delta_expected_points: r22(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
+            categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c)))
+          } } : {}
+        },
+        partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) }
+      };
+      const outs = [...give, ...get].filter((e) => e.avail?.assumedReturn);
+      if (outs.length) {
+        const back = nextMonday(asOf), month = addDays(asOf, OUT_A_MONTH_DAYS);
+        const ids = new Set(outs.map((e) => e.id));
+        const L = (list) => list.map((e) => ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: month } } : e);
+        const team = (ti, list) => ({ ...teams[ti], players: L(list).map(toPlayer) });
+        const keep = (list, out_) => list.filter((e) => !out_.some((x) => x.id === e.id));
+        const b = moveSim.evaluate(new Map([[meIdx, team(meIdx, entries[meIdx])], [partnerIdx, team(partnerIdx, entries[partnerIdx])]]));
+        const a = moveSim.evaluate(new Map([[meIdx, team(meIdx, [...keep(entries[meIdx], give), ...get])], [partnerIdx, team(partnerIdx, [...keep(entries[partnerIdx], get), ...give])]]));
+        const players = outs.map((e) => e.name);
+        out.trade.out_no_date = {
+          players,
+          back_next_week: back,
+          out_a_month: month,
+          if_out_a_month: {
+            you: { before: finish(b, meIdx), after: finish(a, meIdx), ...delta(a, meIdx, b), categories_delta: catDelta(a, meIdx, b) },
+            partner_side: { before: finish(b, partnerIdx), after: finish(a, partnerIdx), ...delta(a, partnerIdx, b) }
+          }
+        };
+        const one = players.length === 1;
+        assumptions.push(`${players.join(", ")} ${one ? "is" : "are"} tagged OUT with no return date. The trade numbers assume ${one ? "him" : "them"} back next week (${back}); \`trade.out_no_date.if_out_a_month\` scores the same trade with ${one ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`);
+      }
+      const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
+      const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
+      if (veto)
+        out.trade.veto_note = veto;
     }
-    const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
-    const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
-    if (veto)
-      out.trade.veto_note = veto;
   }
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
   out.players_basis = playersBasis([input.roster, candList, input.trade?.give, input.trade?.get], snapshot, estimated);
   if (out.waiver)
     out.waiver.card = buildRotoWaiverCard(out, input.team_name);
   if (out.trade)
-    out.trade.card = buildRotoTradeCard(out, tradeNames.give, tradeNames.get);
+    out.trade.card = buildRotoTradeCard(out, tradeNames?.give ?? [], tradeNames?.get ?? []);
   return out;
 }
 
@@ -7047,6 +7069,17 @@ function runOutlook(inp, roster, weekWin, seed = 1, each, opts) {
 }
 
 // src/analyze.ts
+function unresolvedTradeNames(t, players) {
+  const out = [];
+  for (const side of ["give", "get"])
+    for (const r of t[side] ?? []) {
+      const h = resolvePlayer(r.name, players);
+      if (h.status === "matched")
+        continue;
+      out.push({ input: r.name, side, status: h.status, candidates: (h.status === "ambiguous" ? h.candidates : h.closest).map((p) => p.name) });
+    }
+  return out;
+}
 var TEAM_CHECK_DAILY_NOTE = "Weekly lineups: bench players count 0 here, though in your daily-lineup league they start on nights a starter has no game. This check does not measure one player's value; the waiver and trade tools score that with daily lineups.";
 function percentileBasis(o) {
   const benchmark = `teams from ${o.leagues} simulated ${o.teams}-team snake drafts (a benchmark of a league the same size, not a rank in your league)`;
@@ -8547,6 +8580,14 @@ function tradeWith(input, snapshot, st) {
   }
   if (!t.give?.length || !t.get?.length)
     throw new Error("trade needs give and get (or search with other_roster)");
+  const unresolved = unresolvedTradeNames(t, snapshot.players);
+  if (unresolved.length) {
+    for (const [list, sfx] of [[t.give, " (give)"], [t.get, " (get)"]])
+      resolveList(list, snapshot, st.estimated, names, sfx);
+    const out = { mode: "evaluate", ...base, unresolved, assumptions: [] };
+    out.card = buildTradeCard(out, cardContext());
+    return out;
+  }
   const given = resolveList(t.give, snapshot, st.estimated, names, " (give)", { ...ctx, notes: [...notes] }).map((g) => {
     const m = mine.find((x) => x.id === g.id);
     return m?.avail ? { ...g, avail: m.avail } : g;

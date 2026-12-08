@@ -98,11 +98,16 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
   const names: NameResult[] = [];
   const rows: SideRow[] = [];
   const scenarioById = new Map<number, Scenario>();
+  // Issue #113: a scenario or lineup name that matches no single player goes in `names` too, so the skill stops and asks.
+  const otherNames: NameResult[] = [];
   for (const s of ctx.scenarios) {
     if ((s.side ?? "you") !== side) continue;
     const h = resolvePlayer(s.name, ctx.snapshot.players);
     if (h.status === "matched") scenarioById.set(h.player.id, s);
-    else ctx.assumptions.push(`WARNING: scenario for "${s.name}" ignored: ${h.status === "ambiguous" ? "could be more than one player" : "not found"}.`);
+    else {
+      ctx.assumptions.push(`WARNING: scenario for "${s.name}" ignored: ${h.status === "ambiguous" ? "could be more than one player" : "not found"}.`);
+      otherNames.push(unmatchedName(`${s.name} (scenario)`, h));
+    }
   }
   const firstDay = ctx.weekStart ?? ctx.asOf;
   const windowStart = ctx.weekStart && ctx.asOf > ctx.weekStart ? ctx.asOf : firstDay;
@@ -145,6 +150,7 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
   }
   const missing = names.filter((n) => n.status !== "matched").length;
   if (missing > 0) ctx.assumptions.push(`${missing} player(s) in the ${label} roster could not be matched and are left out of the weekly totals.`);
+  names.push(...otherNames);
 
   const active = rows.filter((x) => x.active);
   const perDay = ctx.daily && !(ctx.lineup && ctx.lineup.length > 0) ? fieldDays(active, ctx) : undefined;
@@ -157,7 +163,10 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     for (const n of ctx.lineup) {
       const h = resolvePlayer(n, ctx.snapshot.players);
       if (h.status === "matched") ids.add(h.player.id);
-      else ctx.assumptions.push(`WARNING: lineup player "${n}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; left out of your lineup.`);
+      else {
+        ctx.assumptions.push(`WARNING: lineup player "${n}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; left out of your lineup.`);
+        names.push(unmatchedName(`${n} (lineup)`, h));
+      }
     }
     const mine = active.filter((x) => ids.has(x.entry.id)).sort((a, b) => b.entry.value - a.entry.value);
     if (mine.length > slotCount(ctx.slots)) throw new Error(`matchup.lineup lists ${mine.length} players but the league has ${slotCount(ctx.slots)} lineup slots`);

@@ -7,7 +7,7 @@ import { blendBaselines, blendWeight, buildBaseline } from "./baseline";
 import { categoryZ } from "./fantasyValue";
 import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { periodOver } from "./periodover";
-import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotWeek } from "./snapshot";
+import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotPlayer, type SnapshotWeek } from "./snapshot";
 import { gtdChecks, type GtdCheck } from "./gtd";
 import { liveBaseline, liveMoveInput, thisMatchupOf, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline } from "./livewaiver";
 import { afterMatchup, costsMoreThanItGains, dropGuard, weeksAfter, DROP_COST_WEEKS, type DropCost, type DropGuard } from "./dropguard";
@@ -378,6 +378,12 @@ export interface TradeOutput {
    */
   out_no_date?: { players: string[]; back_next_week: string; out_a_month: string; if_out_a_month?: { you: TradeSide; other_team?: TradeSide; next_weeks?: { you: TradeSide; other_team?: TradeSide } } };
   names: NameResult[];
+  /**
+   * Evaluate (issue #113): give or get names that matched no single player (misspelled, or could be more than one). The trade is
+   * then NOT scored (no `you`, `other_team` or headline): ask which player, with `candidates` (the closest names when not found,
+   * every possible player when ambiguous), and rerun.
+   */
+  unresolved?: UnresolvedTradeName[];
   assumptions: string[];
   /** The numbers the trade card shows (see card.ts); `--trade-card-html <file>` renders it. */
   card?: import("./card").TradeCard;
@@ -390,6 +396,24 @@ export interface TradeOutput {
   /** Every player named in the request: what he is valued on for the rest of the season (issue #45). */
   players_basis?: Record<string, PlayerBasis>;
 }
+/** Issue #113: a give or get name in a trade that matched no single player. */
+export interface UnresolvedTradeName { input: string; side: "give" | "get"; status: "ambiguous" | "not_found"; candidates: string[] }
+
+/**
+ * Issue #113: the give and get names that match no single player. A trade with any of them is not scored: leaving the player out
+ * would score a different trade (a misspelled 2-for-1 became "get SGA for nothing").
+ */
+export function unresolvedTradeNames(t: { give?: PlayerRef[]; get?: PlayerRef[] }, players: SnapshotPlayer[]): UnresolvedTradeName[] {
+  const out: UnresolvedTradeName[] = [];
+  for (const side of ["give", "get"] as const)
+    for (const r of t[side] ?? []) {
+      const h = resolvePlayer(r.name, players);
+      if (h.status === "matched") continue;
+      out.push({ input: r.name, side, status: h.status, candidates: (h.status === "ambiguous" ? h.candidates : h.closest).map((p) => p.name) });
+    }
+  return out;
+}
+
 export interface MatchupInput {
   /** A real opponent's roster. Omitted: typical opponents from simulated drafts. */
   opponent?: PlayerRef[];
@@ -2108,6 +2132,14 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     return searched;
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");
+  // Issue #113: a name that matches no single player stops the trade before any number is computed.
+  const unresolved = unresolvedTradeNames(t, snapshot.players);
+  if (unresolved.length) {
+    for (const [list, sfx] of [[t.give, " (give)"], [t.get, " (get)"]] as const) resolveList(list, snapshot, st.estimated, names, sfx);
+    const out: TradeOutput = { mode: "evaluate", ...base, unresolved, assumptions: [] };
+    out.card = buildTradeCard(out, cardContext());
+    return out;
+  }
   // A player you give keeps the injury window read from your roster (issue #52): the other team gets him as he is.
   const given = resolveList(t.give, snapshot, st.estimated, names, " (give)", { ...ctx, notes: [...notes] }).map((g) => { const m = mine.find((x) => x.id === g.id); return m?.avail ? { ...g, avail: m.avail } : g; });
   const got = resolveList(t.get, snapshot, st.estimated, names, " (get)", ctx);

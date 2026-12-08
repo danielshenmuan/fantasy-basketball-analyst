@@ -1,4 +1,4 @@
-import { CSS, SHOOTING_NOTE, TEAM_CSS, cap, esc, num, short, signed } from "./card";
+import { CSS, SHOOTING_NOTE, TEAM_CSS, cap, esc, num, short, signed, unresolvedQuestion } from "./card";
 import type { RotoFinish, RotoOutput } from "./analyzeRoto";
 
 /**
@@ -11,20 +11,25 @@ type Finish = { expected_points: number; expected_place: number; first_pct: numb
 export interface RotoTradeCard {
   kind: "roto-trade";
   header: { partner: string; teams: number; categories: number; give: string[]; get: string[] };
+  /**
+   * Issue #113: one question per give or get name that matched no single player. The trade is not scored, so the card then has
+   * only these questions: no headline, place, finish chances or category bars.
+   */
+  unresolved?: string[];
   /** Change in your expected final roto points, with before and after. */
-  headline: { delta_expected_points: number; before: number; after: number };
+  headline?: { delta_expected_points: number; before: number; after: number };
   /** Expected place before and after (lower is better), and the finish chances before and after. */
-  place: { before: number; after: number };
-  first: { before: number; after: number };
-  top: { n: number; before: number; after: number };
+  place?: { before: number; after: number };
+  first?: { before: number; after: number };
+  top?: { n: number; before: number; after: number };
   /** Only with a stated punt: your expected roto points with the punted categories left out, before and after. */
   punt?: { punted: string[]; before: number; after: number; delta_expected_points: number };
   /** Issue #55: players in the trade tagged OUT with no return date. The headline assumes them back next week; this is the same change with them out a month. */
   out_a_month?: { players: string[]; back_next_week: string; return_date: string; delta_expected_points: number; before: number; after: number };
   /** The other team's change in expected roto points. */
-  partner_delta_expected_points: number;
+  partner_delta_expected_points?: number;
   /** Change in your expected roto points in each category, in the league's order. */
-  categories: { name: string; delta: number }[];
+  categories?: { name: string; delta: number }[];
   notes: string[];
 }
 
@@ -59,7 +64,9 @@ function notesOf(o: RotoOutput): string[] {
 
 export function buildRotoTradeCard(o: RotoOutput, give: string[], get: string[]): RotoTradeCard {
   const t = o.trade!;
-  const y = t.you;
+  // Issue #113: a name that matches no single player: no number at all, only the question.
+  if (t.unresolved?.length) return { kind: "roto-trade", header: { partner: t.partner, teams: o.league.teams, categories: o.categories_used.length, give, get }, unresolved: t.unresolved.map(unresolvedQuestion), notes: [] };
+  const y = t.you!;
   const top = o.basis.top;
   return {
     kind: "roto-trade",
@@ -73,7 +80,7 @@ export function buildRotoTradeCard(o: RotoOutput, give: string[], get: string[])
       const od = t.out_no_date, a = od.if_out_a_month.you;
       return { out_a_month: { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_expected_points: a.delta_expected_points, before: a.before.expected_points, after: a.after.expected_points } };
     })() : {}),
-    partner_delta_expected_points: t.partner_side.delta_expected_points,
+    partner_delta_expected_points: t.partner_side!.delta_expected_points,
     categories: o.categories_used.filter((k) => k in y.categories_delta).map((k) => ({ name: k, delta: y.categories_delta[k]! })),
     notes: [...notesOf(o), ...(t.veto_note ? [t.veto_note.text] : [])],
   };
@@ -147,26 +154,27 @@ const wrap = (html: string, notes: string[]) => `<div class="fa-card"><style>${C
 export function renderRotoTradeCard(card: RotoTradeCard): string {
   const h = card.header;
   let html = `<div class="fa-head"><span>Trade with ${esc(h.partner)}</span><span class="fa-pill">roto, ${h.categories} categories</span></div>`;
+  if (card.unresolved?.length) return wrap(html + card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join(""), card.notes);
   html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
-  const hl = card.headline;
+  const hl = card.headline!;
   // A lower place is better: the colour follows the direction of the change for the user.
-  const placeDir = dir(card.place.before - card.place.after);
+  const placeDir = dir(card.place!.before - card.place!.after);
   const mid = (cls: string, big: string, label: string) => `<div><div class="fa-mid ${cls}">${big}</div><div class="fa-label">${label}</div></div>`;
   // Issue #55: OUT with no return date. The headline names the return it assumes; out a month sits beside it.
   const oa = card.out_a_month;
   const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
   html += `<div class="fa-hl"><div><div class="fa-big ${dir(hl.delta_expected_points)}">${rp(hl.delta_expected_points)}</div><div class="fa-label">Expected roto points, rest of season${esc(back)}: ${num(hl.before)} → ${num(hl.after)}</div></div>` +
-    `<div class="fa-besides">${oa ? mid(dir(oa.delta_expected_points), rp(oa.delta_expected_points), `Out a month (back ${short(oa.return_date)}): ${num(oa.before)} → ${num(oa.after)}`) : ""}${mid(placeDir, `${num(card.place.before)} → ${num(card.place.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
+    `<div class="fa-besides">${oa ? mid(dir(oa.delta_expected_points), rp(oa.delta_expected_points), `Out a month (back ${short(oa.return_date)}): ${num(oa.before)} → ${num(oa.after)}`) : ""}${mid(placeDir, `${num(card.place!.before)} → ${num(card.place!.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
   const sub = [
-    `<span>First <b>${pct(card.first.before)} → ${pct(card.first.after)}</b></span>`,
-    `<span>Top ${card.top.n} <b>${pct(card.top.before)} → ${pct(card.top.after)}</b></span>`,
-    `<span>${esc(h.partner)} <b class="${dir(card.partner_delta_expected_points)}">${rp(card.partner_delta_expected_points)}</b></span>`,
+    `<span>First <b>${pct(card.first!.before)} → ${pct(card.first!.after)}</b></span>`,
+    `<span>Top ${card.top!.n} <b>${pct(card.top!.before)} → ${pct(card.top!.after)}</b></span>`,
+    `<span>${esc(h.partner)} <b class="${dir(card.partner_delta_expected_points!)}">${rp(card.partner_delta_expected_points!)}</b></span>`,
   ];
   if (card.punt) sub.push(`<span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b class="${dir(card.punt.delta_expected_points)}">${signed2(card.punt.delta_expected_points)}</b>: ${num(card.punt.before)} → ${num(card.punt.after)}</span>`);
   html += `<div class="fa-sub">${sub.join("")}</div>`;
-  if (card.categories.length) {
-    const scale = Math.max(1, ...card.categories.map((c) => Math.abs(c.delta)));
-    html += `<div class="fa-rowlabel">Change in expected roto points by category (of ${h.teams})</div><div class="fa-rows">${card.categories.map((c) => {
+  if (card.categories!.length) {
+    const scale = Math.max(1, ...card.categories!.map((c) => Math.abs(c.delta)));
+    html += `<div class="fa-rowlabel">Change in expected roto points by category (of ${h.teams})</div><div class="fa-rows">${card.categories!.map((c) => {
       const w = Math.min(50, (Math.abs(c.delta) / scale) * 50);
       const tone = c.delta > 0 ? "win" : c.delta < 0 ? "loss" : "even";
       return `<span>${esc(c.name)}</span><div class="fa-div"><div class="fa-fill fa-${tone}" style="${c.delta >= 0 ? "left" : "right"}:50%;width:${w.toFixed(1)}%"></div></div><span class="fa-pct ${dir(c.delta)}">${signed2(c.delta)}</span>`;
