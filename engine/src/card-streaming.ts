@@ -1,4 +1,4 @@
-import { CSS, NO_ADDS, TBD_NOTE, TEAM_CSS, cap, eachPuntLine, esc, matchupsLabel, num, signed, signedPct, signedWins, wholePoints } from "./card";
+import { CSS, NO_ADDS, TBD_NOTE, TEAM_CSS, WHATIF_CSS, cap, eachPuntLine, esc, matchupsLabel, num, signed, signedPct, signedWins, wholePoints, whatIfHtml } from "./card";
 import { horizonLabel } from "./card-waiver";
 import type { DailyOutput } from "./daily";
 import type { WaiverOutput } from "./analyze";
@@ -85,6 +85,8 @@ export interface StreamingCard {
   none?: string;
   /** Only warnings that change what a number means. */
   notes: string[];
+  /** Issue #109: the user's what-ifs the plan was made under, the same line as the matchup card's. */
+  what_if?: string;
 }
 
 const MAX_ALTERNATIVES = 4;
@@ -292,7 +294,7 @@ export function renderStreamingCard(card: StreamingCard): string {
   const pill = card.none
     ? (a.left !== undefined ? `${a.left} add${a.left === 1 ? "" : "s"} left` : "adds")
     : `uses ${a.used}${a.left !== undefined ? ` of ${a.left}` : ""} add${(a.left ?? a.used) === 1 ? "" : "s"}${a.left !== undefined ? " left" : ""}`;
-  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(card.source === "daily" ? `streaming, ${h.period}` : `best use of adds, ${h.period}`)}</span><span class="fa-pill">${esc(pill)}</span></div>`;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(card.source === "daily" ? `streaming, ${h.period}` : `best use of adds, ${h.period}`)}</span><span class="fa-pill">${esc(pill)}</span></div>${whatIfHtml(card.what_if)}`;
   if (hl.after === undefined) {
     html += `<div class="fa-big">${lvl(hl.before)}</div><div class="fa-label">${esc(cap(hl.label))} as the roster stands</div>`;
     html += `<div class="fa-sub"></div><div class="fa-wnone">${esc(card.none ?? "")}</div>`;
@@ -330,5 +332,5 @@ export function renderStreamingCard(card: StreamingCard): string {
   const timeCss = card.plan.some((p) => p.timing) ? `\n.fa-card .fa-what small.fa-time{color:var(--fa-text)}\n` : "";
   // Issue #58: the drop cost line, only on cards that have one.
   const costCss = card.plan.some((p) => p.drop_cost) || card.alternatives.some((x) => x.drop_cost) ? `\n.fa-card small.fa-cost{display:block;color:var(--fa-muted);font-size:12px}\n` : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}${timeCss}${costCss}</style>${html}${notes}</div>`;
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}${timeCss}${costCss}${card.what_if ? WHATIF_CSS : ""}</style>${html}${notes}</div>`;
 }

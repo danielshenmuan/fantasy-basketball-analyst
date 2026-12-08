@@ -985,7 +985,7 @@ function resolveSide(list, label, side, ctx) {
     }
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...back ? { back } : {} });
+    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {} });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
@@ -1310,6 +1310,23 @@ font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color
 .fa-card .fa-legend{margin-top:16px;font-size:12px;color:var(--fa-muted)}
 .fa-card .fa-legend+.fa-days{margin-top:6px}
 `;
+function whatIfLine(me, opp) {
+  const parts = [];
+  for (const [side, them] of [[me, false], [opp, true]]) {
+    for (const r of side?.rows ?? []) {
+      const s = r.scenario;
+      if (!s || !(r.lost > 0))
+        continue;
+      const when = s.returns ? `back ${short(s.returns)}` : s.out_until ? s.out_from ? `out ${short(s.out_from)} through ${short(s.out_until)}` : `out through ${short(s.out_until)}` : s.out_from ? `out from ${short(s.out_from)}` : "out all period";
+      parts.push(`${r.entry.name}${them ? " (them)" : ""} ${when}`);
+    }
+  }
+  return parts.length ? `What-if: ${parts.join("; ")}. Your assumption${parts.length > 1 ? "s" : ""}, not the real projection.` : undefined;
+}
+var WHATIF_CSS = `
+.fa-card .fa-whatif{margin:10px 0 0;padding:6px 10px;border:1px dashed var(--fa-today);border-radius:6px;font-size:13px;color:var(--fa-today)}
+`;
+var whatIfHtml = (line) => line ? `<div class="fa-whatif" role="note">${esc(line)}</div>` : "";
 var NOTES_CSS = `
 .fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
 .fa-card .fa-notes li+li{margin-top:4px}
@@ -1337,6 +1354,8 @@ function renderMatchupCard(card) {
   const notesCss = card.notes?.length ? NOTES_CSS : "";
   const notesHtml = card.notes?.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   const noteLine = h.note ? `<div class="fa-label" style="margin:0 0 8px">${esc(h.note)}</div>` : "";
+  const whatIf = card.final ? "" : whatIfHtml(card.what_if);
+  const whatIfCss = whatIf ? WHATIF_CSS : "";
   if (card.final) {
     const f = card.final;
     const R = { won: "W", lost: "L", tied: "T" };
@@ -1344,7 +1363,7 @@ function renderMatchupCard(card) {
     const rows = f.categories?.length ? `<div class="fa-rows">${f.categories.map((c) => `<span>${esc(c.name)}</span><span>${fmt(c.name, c.you)} – ${fmt(c.name, c.opponent)}</span><span class="fa-pct">${R[c.result]}</span>`).join("")}</div>` : "";
     return `<div class="fa-card"><style>${CSS.trim()}${notesCss}</style>` + `<div class="fa-head"><span>${title}</span></div>${noteLine}` + `<div class="fa-big">${esc(f.score)}</div><div class="fa-label">Final: you ${f.result}</div>${rows}${notesHtml}</div>`;
   }
-  return `<div class="fa-card"><style>${CSS.trim()}${notesCss}</style>` + `<div class="fa-head"><span>${title}</span>${pill}</div>${noteLine}` + (card.each ? `<div class="fa-big">${card.each.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${card.each.total}</span></div><div class="fa-label">${esc(cap(card.each.label))}</div>` : `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0].toUpperCase() + card.headline.label.slice(1))}</div>`) + `<div class="fa-sub">${sub.join("")}</div>${body}${days}${notesHtml}</div>`;
+  return `<div class="fa-card"><style>${CSS.trim()}${notesCss}${whatIfCss}</style>` + `<div class="fa-head"><span>${title}</span>${pill}</div>${noteLine}${whatIf}` + (card.each ? `<div class="fa-big">${card.each.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${card.each.total}</span></div><div class="fa-label">${esc(cap(card.each.label))}</div>` : `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0].toUpperCase() + card.headline.label.slice(1))}</div>`) + `<div class="fa-sub">${sub.join("")}</div>${body}${days}${notesHtml}</div>`;
 }
 var ordinal = (n) => {
   const m = n % 100, s = m >= 11 && m <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th";
@@ -2815,7 +2834,7 @@ function renderLineupCard(card) {
   const h = card.header;
   const span = h.first === h.last ? short2(h.first) : `${short2(h.first)}–${short2(h.last)}`;
   const title = [h.week_label ? esc(h.week_label) : "", `Lineups ${span}`].filter(Boolean).join(" · ");
-  let html = `<div class="fa-head"><span>${esc(h.team)} · ${title}</span><span class="fa-pill">${esc(h.slots)}</span></div>`;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${title}</span><span class="fa-pill">${esc(h.slots)}</span></div>${whatIfHtml(card.what_if)}`;
   const sub = [`<span>Counted games <b>${num(card.counted_total)}</b></span>`];
   if (card.set_vs_best && card.set_vs_best.games_as_set !== card.set_vs_best.games_best)
     sub.push(`<span>Games as set <b>${num(card.set_vs_best.games_as_set)}</b>, with the best lineup each day <b>${num(card.set_vs_best.games_best)}</b></span>`);
@@ -2844,7 +2863,7 @@ function renderLineupCard(card) {
   }
   html += `<div class="fa-keys">${card.legend.map((k) => `<span><span class="fa-cell ${k === "set" ? "fa-c-no_game fa-set" : `fa-c-${k}`}"></span>${LABEL[k]}</span>`).join("")}</div>`;
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((x) => `<li>${esc(cap(x))}</li>`).join("")}</ul>` : "";
-  return `<div class="fa-card fa-wide"><style>${CSS.trim()}${TEAM_CSS}${LINEUP_CSS}</style>${html}${notes}</div>`;
+  return `<div class="fa-card fa-wide"><style>${CSS.trim()}${TEAM_CSS}${LINEUP_CSS}${card.what_if ? WHATIF_CSS : ""}</style>${html}${notes}</div>`;
 }
 
 // src/card-streaming.ts
@@ -3040,7 +3059,7 @@ function renderStreamingCard(card) {
   const n = card.matchups ?? 1;
   const sgn = (x) => cats ? signedWins(Math.round(x * n * 100) / 100) : signed(x);
   const pill = card.none ? a.left !== undefined ? `${a.left} add${a.left === 1 ? "" : "s"} left` : "adds" : `uses ${a.used}${a.left !== undefined ? ` of ${a.left}` : ""} add${(a.left ?? a.used) === 1 ? "" : "s"}${a.left !== undefined ? " left" : ""}`;
-  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(card.source === "daily" ? `streaming, ${h.period}` : `best use of adds, ${h.period}`)}</span><span class="fa-pill">${esc(pill)}</span></div>`;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(card.source === "daily" ? `streaming, ${h.period}` : `best use of adds, ${h.period}`)}</span><span class="fa-pill">${esc(pill)}</span></div>${whatIfHtml(card.what_if)}`;
   if (hl.after === undefined) {
     html += `<div class="fa-big">${lvl(hl.before)}</div><div class="fa-label">${esc(cap(hl.label))} as the roster stands</div>`;
     html += `<div class="fa-sub"></div><div class="fa-wnone">${esc(card.none ?? "")}</div>`;
@@ -3073,7 +3092,7 @@ function renderStreamingCard(card) {
   const costCss = card.plan.some((p) => p.drop_cost) || card.alternatives.some((x) => x.drop_cost) ? `
 .fa-card small.fa-cost{display:block;color:var(--fa-muted);font-size:12px}
 ` : "";
-  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}${timeCss}${costCss}</style>${html}${notes}</div>`;
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${STREAM_CSS}${card.timeline?.length ? PLAN_CSS : ""}${extraCss}${timeCss}${costCss}${card.what_if ? WHATIF_CSS : ""}</style>${html}${notes}</div>`;
 }
 
 // src/eachcat.ts
@@ -5289,6 +5308,12 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
   const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {} }) : undefined;
+  const whatIf = whatIfLine(me.res, opp?.res);
+  if (whatIf) {
+    for (const k of [card, lineup_card, streaming_card])
+      if (k)
+        k.what_if = whatIf;
+  }
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
 
@@ -7646,6 +7671,12 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
   const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {} }) : undefined;
+  const whatIf = whatIfLine(me.res, opp?.res);
+  if (whatIf) {
+    for (const k of [card, lineup_card, streaming_card])
+      if (k)
+        k.what_if = whatIf;
+  }
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
 function sitOne(input, name, date) {

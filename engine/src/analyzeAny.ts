@@ -13,7 +13,7 @@ import { resolveAvailability } from "./pool";
 import { addDays, gamesWithAvailability } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildDailyStreamingCard } from "./card-streaming";
-import { buildMatchupCard } from "./card";
+import { buildMatchupCard, whatIfLine } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, typicalOpponentDays, type DailyEngine } from "./daily";
 import { gtdChecks, type GtdCheck } from "./gtd";
@@ -547,5 +547,8 @@ function runAnyMatchup(
   const streaming_card = daily
     ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}) })
     : undefined;
+  // Issue #109: a card built on the user's what-ifs says so, on every card the matchup returns.
+  const whatIf = whatIfLine(me.res, opp?.res);
+  if (whatIf) for (const k of [card, lineup_card, streaming_card]) if (k) k.what_if = whatIf;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }

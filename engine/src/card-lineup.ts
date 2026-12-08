@@ -1,4 +1,4 @@
-import { CSS, TBD_NOTE, TEAM_CSS, cap, esc, num } from "./card";
+import { CSS, TBD_NOTE, TEAM_CSS, WHATIF_CSS, cap, esc, num, whatIfHtml } from "./card";
 import type { DailyOutput, LineupCell } from "./daily";
 
 /**
@@ -37,6 +37,8 @@ export interface LineupCard {
   legend: (LineupCell["state"] | "set")[];
   /** Only warnings that change what a number means. */
   notes: string[];
+  /** Issue #109: the user's what-ifs behind the "out" cells, the same line as the matchup card's. */
+  what_if?: string;
 }
 
 export interface LineupCardContext {
@@ -114,7 +116,7 @@ export function renderLineupCard(card: LineupCard): string {
   const h = card.header;
   const span = h.first === h.last ? short(h.first) : `${short(h.first)}–${short(h.last)}`;
   const title = [h.week_label ? esc(h.week_label) : "", `Lineups ${span}`].filter(Boolean).join(" · ");
-  let html = `<div class="fa-head"><span>${esc(h.team)} · ${title}</span><span class="fa-pill">${esc(h.slots)}</span></div>`;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${title}</span><span class="fa-pill">${esc(h.slots)}</span></div>${whatIfHtml(card.what_if)}`;
   const sub = [`<span>Counted games <b>${num(card.counted_total)}</b></span>`];
   if (card.set_vs_best && card.set_vs_best.games_as_set !== card.set_vs_best.games_best) sub.push(`<span>Games as set <b>${num(card.set_vs_best.games_as_set)}</b>, with the best lineup each day <b>${num(card.set_vs_best.games_best)}</b></span>`);
   const sv = card.set_vs_best;
@@ -142,5 +144,5 @@ export function renderLineupCard(card: LineupCard): string {
   html += `<div class="fa-keys">${card.legend.map((k) =>
     `<span><span class="fa-cell ${k === "set" ? "fa-c-no_game fa-set" : `fa-c-${k}`}"></span>${LABEL[k]}</span>`).join("")}</div>`;
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((x) => `<li>${esc(cap(x))}</li>`).join("")}</ul>` : "";
-  return `<div class="fa-card fa-wide"><style>${CSS.trim()}${TEAM_CSS}${LINEUP_CSS}</style>${html}${notes}</div>`;
+  return `<div class="fa-card fa-wide"><style>${CSS.trim()}${TEAM_CSS}${LINEUP_CSS}${card.what_if ? WHATIF_CSS : ""}</style>${html}${notes}</div>`;
 }
