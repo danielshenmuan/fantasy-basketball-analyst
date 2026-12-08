@@ -6,7 +6,7 @@ import { EACH_PUNT_NOTE } from "../src/analyze";
 import { renderWaiverCard } from "../src/card-waiver";
 import { renderTradeCard } from "../src/card";
 
-/** Issue #73: in an each-category league a stated punt changes nothing; the card says so in one line. */
+/** Issue #73, revised by #98: in an each-category league a stated punt leaves the ranking alone; the punt fit sits beside it. */
 const fixture = fx.players as unknown as PlayerSeason[];
 const TEAMS = ["BOS", "NYK", "LAL", "DEN", "MIA", "PHX"];
 const day = (n: number) => addDays("2026-11-23", n);
@@ -28,7 +28,7 @@ const opponent = rank.slice(30, 43).map((i) => ({ name: nm(i) }));
 const candidates = rank.slice(0, 40).filter((i) => !rank.slice(30, 53).includes(i)).slice(0, 9).map((i) => ({ name: nm(i) }));
 const ELEVEN = ["FG%", "FT%", "3PM", "Points", "Rebounds", "Assists", "Steals", "Blocks", "Turnovers", "Assist/Turnover Ratio", "Double-Doubles"];
 const EACH = { teams: 12, roster_spots: 13, format: "h2h_each_category" as const, categories: ELEVEN };
-const LINE = "Punting AST, A/T: each category counts on its own, so results are the same.";
+const LINE = 'Punting AST, A/T: moves are ranked on every category; "with your stated punt" counts the 9 kept categories only.';
 const waiver = (punt?: string[]) => analyze({ league: EACH, roster, waiver: { weeks: 300, lineup_slots: 10, horizon_weeks: 1, candidates, top: 5, adds_left: 2, ...(punt ? { punt } : {}) } }, snapshot).waiver!;
 
 describe("issue #73: each-category punt", () => {
@@ -38,7 +38,7 @@ describe("issue #73: each-category punt", () => {
     expect(withPunt.card!.notes).toContain(LINE);
     expect(renderWaiverCard(withPunt.card!)).toContain("Punting AST, A/T");
     expect(withPunt.assumptions).toContain(EACH_PUNT_NOTE);
-    expect(withPunt.streaming_card!.notes).toContain(LINE);
+    expect(withPunt.streaming_card!.notes.join(" ")).toContain("with your stated punt (AST, A/T)");
   });
   test("waiver: without a punt, no line", () => {
     expect(without.card!.notes.join(" ")).not.toContain("Punting");
@@ -49,11 +49,11 @@ describe("issue #73: each-category punt", () => {
   });
   test("trade: the same line, the per-category changes kept (punted ones included)", () => {
     const t = analyze({ league: EACH, roster, trade: { weeks: 300, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, give: [roster[0]!], get: [opponent[0]!], punt: ["AST", "A/T"] } }, snapshot).trade!;
-    expect(t.card!.notes).toContain(LINE);
+    expect(t.card!.notes.join(" ")).toMatch(/^Overall .+ categories a week; with your stated punt \(AST, A\/T\): .+ of 9\.$/m);
     const html = renderTradeCard(t.card!);
-    expect(html).toContain("Punting AST, A/T");
+    expect(html).toContain("with your stated punt (AST, A/T)");
     const t0 = analyze({ league: EACH, roster, trade: { weeks: 300, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, give: [roster[0]!], get: [opponent[0]!] } }, snapshot).trade!;
-    expect(t0.card!.notes.join(" ")).not.toContain("Punting");
+    expect(t0.card!.notes.join(" ")).not.toContain("punt");
     expect(t.card!.categories).toEqual(t0.card!.categories);
     expect(t.card!.categories!.map((c) => c.name)).toContain("AST");
   }, 60000);

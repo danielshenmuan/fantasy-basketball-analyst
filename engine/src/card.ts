@@ -21,8 +21,16 @@ export const signedCats = (x: number) => (x > 0 ? `+${x.toFixed(2)}` : x < 0 ? `
 export const TBD_NOTE = "Some games still TBD: game counts may be low.";
 export const SHOOTING_NOTE = "Shooting so far: estimated.";
 export const NO_ADDS = "No adds left.";
-/** Issue #73: a stated punt in an each-category league changes nothing; say so in one line. */
-export const eachPuntLine = (punted: string[]) => `Punting ${punted.join(", ")}: each category counts on its own, so results are the same.`;
+/** Two decimals, signed ("+0.41", "−0.23", "0.00"): expected categories won a week. */
+export const signed2 = (x: number) => { const r = Math.round(x * 100) / 100; return r > 0 ? `+${r.toFixed(2)}` : r < 0 ? `−${(-r).toFixed(2)}` : "0.00"; };
+/**
+ * Issue #98 (replaces #73's "results are the same"): a stated punt in an each-category league. With the punt fit: "Overall +0.17;
+ * with your stated punt (REB, BLK, FG%): +0.41 of 6." (expected categories won a week). Without one (a plan that has no punt
+ * fit): the numbers count every category.
+ */
+export const eachPuntLine = (punted: string[], fit?: { overall: number; delta: number; kept: number }) => fit
+  ? `Overall ${signed2(fit.overall)} categories a week; with your stated punt (${punted.join(", ")}): ${signed2(fit.delta)} of ${fit.kept}.`
+  : `Punting ${punted.join(", ")}: these numbers count every category.`;
 
 /** Whole points of win chance, signed (issue #67): "+5%", "−11%", "0%". The % means percentage points. */
 export const signedPct = (x: number) => { const r = Math.round(x); return r > 0 ? `+${r}%` : r < 0 ? `−${-r}%` : "0%"; };
@@ -560,7 +568,17 @@ const lookOf = (p: VetoPlayer) => [...(p.rank !== undefined ? [`ranked ${ordinal
 export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
   const notes = [...(c.leftOut ?? [])];
-  if (c.each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
+  if (c.each && c.eachPunt?.length) {
+    // Issue #98: beside the overall change, the change over the kept categories.
+    const f = o.you?.each_punt_fit;
+    if (f && o.mode === "evaluate") notes.push(eachPuntLine(c.eachPunt, { overall: o.you!.delta_categories ?? 0, delta: f.delta_categories, kept: f.kept }));
+    else {
+      const offs = (o.offers ?? []).slice(0, 5).filter((x) => x.you.each_punt_fit);
+      notes.push(offs.length
+        ? `With your stated punt (${c.eachPunt.join(", ")}), over the ${offs[0]!.you.each_punt_fit!.kept} kept categories a week: ${offs.map((x) => `${x.give} → ${x.get} ${signed2(x.you.each_punt_fit!.delta_categories)}`).join(", ")}.`
+        : eachPuntLine(c.eachPunt));
+    }
+  }
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;

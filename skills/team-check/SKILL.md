@@ -96,6 +96,13 @@ What it shows: every team in the league, one row each, sorted by expected final 
 The snapshot holds per-season averages for NBA players and the time it was generated (`snapshot.generated_at` in the result). It contains no game logs and no ownership data. When it is more than two days older than `as_of` (or today) during the season, the result has `stale_data` (`days_old`) and a warning, and every card says "Data is N days old."; tell the user first.
 
 
+## A punt the user has stated
+
+Only when the user has **stated** a punt, in this chat or as `strategy.punt` on their league card, send it as top-level `punt` (for example `"punt":["REB","BLK","FG%"]`; a chat statement overrides the card for that request), and say in one line that you are using it. Never suggest or infer one. The overall numbers do not change; `punt_view` adds the team counted over the kept categories only (issue #98):
+- `punt_view.ranking`: the kept categories' percentiles. `punt_view.week` (with a weekly simulation): each kept category's win chance and, in each-category leagues, `expected_categories` out of `of` (the kept count).
+- `punt_view.players` (nine categories): the active players by their category scores over the kept categories, weakest first, with `overall` beside it. When the user asks who is weakest or who to drop under their punt, read this list, not the overall one.
+- The card shows only the kept categories' rows and one line naming the punt ("Punting REB, BLK, FG%: 3.40 of 6 kept categories expected a week; rows show the 6 kept.").
+
 ## Each-category leagues (`format: h2h_each_category`)
 
 Send `league.format` (and `tie_value` when it is not 0.5). The weekly headline is **expected categories won** against a typical team (`matchup.each_category.expected_categories_won`, with `most_likely`), not the week win chance: "Expected categories won in a typical week: 4.8 of 9 (most likely 5-4)". The percentiles and each category's win chance read as before.

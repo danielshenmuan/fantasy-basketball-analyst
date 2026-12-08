@@ -116,6 +116,8 @@ export interface AnyAnalyzeOutput {
   outlook?: import("./outlook").OutlookOutput;
   /** The numbers the team-check card shows (see card.ts). */
   team_card?: import("./card").TeamCheckCard;
+  /** Issue #98: with a stated punt (top-level `punt`), the team counted over the kept categories. */
+  punt_view?: import("./teampunt").TeamPuntView;
 }
 
 const band = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");
