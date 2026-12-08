@@ -4598,21 +4598,22 @@ function estimateForm(p, o) {
   }
   if (missed && past)
     basis.missed_season = { season: o.reference, from: past.season };
-  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
+  const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < RETURN_WINDOW_MIN_GAMES) : []);
+  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
   if (rc)
     basis.role_change = rc;
   const seasonsUsed = [...gS > 0 ? [o.current] : [], ...past ? [past.season] : []];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
   return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted ? { currentSeasonOnly: true } : {}, basis };
 }
-function roleChange(p, cur, last, recent) {
+function roleChange(p, cur, last, recent, leftOut = new Set) {
   const gS = cur?.gp ?? 0;
   const young = gS < PAST_SEASON.untilGames;
   const windows = [];
   if (recent && gS > 0)
     for (const k of ["last7", "last15"]) {
       const w = p.recent?.[k];
-      if (validWindow(w) && recent.windows[k])
+      if (validWindow(w) && recent.windows[k] && !leftOut.has(k))
         windows.push({ window: k, gp: w.gp, mpg: w.mpg });
     }
   if (young && !(last && last.mpg > 0)) {
