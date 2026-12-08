@@ -5,8 +5,13 @@
  *  - estimated: only FG% / FT% were given. Banked attempts are estimated as the sum over the counted players of
  *    per-game attempts x games already played, then turned into made shots with the given percentage.
  *  - fresh-week: the live score could not be used (percentages missing too): the whole week is simulated from 0-0.
+ * Issue #89: a fourth label, not a route: not_started, a matchup period that starts after `as_of` (nothing played, so no live
+ * score at all). The week is simulated from 0-0 like fresh-week, but nothing was missed, so the card shows no live-score pill.
  */
-export type LiveScore = "exact" | "estimated" | "fresh-week";
+export type LiveScore = "exact" | "estimated" | "fresh-week" | "not_started";
+
+/** Issue #89: the live score was read (exact or estimated). */
+export const liveScoreRead = (l: LiveScore): boolean => l === "exact" || l === "estimated";
 
 /**
  * Measured 2026-11-25 on the 2025-26 season (ESPN box scores, 32,000 player-games; about 1,300 random 10-player rosters per

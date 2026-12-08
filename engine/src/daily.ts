@@ -593,8 +593,8 @@ export function runDaily<T>(
     for (const [k, v] of savedS) starts.set(k, v);
     for (const [k, v] of savedB) benches.set(k, v);
     out.compare_with_weekly = cmp;
-    if (a.me.chosen.some((c) => c.counted)) notes.push(`The weekly matchup number and the week win chance with daily lineups both field the best lineup every day (a player with no game that day never holds a counted slot). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
-    else notes.push(`The weekly matchup number counts each lineup player's games all week; the week win chance with daily lineups fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are weekly totals, so this number favours you; give the real opponent. "}See compare_with_weekly.`);
+    if (a.me.chosen.some((c) => c.counted)) notes.push(`The weekly matchup number and the week win chance with daily lineups both field the best lineup every day (a player with no game that day never holds a counted slot). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are fielded day by day too (positions ignored for them). "}See compare_with_weekly.`);
+    else notes.push(`The weekly matchup number counts each lineup player's games all week; the week win chance with daily lineups fields the best lineup every day, so bench players start on days when starters have no game (you: ${cmp.your_games.from_bench >= 0 ? "+" : ""}${cmp.your_games.from_bench} games${cmp.opponent_games ? `, opponent: ${cmp.opponent_games.from_bench >= 0 ? "+" : ""}${cmp.opponent_games.from_bench} games` : ""}). ${a.opp ? "Both rosters are fielded day by day. " : "No opponent roster was given: the typical opponents are fielded day by day too (positions ignored for them). "}See compare_with_weekly.`);
   }
 
   if (mySet.size > 0 || oppSet.size > 0) {
@@ -1078,3 +1078,16 @@ export function moveDays(snapshot: Snapshot, start: string | null, gamesFor: (te
 
 /** The same days for typical opponents (no injuries: each player plays his team's games). */
 export const opponentDays = (d: DailyWeek): OpponentDays => ({ days: d.days, on: (team) => d.gamesOn({ team } as Entry) });
+
+/**
+ * Issue #90: the typical opponents' days for a matchup with no opponent roster. In a daily-lock league with a day-by-day
+ * schedule your side is fielded each day (#87), so the typical opponents are fielded the same way, as the waiver and trade
+ * weeks already were (#40). Otherwise (weekly lock, or no days in the snapshot) undefined: weekly totals on both sides.
+ */
+export function typicalOpponentDays(
+  input: { league: { lineup_lock?: string } }, snapshot: Snapshot, start: string | null, gamesFor: (team?: string) => number, length: number,
+): OpponentDays | undefined {
+  if (input.league.lineup_lock !== "daily") return undefined;
+  const d = moveDays(snapshot, start, gamesFor, length);
+  return d ? opponentDays(d) : undefined;
+}

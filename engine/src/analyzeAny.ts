@@ -15,7 +15,7 @@ import { buildLineupCard } from "./card-lineup";
 import { buildDailyStreamingCard } from "./card-streaming";
 import { buildMatchupCard } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
-import { moveDays, opponentDays, runDaily, type DailyEngine } from "./daily";
+import { moveDays, opponentDays, runDaily, typicalOpponentDays, type DailyEngine } from "./daily";
 import { gtdChecks, type GtdCheck } from "./gtd";
 import { liveMoveInput, thisMatchupOf } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
@@ -25,7 +25,7 @@ import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { prepareSoFar, type SoFarSide } from "./sofar";
-import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
+import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, luckScale, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
 import { resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
@@ -49,7 +49,7 @@ export interface AnyMatchupOutput {
   lineup_slots: number;
   weeks: number;
   so_far_counted: boolean;
-  /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0). */
+  /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0); "not_started" (issue #89) when the period starts after as_of and no live score was given. */
   live_score: LiveScore;
   /** Issue #74: `as_of` is after the matchup period: its final (with so_far) or the next period shown. Say `note` first. */
   period_over?: import("./periodover").PeriodOver;
@@ -116,6 +116,10 @@ export interface AnyAnalyzeOutput {
   outlook?: import("./outlook").OutlookOutput;
   /** The numbers the team-check card shows (see card.ts). */
   team_card?: import("./card").TeamCheckCard;
+  /** Issue #98: with a stated punt (top-level `punt`), the team counted over the kept categories. */
+  punt_view?: import("./teampunt").TeamPuntView;
+  /** Issue #99: your whole roster ranked among your leaguemates (or typical teams fielded day by day). */
+  league_rank?: import("./leaguerank").LeagueRank;
 }
 
 const band = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");
@@ -338,9 +342,11 @@ function runAnyMatchup(
   const soFarNotes = prep?.notes ?? [];
   const sfReady: SoFar | undefined = sfIn && prep && !prep.unusable ? { ...sfIn, you: prep.you as SoFar["you"], opponent: prep.opponent as SoFar["opponent"] } : undefined;
   const shotsKnown = { fg: needShots.fg && !prep?.shotsMissing.includes("fg"), ft: needShots.ft && !prep?.shotsMissing.includes("ft") };
-  const liveScore: LiveScore = sfReady ? (prep!.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown)) : "fresh-week";
+  // Issue #89: a period that starts after as_of has no live score: "not_started", not "fresh-week".
+  const notStarted = mp.period.start > asOfOf(input, snapshot);
+  const liveScore: LiveScore = sfReady ? (prep!.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown)) : notStarted ? "not_started" : "fresh-week";
   const sf = sfReady;
-  if (sfIn && !sf) assumptions.push(FRESH_WEEK_NOTE);
+  if (sfIn && !sf && !notStarted) assumptions.push(FRESH_WEEK_NOTE);
   for (const n of soFarNotes) assumptions.push(`WARNING: ${n}`);
   const weekStart = mp.weekStart;
   const week = mp.week;
@@ -395,8 +401,10 @@ function runAnyMatchup(
     opponents = [o.totals];
     names = [...me.names, ...o.names.map((n) => ({ ...n, input: `${n.input} (opponent)` }))];
   } else {
-    opponents = typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 300, seed: input.seed ?? 1 });
-    assumptions.push(`Typical opponents: ${opponents.length} teams from 300 simulated ${teams}-team drafts on this league's categories, each playing its best ${slots} players. Positions are ignored for them${slotList ? "; your team uses the league's real slots" : ""}.`);
+    // Issue #90: in a daily-lock league your side is fielded day by day (#87), so the typical opponents are too, as in waivers and trades.
+    const days = typicalOpponentDays(input, snapshot, week ? weekStart : null, gamesFor, mp.period.days);
+    opponents = typicalAnyOpponents(pool as never, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 300, seed: input.seed ?? 1, ...(days ? { daily: days, chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {}) });
+    assumptions.push(`Typical opponents: ${opponents.length} teams from 300 simulated ${teams}-team drafts on this league's categories, each playing its best ${slots} players${days ? " each day among those with a game" : ""}. Positions are ignored for them${slotList ? "; your team uses the league's real slots" : ""}.`);
   }
   const weeks = m.weeks ?? DEFAULT_WEEKS;
   const bank = (b: AnyBanked): BaseTotals => ({ ...ZERO_BASE(), ...Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v === "number")) });

@@ -5,7 +5,7 @@ import {
   CATEGORIES, type Band, type Category, type Confidence, type LeagueBaselines, type PlayerHistory,
 } from "./types";
 import { ENGINE_VERSION } from "./fantasyValue";
-import { lowConfidenceNote, type FormEstimate, type PlayerBasis } from "./recent";
+import { lowConfidenceNote, missedSeasonNote, type FormEstimate, type PlayerBasis } from "./recent";
 
 /** A note as a sentence: first letter capitalised, full stop. */
 const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}.`;
@@ -102,6 +102,7 @@ export function assessTeam(
     else if (x.est.confidence === "none") note = "No NBA data (rookie or no recent games): counted as an average rostered player.";
     else if (x.est.currentSeasonOnly) note = `No completed NBA seasons: judged on this season only (${x.est.effectiveGames.toFixed(0)} games, ${x.est.seasonsUsed[0]}). Small sample, treat with care.`;
     else if (x.est.basis?.few_games) note = sentence(lowConfidenceNote(x.est.basis)!);
+    else if (x.est.basis?.missed_season) note = missedSeasonNote(x.est.basis)!;
     else if (x.est.confidence === "low") note = `Small sample (${x.est.effectiveGames.toFixed(0)} effective games): treat with care.`;
     else if (x.est.basis?.role_change) note = roleNote(x.est.basis.role_change);
     else if (!x.est.basis && !x.est.seasonsUsed.includes(opts.reference)) note = `Estimated from ${x.est.seasonsUsed.join(", ")}; he did not play ${opts.reference}.`;

@@ -185,7 +185,7 @@ export function buildWaiverStreamingCard(o: WaiverOutput, c: WaiverStreamingCont
   const helps = b.moves.length > 0 && (each ? b.delta_categories! > 0 : b.delta_points > 0);
   const within = horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`;
   const notes: string[] = [];
-  if (each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
+  if (each && c.eachPunt?.length) notes.push(helps && b.each_punt_fit ? eachPuntLine(c.eachPunt, { overall: b.delta_categories!, delta: b.each_punt_fit.delta_categories, kept: b.each_punt_fit.kept }) : eachPuntLine(c.eachPunt));
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   return {
     kind: "streaming", source: "waiver", ...(each ? { unit: "categories" as const, matchups: c.periodWeeks.length || 1 } : {}),

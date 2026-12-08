@@ -1,4 +1,4 @@
-import { CSS, TBD_NOTE, TEAM_CSS, cap, eachPuntLine, esc, matchupsLabel, num, signed, signedPct, signedWins, wholePoints } from "./card";
+import { CSS, TBD_NOTE, TEAM_CSS, cap, esc, signed2, matchupsLabel, num, signed, signedPct, signedWins, wholePoints } from "./card";
 import { roleText, statusHtml } from "./card-picks";
 import type { WaiverOutput } from "./analyze";
 import { decidedLines, liveGaps, type CategoryStatus, type DecidedLine } from "./catstatus";
@@ -28,7 +28,7 @@ export interface WaiverCard {
     horizon: string;
   };
   /** The week win chance as the roster stands, and with the user's stated punt counted as lost (only when one was stated). */
-  baseline: { /** Issue #68, live waiver: this matchup now (expected categories won, or week win chance in percent). */ this_matchup?: number; week_win_pct: number; punt?: { punted: string[]; week_win_pct: number }; /** Each-category leagues: expected categories won a week as the roster stands. */ expected_categories?: number };
+  baseline: { /** Issue #68, live waiver: this matchup now (expected categories won, or week win chance in percent). */ this_matchup?: number; week_win_pct: number; punt?: { punted: string[]; week_win_pct: number }; /** Issue #98, each-category leagues with a stated punt: expected categories won a week over the kept categories. */ each_punt?: { punted: string[]; kept: number; expected_categories: number }; /** Each-category leagues: expected categories won a week as the roster stands. */ expected_categories?: number };
   /** The engine's moves in its order, at most six. */
   rows: {
     add: string;
@@ -40,6 +40,8 @@ export interface WaiverCard {
     category_wins?: number;
     /** Only with a stated punt: the same change with the punted categories counted as lost. */
     punt_delta_points?: number;
+    /** Each-category leagues with a stated punt (issue #98): the change in expected categories won a week over the kept categories. */
+    punt_categories?: { delta: number; kept: number };
     /** The added player's games in the first period of the horizon. Absent when the data has no schedule. */
     games?: number;
     /** Category leagues: the one or two categories this move changes most, whole points of win chance (punted ones left out when a punt was stated). */
@@ -142,13 +144,14 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
   // Issue #68: with no add left, no move is listed for this matchup.
   const noAdds = o.best_use_of_adds?.adds_left === 0;
   const each = Boolean(c.each && o.baseline_expected_categories !== undefined);
-  if (each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
+  if (each && c.eachPunt?.length) notes.push(`Punting ${c.eachPunt.join(", ")}: moves are ranked on every category; "with your stated punt" counts the ${o.each_punt_fit?.kept ?? "kept"} kept categories only.`);
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   const n = c.periodWeeks.length || 1;
   const rows: WaiverCard["rows"] = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add, drop: m.drop, delta_points: each ? m.delta_categories ?? 0 : m.delta_points,
     ...(each ? { category_wins: Math.round((m.delta_categories ?? 0) * n * 100) / 100 } : {}),
     ...(m.punt_fit ? { punt_delta_points: m.punt_fit.delta_points } : {}),
+    ...(each && m.each_punt_fit ? { punt_categories: { delta: m.each_punt_fit.delta_categories, kept: m.each_punt_fit.kept } } : {}),
     ...(o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {}),
     ...(c.points
       ? (m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {})
@@ -169,7 +172,7 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
   return {
     kind: "waiver", ...(each ? { unit: "categories" as const, matchups: n } : {}), ...(forced ? { forced } : {}), ...(live ? { matchups_label: n <= 1 ? "next matchup" : `next ${n} matchups` } : {}),
     header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
-    baseline: { ...(live ? { this_matchup: each ? o.this_matchup_baseline!.expected_categories ?? 0 : o.this_matchup_baseline!.week_win_pct } : {}), week_win_pct: o.baseline_week_win_pct, ...(o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}), ...(each ? { expected_categories: o.baseline_expected_categories! } : {}) },
+    baseline: { ...(live ? { this_matchup: each ? o.this_matchup_baseline!.expected_categories ?? 0 : o.this_matchup_baseline!.week_win_pct } : {}), week_win_pct: o.baseline_week_win_pct, ...(o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}), ...(each && o.each_punt_fit ? { each_punt: { punted: o.each_punt_fit.punted, kept: o.each_punt_fit.kept, expected_categories: o.each_punt_fit.baseline_expected_categories } } : {}), ...(each ? { expected_categories: o.baseline_expected_categories! } : {}) },
     rows,
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? (live ? "games next period" : "games this period") : live ? "games next week" : "games this week",
     more: noAdds ? 0 : Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
@@ -225,7 +228,8 @@ export function renderWaiverCard(card: WaiverCard): string {
   const sgn = (r: { delta_points: number; category_wins?: number }) => (cats ? signedWins(val(r)) : signed(r.delta_points));
   const tm = b.this_matchup !== undefined ? `<span>This matchup now <b>${cats ? b.this_matchup.toFixed(2) : `${b.this_matchup}%`}</b></span>` : "";
   html += (cats && b.expected_categories !== undefined ? `<div class="fa-sub">${tm}<span>${tm ? "Later" : "Now"} <b>${b.expected_categories.toFixed(2)}</b> categories a week</span>` : `<div class="fa-sub">${tm}<span>Week win chance ${tm ? "later" : "now"} <b>${b.week_win_pct}%</b></span>`) +
-    (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + `</div>`;
+    (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") +
+    (b.each_punt ? `<span>With your stated punt (${esc(b.each_punt.punted.join(", "))}) <b>${b.each_punt.expected_categories.toFixed(2)}</b> of ${b.each_punt.kept}</span>` : "") + `</div>`;
   if (card.none) {
     html += `<div class="fa-wnone">${esc(card.none)}</div>`;
   } else {
@@ -239,6 +243,7 @@ export function renderWaiverCard(card: WaiverCard): string {
       if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
       if (r.categories?.length) meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ")}</span>`);
       if (r.role_change) meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
+      if (r.punt_categories) meta.push(`<span>With your stated punt <b class="${dir(r.punt_categories.delta)}">${signed2(r.punt_categories.delta)}</b> of ${r.punt_categories.kept}</span>`);
       if (r.punt_delta_points !== undefined) meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
       return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` +
         `<span class="fa-wnum ${dir(val(r))}">${sgn(r)}</span></div>` +
