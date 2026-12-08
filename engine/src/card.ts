@@ -269,11 +269,15 @@ export function renderMatchupCard(card: MatchupCard): string {
   const h = card.header;
   const period = h.period_start && h.period_end ? `${short(h.period_start)} to ${short(h.period_end)}` : "this week";
   const title = [h.week_label ? esc(h.week_label) : period, `vs ${esc(h.opponent)}`].join(" · ");
-  const pill = `<span class="fa-pill" title="live score">live score: ${esc(h.live_score)}</span>`;
+  // Issue #89: a period not started has no live score: the pill says when it starts instead.
+  const notStarted = h.live_score === "not_started";
+  const pill = notStarted
+    ? (h.period_start ? `<span class="fa-pill">starts ${weekdayOf(h.period_start)} ${short(h.period_start)}</span>` : "")
+    : `<span class="fa-pill" title="live score">live score: ${esc(h.live_score)}</span>`;
   const sub: string[] = [];
   if (card.likely_final) sub.push(`<span>Likely final <b>${esc(card.likely_final.score)}</b> (${card.likely_final.pct}% chance)</span>`);
   if (card.headline.tie_pct) sub.push(`<span>Tie <b>${card.headline.tie_pct}%</b></span>`);
-  sub.push(`<span>Games left: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
+  sub.push(`<span>${notStarted ? "Games" : "Games left"}: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
   let body = "";
   if (card.categories?.length) {
     body = `${card.each ? `<div class="fa-legend" style="margin:0 0 8px">Chance to win each category</div>` : ""}<div class="fa-rows">${card.categories.map((c) =>

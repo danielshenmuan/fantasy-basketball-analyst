@@ -1318,13 +1318,14 @@ function renderMatchupCard(card) {
   const h = card.header;
   const period = h.period_start && h.period_end ? `${short(h.period_start)} to ${short(h.period_end)}` : "this week";
   const title = [h.week_label ? esc(h.week_label) : period, `vs ${esc(h.opponent)}`].join(" · ");
-  const pill = `<span class="fa-pill" title="live score">live score: ${esc(h.live_score)}</span>`;
+  const notStarted = h.live_score === "not_started";
+  const pill = notStarted ? h.period_start ? `<span class="fa-pill">starts ${weekdayOf(h.period_start)} ${short(h.period_start)}</span>` : "" : `<span class="fa-pill" title="live score">live score: ${esc(h.live_score)}</span>`;
   const sub = [];
   if (card.likely_final)
     sub.push(`<span>Likely final <b>${esc(card.likely_final.score)}</b> (${card.likely_final.pct}% chance)</span>`);
   if (card.headline.tie_pct)
     sub.push(`<span>Tie <b>${card.headline.tie_pct}%</b></span>`);
-  sub.push(`<span>Games left: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
+  sub.push(`<span>${notStarted ? "Games" : "Games left"}: you <b>${card.games_left.you}</b>${card.games_left.opponent === null ? "" : `, them <b>${card.games_left.opponent}</b>`}</span>`);
   let body = "";
   if (card.categories?.length) {
     body = `${card.each ? `<div class="fa-legend" style="margin:0 0 8px">Chance to win each category</div>` : ""}<div class="fa-rows">${card.categories.map((c) => `<span>${esc(c.name)}</span><div class="fa-track"><div class="fa-fill fa-${c.tone}" style="width:${Math.max(0, Math.min(100, c.win_pct))}%"></div></div><span class="fa-pct">${c.win_pct}%${c.tie_pct ? ` · tie ${c.tie_pct}%` : ""}</span>`).join("")}</div>`;
@@ -4660,6 +4661,7 @@ function formNote(horizon, recent) {
 }
 
 // src/banked.ts
+var liveScoreRead = (l) => l === "exact" || l === "estimated";
 var ATTEMPTS_ESTIMATE_NOTE = "Banked attempts are estimated (each counted player's per-game attempts x team games already played, from the game counts you gave), then turned into made shots with the percentage you gave. " + "Measured on 2025-26 weeks: this overstates banked field-goal attempts by about 16% (typical miss 15%) and free-throw attempts by about 28% (typical miss 24%), because rest days and short absences are not known; " + "the effect on the week's final FG% is typically under 0.1 points and on FT% about 0.2 points (9 weeks in 10 within 0.4 and 1.0). Give made and attempted counts if the host shows them to make it exact.";
 var FRESH_WEEK_NOTE = "The live score was not usable (the host gave neither made/attempted shots nor FG% and FT%, or other banked stats were missing), so this is a FRESH-WEEK estimate: the whole week is simulated from 0-0 and ignores what has already happened.";
 var isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -5017,9 +5019,10 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   const soFarNotes = prep?.notes ?? [];
   const sfReady = sfIn && prep && !prep.unusable ? { ...sfIn, you: prep.you, opponent: prep.opponent } : undefined;
   const shotsKnown = { fg: needShots.fg && !prep?.shotsMissing.includes("fg"), ft: needShots.ft && !prep?.shotsMissing.includes("ft") };
-  const liveScore = sfReady ? prep.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown) : "fresh-week";
+  const notStarted = mp.period.start > asOfOf(input, snapshot);
+  const liveScore = sfReady ? prep.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown) : notStarted ? "not_started" : "fresh-week";
   const sf = sfReady;
-  if (sfIn && !sf)
+  if (sfIn && !sf && !notStarted)
     assumptions.push(FRESH_WEEK_NOTE);
   for (const n of soFarNotes)
     assumptions.push(`WARNING: ${n}`);
@@ -7085,7 +7088,7 @@ function outlookFor(input, snapshot) {
       il_returns: true,
       matchup: { week_start: weekStart, weeks, ...opponent ? { opponent } : {}, ...live ? { so_far: live } : {}, ...input.matchup?.lineup_slots ? { lineup_slots: input.matchup.lineup_slots } : {} }
     }, snapshot);
-    const cur = current !== undefined && weekStart === current.week_start ? { current: live && o.matchup.live_score !== "fresh-week" ? "live" : "fresh" } : {};
+    const cur = current !== undefined && weekStart === current.week_start ? { current: live && liveScoreRead(o.matchup.live_score) ? "live" : "fresh" } : {};
     return { win: o.matchup.week_win_prob, tie: o.matchup.week_tie_prob ?? 0, source: o.matchup.games_source, ...o.matchup.schedule_incomplete ? { incomplete: true } : {}, ...o.matchup.each_category_prob ? { each: o.matchup.each_category_prob } : {}, ...cur };
   };
   const asOf = asOfOf(input, snapshot), backNext = nextMonday(asOf), backMonth = addDays(asOf, OUT_A_MONTH_DAYS);
@@ -7389,9 +7392,10 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   }
   const countKeys = ["pts", "reb", "ast", "stl", "blk", "fg3m", "tov"];
   const usable = Boolean(sfIn) && ["you", "opponent"].every((w) => countKeys.every((k) => typeof sfIn[w]?.[k] === "number"));
-  const liveScore = sfIn && usable ? liveScoreOf([sfIn.you, sfIn.opponent], { fg: true, ft: true }) : "fresh-week";
-  const sf = liveScore === "fresh-week" ? undefined : sfIn;
-  if (sfIn && !sf)
+  const notStarted = mp.period.start > asOfOf(input, snapshot);
+  const liveScore = sfIn && usable ? liveScoreOf([sfIn.you, sfIn.opponent], { fg: true, ft: true }) : notStarted ? "not_started" : "fresh-week";
+  const sf = liveScoreRead(liveScore) ? sfIn : undefined;
+  if (sfIn && !sf && !notStarted)
     assumptions.push(FRESH_WEEK_NOTE);
   const weekStart = mp.weekStart;
   const week = mp.week;

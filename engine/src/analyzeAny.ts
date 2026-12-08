@@ -25,7 +25,7 @@ import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { prepareSoFar, type SoFarSide } from "./sofar";
-import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, type LiveScore } from "./banked";
+import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, luckScale, mondayOf } from "./matchup";
 import type { Entry, MoveEnv, ScoreEngine, WeekEnv } from "./moves";
 import { resolvePlayer, scheduleWeeks, type Snapshot } from "./snapshot";
@@ -49,7 +49,7 @@ export interface AnyMatchupOutput {
   lineup_slots: number;
   weeks: number;
   so_far_counted: boolean;
-  /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0). */
+  /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0); "not_started" (issue #89) when the period starts after as_of and no live score was given. */
   live_score: LiveScore;
   /** Issue #74: `as_of` is after the matchup period: its final (with so_far) or the next period shown. Say `note` first. */
   period_over?: import("./periodover").PeriodOver;
@@ -342,9 +342,11 @@ function runAnyMatchup(
   const soFarNotes = prep?.notes ?? [];
   const sfReady: SoFar | undefined = sfIn && prep && !prep.unusable ? { ...sfIn, you: prep.you as SoFar["you"], opponent: prep.opponent as SoFar["opponent"] } : undefined;
   const shotsKnown = { fg: needShots.fg && !prep?.shotsMissing.includes("fg"), ft: needShots.ft && !prep?.shotsMissing.includes("ft") };
-  const liveScore: LiveScore = sfReady ? (prep!.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown)) : "fresh-week";
+  // Issue #89: a period that starts after as_of has no live score: "not_started", not "fresh-week".
+  const notStarted = mp.period.start > asOfOf(input, snapshot);
+  const liveScore: LiveScore = sfReady ? (prep!.shotsMissing.length ? "estimated" : liveScoreOf([sfReady.you, sfReady.opponent], shotsKnown)) : notStarted ? "not_started" : "fresh-week";
   const sf = sfReady;
-  if (sfIn && !sf) assumptions.push(FRESH_WEEK_NOTE);
+  if (sfIn && !sf && !notStarted) assumptions.push(FRESH_WEEK_NOTE);
   for (const n of soFarNotes) assumptions.push(`WARNING: ${n}`);
   const weekStart = mp.weekStart;
   const week = mp.week;
