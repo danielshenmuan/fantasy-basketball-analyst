@@ -4728,6 +4728,13 @@ function prepareSoFar(you, opponent, need, codes) {
       if (!KNOWN2.has(k))
         unknown.add(k);
     if (isNum2(x.reb)) {
+      if (isNum2(x.oreb) !== isNum2(x.dreb)) {
+        const [have, other] = isNum2(x.oreb) ? ["oreb", "dreb"] : ["dreb", "oreb"];
+        if (x.reb >= x[have])
+          x[other] = x.reb - x[have];
+        else
+          notes.push(`so_far.reb (${x.reb}) is less than so_far.${have} (${x[have]}) for ${label[s]}: reb is not used; check the numbers read from the page.`);
+      }
       const hasSplit = isNum2(x.oreb) || isNum2(x.dreb);
       if (!hasSplit && split) {
         x.dreb = x.reb;
