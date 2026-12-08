@@ -3,7 +3,7 @@ import { shotRoute, type ShootingInput } from "./banked";
 
 /**
  * Issue #63: the live score of a custom-category or points league as the host shows it. Totals the page shows that are not base
- * stats are taken (`reb` as the rebound total when the league has no OREB / DREB category; `pts` as a check on the made shots),
+ * stats are taken (`reb` as the rebound total when the league has no OREB / DREB category, or with one half to give the other; `pts` as a check on the made shots),
  * a missing stat counts from 0 and is named, an unknown key is named, and the live score is never dropped for one key.
  */
 export type SoFarSide = Record<string, number | undefined> & ShootingInput & { points?: number };
@@ -43,6 +43,12 @@ export function prepareSoFar(you: SoFarSide, opponent: SoFarSide, need: BaseKey[
     for (const k of Object.keys(x)) if (!KNOWN.has(k)) unknown.add(k);
     // REB as the page shows it: the total.
     if (isNum(x.reb)) {
+      // One half plus the total (Yahoo shows OREB and REB, no DREB): the other half is the difference.
+      if (isNum(x.oreb) !== isNum(x.dreb)) {
+        const [have, other] = isNum(x.oreb) ? (["oreb", "dreb"] as const) : (["dreb", "oreb"] as const);
+        if (x.reb >= x[have]!) x[other] = x.reb - x[have]!;
+        else notes.push(`so_far.reb (${x.reb}) is less than so_far.${have} (${x[have]}) for ${label[s]}: reb is not used; check the numbers read from the page.`);
+      }
       const hasSplit = isNum(x.oreb) || isNum(x.dreb);
       if (!hasSplit && split) { x.dreb = x.reb; x.oreb = 0; }
       else if (!hasSplit) notes.push(`so_far.reb is a total, but this league scores OREB or DREB on its own: send oreb and dreb for ${label[s]}.`);

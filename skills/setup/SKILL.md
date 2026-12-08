@@ -80,7 +80,8 @@ Never offer a punt, a build, or a "give up this category" suggestion as your own
 So at this step:
 - Report only what was measured: which categories the team is built to win and which it is losing.
 - If the user asks whether to punt something, say the analysis cannot recommend one, and give the measured view instead.
-- Do not store a punt in the profile unless the user states one themselves, and then save it as their stated choice, not as a finding. Save it as the categories exactly as the league names them: on the card `Stated strategy: punt FT%, TO`, and in the JSON `"strategy": {"punt": ["FT%", "TO"]}`. The `trade` and `waiver` skills pass it as `punt` and report punt fit beside the overall numbers. A points league has no categories to punt: do not save one there.
+- Ask once, at the end of setup, in a category league: "Do you punt any categories? (optional)". Save only what they answer; "no" or no answer saves `strategy: null`. Never suggest which ones.
+- Do not store a punt in the profile unless the user states one themselves, and then save it as their stated choice, not as a finding. Save it as the categories exactly as the league names them: on the card `Stated strategy: punt FT%, TO`, and in the JSON `"strategy": {"punt": ["FT%", "TO"]}`. The `trade`, `waiver` and `team-check` skills pass it as `punt` (team check: top-level `punt`) and report punt fit beside the overall numbers, each naming the punt in one line ("Using your stated punt of FT% and TO from your league card"); a punt stated in chat overrides the card for that request. A points league has no categories to punt: do not save one there.
 
 ## 8. Save the league card
 

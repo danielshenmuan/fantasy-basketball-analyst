@@ -31,6 +31,16 @@ export const FORM_WEIGHTS: Record<Horizon, { minutes: Record<Part, number>; rate
  * the whole estimate. Never an average of several seasons.
  */
 export const PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 } as const;
+/**
+ * Issue #96: a season with fewer games than this is not a real season of data (he missed it): the prior is the most recent
+ * season, up to two back, with at least this many games, at the weight last season would get.
+ */
+export const FULL_SEASON_MIN_GP = 20;
+/**
+ * Issue #96: a player returning from a missed season. His recent windows hold his first games back (a minutes ramp-up), so a
+ * window with fewer games than this is left out and the earlier season carries the estimate.
+ */
+export const RETURN_WINDOW_MIN_GAMES = 3;
 /** A minutes change this large holds into the next week at least two times in three, in every comparison (measured). */
 export const ROLE_CHANGE_MPG = 10;
 /** Issue #62: games this season outside the window needed to compare the window with them alone. */
@@ -76,6 +86,8 @@ export interface PlayerBasis {
   games: { last7?: number; last15?: number; last30?: number; season: number; last_season?: number };
   /** Projected minutes per game. */
   mpg: number;
+  /** Issue #96: last season had fewer than FULL_SEASON_MIN_GP games; the prior is `from` (an earlier season). */
+  missed_season?: { season: string; from: string };
   confidence: Confidence;
   role_change?: RoleChange;
   /**
@@ -131,26 +143,30 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
   const gS = cur?.gp ?? 0;
   const pieces: Piece[] = [];
   const games: PlayerBasis["games"] = { season: gS };
+
+  // Last season: only while this season is short. One season only, never an average: last season, or (issue #96) when he
+  // missed it (fewer than FULL_SEASON_MIN_GP games) the most recent season up to two back that has them; else the most
+  // recent season with any game when he has none this season, or last season's few games.
+  const ref = startYear(o.reference);
+  let past: SeasonLine | undefined;
+  if (gS < PAST_SEASON.untilGames) {
+    const line = (b: number) => p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
+    past = [0, 1, 2].map(line).find((s) => s && s.gp >= FULL_SEASON_MIN_GP)
+      ?? (gS === 0 ? [0, 1, 2].map(line).find((s) => s) : line(0));
+  }
+  const missed = !!past && past.season !== o.reference && (p.seasons.find((s) => s.season === o.reference)?.gp ?? 0) < FULL_SEASON_MIN_GP;
+
   if (o.recent) {
     for (const k of WINDOW_KEYS) {
       if (!o.recent.windows[k]) continue;
       const w = p.recent?.[k];
       games[k] = validWindow(w) ? w.gp : 0;
+      // Issue #96: back from a missed season, a window of one or two ramp-up games is not a trend.
+      if (missed && validWindow(w) && w.gp < RETURN_WINDOW_MIN_GAMES) continue;
       if (validWindow(w) && gS > 0) pieces.push({ part: k, g: w.gp, mpg: w.mpg, avg: w.averages, wMin: W.minutes[k], wRate: W.rates[k] });
     }
   }
   if (cur && cur.mpg > 0) pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
-
-  // Last season: only while this season is short. With no game this season, the most recent completed season (one season only).
-  const ref = startYear(o.reference);
-  let past: SeasonLine | undefined;
-  if (gS < PAST_SEASON.untilGames) {
-    const back = gS === 0 ? [0, 1, 2] : [0];
-    for (const b of back) {
-      past = p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
-      if (past) break;
-    }
-  }
   if (past) {
     const w = gS === 0 ? 1 : PAST_SEASON.weight;
     pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: w, wRate: w });
@@ -197,6 +213,7 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
   ];
   const basis: PlayerBasis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
   if (few) { basis.few_games = true; if (cur) basis.season_mpg = r1(cur.mpg); }
+  if (missed && past) basis.missed_season = { season: o.reference, from: past.season };
   const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
   if (rc) basis.role_change = rc;
   const seasonsUsed = [...(gS > 0 ? [o.current] : []), ...(past ? [past.season] : [])];
@@ -249,6 +266,16 @@ export function lowConfidenceNote(b: PlayerBasis | undefined): string | undefine
   if (g === 0 || b.season_mpg === undefined) return "no game this season: value is last season's";
   const far = Math.abs(b.mpg - b.season_mpg) >= ROLE_CHANGE_MPG ? `, projected ${b.mpg}` : "";
   return `${g} game${g === 1 ? "" : "s"} this season (${b.season_mpg} min${g === 1 ? "" : " a game"}${far}): value is mostly last season's`;
+}
+
+/**
+ * Issue #96: "Missed 2025-26: valued from 2024-25 and 5 games this season." Undefined unless `missed_season`.
+ */
+export function missedSeasonNote(b: PlayerBasis | undefined): string | undefined {
+  if (!b?.missed_season) return undefined;
+  const g = b.games.season;
+  const now = g > 0 ? ` and ${g} game${g === 1 ? "" : "s"} this season` : "";
+  return `Missed ${b.missed_season.season}: valued from ${b.missed_season.from}${now}.`;
 }
 
 /** One line for the assumptions: what players are valued on, for this horizon and this data file. */

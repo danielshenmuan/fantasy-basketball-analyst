@@ -21,8 +21,16 @@ export const signedCats = (x: number) => (x > 0 ? `+${x.toFixed(2)}` : x < 0 ? `
 export const TBD_NOTE = "Some games still TBD: game counts may be low.";
 export const SHOOTING_NOTE = "Shooting so far: estimated.";
 export const NO_ADDS = "No adds left.";
-/** Issue #73: a stated punt in an each-category league changes nothing; say so in one line. */
-export const eachPuntLine = (punted: string[]) => `Punting ${punted.join(", ")}: each category counts on its own, so results are the same.`;
+/** Two decimals, signed ("+0.41", "−0.23", "0.00"): expected categories won a week. */
+export const signed2 = (x: number) => { const r = Math.round(x * 100) / 100; return r > 0 ? `+${r.toFixed(2)}` : r < 0 ? `−${(-r).toFixed(2)}` : "0.00"; };
+/**
+ * Issue #98 (replaces #73's "results are the same"): a stated punt in an each-category league. With the punt fit: "Overall +0.17;
+ * with your stated punt (REB, BLK, FG%): +0.41 of 6." (expected categories won a week). Without one (a plan that has no punt
+ * fit): the numbers count every category.
+ */
+export const eachPuntLine = (punted: string[], fit?: { overall: number; delta: number; kept: number }) => fit
+  ? `Overall ${signed2(fit.overall)} categories a week; with your stated punt (${punted.join(", ")}): ${signed2(fit.delta)} of ${fit.kept}.`
+  : `Punting ${punted.join(", ")}: these numbers count every category.`;
 
 /** Whole points of win chance, signed (issue #67): "+5%", "−11%", "0%". The % means percentage points. */
 export const signedPct = (x: number) => { const r = Math.round(x); return r > 0 ? `+${r}%` : r < 0 ? `−${-r}%` : "0%"; };
@@ -328,6 +336,10 @@ export interface TeamCheckCard {
     | { kind: "win"; label: "chance to win a typical week" | "chance to win this week's matchup"; win_pct: number; tie_pct?: number }
     /** Each-category leagues (issue #51): expected categories won in the week, out of `total`, and the most likely result. */
     | { kind: "categories"; label: "expected categories won in a typical week" | "expected categories won in this week's matchup"; expected: number; total: number; most_likely: string; most_likely_pct: number }
+    /** Issue #99: against your real leaguemates, every roster counted the same way: expected categories (or the week win chance) against an average leaguemate, and your rank by it. */
+    | { kind: "league"; label: string; expected?: number; total?: number; win_pct?: number; rank: number; teams: number;
+      /** Issue #98: with a stated punt the headline is over the kept categories; this is the overall number beside it. */
+      overall?: { expected?: number; total?: number; win_pct?: number; rank: number } }
     | { kind: "place"; label: "expected finish"; place: number; teams: number; expected_points: number; current_points: number; first_pct: number; top_pct: number; top: number };
   /** Points leagues: expected week points, yours and the opponent's (a typical team unless a roster was given), and the margin. */
   expected_points?: { you: number; opponent: number; margin: number; opponent_label: "typical team" | "opponent" };
@@ -414,6 +426,43 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
   };
 }
 
+/**
+ * Issue #99: the team-check card from `league_rank`. Leaguemates: each category's rank among the league's teams (no percentile
+ * beside it), and the headline against an average leaguemate with your rank by it. Simulated (daily lock, no rosters read): the
+ * percentiles among typical teams, whole roster counted day by day; the headline stays.
+ */
+export function applyLeagueRank(card: TeamCheckCard, lr: import("./leaguerank").LeagueRank): void {
+  const bandOf = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");
+  const how = lr.lineup === "daily" ? "whole roster, daily lineups" : `best ${lr.slots}`;
+  const byCat = new Map(lr.categories.map((c) => [c.category, c]));
+  const known = card.rows.filter((r) => byCat.has(r.name));
+  if (lr.source === "leaguemates") {
+    const n = lr.teams;
+    card.rows_label = `Rank among the ${n} teams in your league (${how})`;
+    card.rows = known.map((r) => {
+      const c = byCat.get(r.name)!, p = n > 1 ? ((n - c.rank!) / (n - 1)) * 100 : 50;
+      return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${ordinal(c.rank!)} of ${n}` };
+    });
+    const h = lr.headline, pu = h.punt;
+    if (pu && pu.rank !== undefined) {
+      const overall = { ...(h.expected_categories !== undefined ? { expected: h.expected_categories, total: h.of! } : { win_pct: h.week_win_pct! }), rank: h.rank! };
+      card.headline = pu.expected_categories !== undefined
+        ? { kind: "league", label: `expected kept categories won a week against an average leaguemate (punting ${pu.punted.join(", ")})`, expected: pu.expected_categories, total: pu.of, rank: pu.rank, teams: n, overall }
+        : { kind: "league", label: `chance to beat an average leaguemate in a week (punting ${pu.punted.join(", ")})`, win_pct: pu.week_win_pct!, rank: pu.rank, teams: n, overall };
+      return;
+    }
+    card.headline = h.expected_categories !== undefined
+      ? { kind: "league", label: "expected categories won a week against an average leaguemate", expected: h.expected_categories, total: h.of!, rank: h.rank!, teams: n }
+      : { kind: "league", label: "chance to beat an average leaguemate in a week", win_pct: h.week_win_pct!, rank: h.rank!, teams: n };
+  } else {
+    card.rows_label = `Among typical teams from simulated drafts (${how}, percentile)`;
+    card.rows = known.map((r) => {
+      const c = byCat.get(r.name)!;
+      return { name: r.name, band: bandOf(c.percentile!), bar_pct: clampPct(c.percentile!), value: ordinal(c.percentile!) };
+    });
+  }
+}
+
 /** Styles the team-check card adds to the shared card styles: role tints, the category rows and the notes. */
 export const TEAM_CSS = `
 .fa-card{--fa-win-bg:var(--color-background-success,#e6f2ea);--fa-loss-bg:var(--color-background-danger,#f8e5e2);--fa-win-line:var(--color-border-success,#b5d9c2)}
@@ -439,6 +488,12 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
   } else if (hl?.kind === "categories") {
     big = `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>`;
     sub.push(`<span>Most likely <b>${esc(hl.most_likely)}</b> (${hl.most_likely_pct}% chance)</span>`);
+  } else if (hl?.kind === "league") {
+    big = hl.expected !== undefined
+      ? `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>`
+      : `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    sub.push(`<span>Rank <b>${ordinal(hl.rank)}</b> of ${hl.teams} in your league</span>`);
+    if (hl.overall) sub.push(`<span>Overall <b>${hl.overall.expected !== undefined ? `${hl.overall.expected.toFixed(1)} of ${hl.overall.total}` : `${hl.overall.win_pct}%`}</b>, ${ordinal(hl.overall.rank)}</span>`);
   } else if (hl?.kind === "place") {
     big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
     sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);
@@ -564,7 +619,17 @@ const lookOf = (p: VetoPlayer) => [...(p.rank !== undefined ? [`ranked ${ordinal
 export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const format = `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`;
   const notes = [...(c.leftOut ?? [])];
-  if (c.each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
+  if (c.each && c.eachPunt?.length) {
+    // Issue #98: beside the overall change, the change over the kept categories.
+    const f = o.you?.each_punt_fit;
+    if (f && o.mode === "evaluate") notes.push(eachPuntLine(c.eachPunt, { overall: o.you!.delta_categories ?? 0, delta: f.delta_categories, kept: f.kept }));
+    else {
+      const offs = (o.offers ?? []).slice(0, 5).filter((x) => x.you.each_punt_fit);
+      notes.push(offs.length
+        ? `With your stated punt (${c.eachPunt.join(", ")}), over the ${offs[0]!.you.each_punt_fit!.kept} kept categories a week: ${offs.map((x) => `${x.give} → ${x.get} ${signed2(x.you.each_punt_fit!.delta_categories)}`).join(", ")}.`
+        : eachPuntLine(c.eachPunt));
+    }
+  }
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
