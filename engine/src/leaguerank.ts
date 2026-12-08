@@ -2,10 +2,10 @@ import type { Snapshot } from "./snapshot";
 import { resolvePlayer } from "./snapshot";
 import { estimateForm, seasonGamesOf, splitsFor } from "./recent";
 import { seasonLabel, startYear } from "./history";
-import { addDays } from "./availability";
-import { mondayOf, draftLeagues, dayPicker, type OpponentDays } from "./matchup";
+import { addDays, availabilityFromHost, DEFAULT_RAMP, gameWeights, nextMonday, outForSeason, shortDate, type Availability } from "./availability";
+import { mondayOf, draftLeagues, type OpponentDays } from "./matchup";
 import {
-  anyTotals, anyValue, baseOf, buildAnyBaseline, categoryValue, isLowerCategory, neededStats, scaledAny, simulateAny, zeroBase,
+  anyTotals, anyValue, baseOf, plusAny, buildAnyBaseline, categoryValue, isLowerCategory, neededStats, scaledAny, simulateAny, zeroBase,
   type AnyTotals, type PlayerBase,
 } from "./anycat";
 import type { EachCategory } from "./matchup";
@@ -60,13 +60,29 @@ export interface LeagueRank {
   table?: { team: string; value: number; punt_value?: number; you?: true }[];
   /** Players not found in the data, per team: left out of that team. */
   left_out?: { team: string; players: string[] }[];
+  /**
+   * Issue #117: your injured players counted from the day they are back (a return date given, or with none the default the
+   * outlook uses: back next week), with the ramp-up; leaguemates' the same way. Out for the season: never counted.
+   */
+  back_from_il?: { name: string; date: string; source: "given" | "assumed" }[];
+  out_for_season?: string[];
+  /** Leaguemates' injured players with no return date, assumed back next week like yours. */
+  leaguemates_assumed_back?: number;
+  /** One line for the card: who on your injured list is counted from when. */
+  il_note?: string;
   /** One sentence to say before the first rank or percentile. */
   say: string;
 }
 
-export interface LeagueRosterInput { team: string; roster: { name: string; status?: string }[] }
+/** A rostered player as read from the league: the host's injury tag and return date when it shows them (issue #117). */
+export interface LeagueRosterPlayer { name: string; status?: string; injury?: string; return_date?: string }
+export interface LeagueRosterInput { team: string; roster: LeagueRosterPlayer[] }
 
-interface P { base: PlayerBase; team?: string; value: number }
+interface P {
+  base: PlayerBase; team?: string; value: number;
+  /** Issue #117: out until a return day; `w` the weight of each of his team's games (0 out, the ramp share early in a return). */
+  out?: { av: Availability; w: Map<string, number>; il: boolean };
+}
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -92,9 +108,10 @@ function scheduleDays(snapshot: Snapshot, from: string, weeks: number): Opponent
 export function leagueRank(
   input: {
     league: { teams: number; roster_spots: number; lineup_lock?: string };
-    roster: { name: string; status?: string }[];
+    roster: LeagueRosterPlayer[];
     league_rosters?: LeagueRosterInput[];
     team_name?: string; as_of?: string; reference?: string; seed?: number;
+    ramp?: { games: number; share: number } | false;
   },
   snapshot: Snapshot, codes: string[], slots: number, each: EachCategory | undefined,
   opts: { weeks?: number; sims?: number; punt?: string[] } = {},
@@ -124,34 +141,89 @@ export function leagueRank(
   const baseline = buildAnyBaseline([...est.values()], codes, teams * roster_spots);
   const playerOf = (id: number): P | undefined => { const x = est.get(id); return x ? { base: x.base, team: x.team, value: anyValue(x.base, codes, baseline) } : undefined; };
 
+  // Issue #117: injured players count from the day they are back, as in the outlook and trades (#52, #61): a return date given
+  // is used with the ramp-up; with none, an IL or OUT player is back next week (from today); out for the season never counts.
+  const asOf = input.as_of ?? snapshot.generated_at.slice(0, 10);
+  const backNext = nextMonday(asOf);
+  const ramp = input.ramp === false ? null : (input.ramp ?? DEFAULT_RAMP);
+  const lastDay = addDays(from, 7 * weeks - 1);
+  const il: { mine: boolean; name: string; date?: string; source?: "given" | "assumed"; season?: true }[] = [];
+  const availabilityOf = (r: LeagueRosterPlayer): Availability | null | undefined => {
+    const onIL = r.status === "IL";
+    if (outForSeason(r.injury) && !r.return_date) return null;
+    // On the injured list he is out until his return day, whatever the day-to-day tag says.
+    const tag = onIL ? "OUT" : r.injury;
+    const h = availabilityFromHost(tag, r.return_date, asOf, ramp);
+    if (!h.av) return undefined;
+    return onIL ? { ...h.av, outFrom: from < h.av.outFrom ? from : h.av.outFrom } : h.av;
+  };
+
   const leftOut: NonNullable<LeagueRank["left_out"]> = [];
-  const rosterOf = (team: string, list: { name: string; status?: string }[]): P[] => {
+  const rosterOf = (team: string, list: LeagueRosterPlayer[], mine = false): P[] => {
     const out: P[] = [], miss: string[] = [];
     for (const r of list) {
-      if (r.status === "IL") continue;
+      const av = availabilityOf(r);
       const m = resolvePlayer(r.name, snapshot.players);
+      const name = m.status === "matched" ? m.player.name : r.name;
+      if (av === null) { if (r.status === "IL") il.push({ mine, name, season: true }); continue; }
       const p = m.status === "matched" ? playerOf(m.player.id) : undefined;
-      if (p) out.push(p); else miss.push(r.name);
+      if (!p) { miss.push(r.name); continue; }
+      if (av) {
+        const w = new Map(gameWeights(snapshot, p.team, from, sched.on(p.team).size, av, lastDay).games.map((g) => [g.date, g.w] as const));
+        out.push({ ...p, out: { av, w, il: r.status === "IL" } });
+        if (r.status === "IL" || av.assumedReturn) il.push({ mine, name, date: av.returnDate ?? undefined, source: r.return_date ? "given" : "assumed" });
+      } else out.push(p);
     }
     if (miss.length) leftOut.push({ team, players: miss });
     return out;
   };
 
-  const pick = daily ? dayPicker<P>(sched, slots) : undefined;
+  const present = (p: P, day: string) => !p.out || day < p.out.av.outFrom || (p.out.av.returnDate !== null && day >= p.out.av.returnDate);
+  const weightOn = (p: P, day: string) => (p.out ? (p.out.w.get(day) ?? 0) : 1);
   const totalsOf = (r: P[]): AnyTotals => {
+    // A player back from injury takes an active roster spot; past the roster's size the lowest-valued active player sits out.
+    const cap = Math.max(roster_spots, r.filter((p) => !p.out?.il).length);
+    const sorted = [...r].sort((a, b) => b.value - a.value);
     let t: AnyTotals;
-    if (pick) {
+    if (daily) {
+      // Each day the best `slots` among the players on the roster whose team plays that day (bench players start on idle days).
       const sum = zeroBase(), ddGames: number[] = [], tdGames: number[] = [];
-      pick(r, (list) => { for (const { p, g } of list) { for (const k of Object.keys(sum) as (keyof typeof sum)[]) sum[k] += p.base[k] * g; if (p.base.dd > 0) ddGames.push(p.base.dd * g); if (p.base.td > 0) tdGames.push(p.base.td * g); } });
+      const ons = sorted.map((p) => sched.on(p.team));
+      for (const day of sched.days) {
+        let onRoster = 0, started = 0;
+        for (let j = 0; j < sorted.length && started < slots; j++) {
+          const p = sorted[j]!;
+          if (!present(p, day)) continue;
+          if (++onRoster > cap) break;
+          const g = (ons[j]!.get(day) ?? 0) * weightOn(p, day);
+          if (!(g > 0)) continue;
+          started++;
+          for (const k of Object.keys(sum) as (keyof typeof sum)[]) sum[k] += p.base[k] * g;
+          if (p.base.dd > 0) ddGames.push(p.base.dd * g);
+          if (p.base.td > 0) tdGames.push(p.base.td * g);
+        }
+      }
       t = { t: sum, ddGames, tdGames };
-    } else {
+    } else if (!r.some((p) => p.out)) {
       t = anyTotals(r.map((p) => ({ base: p.base, games: sched.on(p.team).size, value: p.value })), slots);
+    } else {
+      // Weekly lock: week by week, the players on the roster that week (back by its last day), the best `slots` all week.
+      let acc: AnyTotals | undefined;
+      for (let k = 0; k < weeks; k++) {
+        const wDays = sched.days.filter((d) => d >= addDays(from, 7 * k) && d <= addDays(from, 7 * k + 6));
+        if (!wDays.length) continue;
+        const end = addDays(from, 7 * k + 6);
+        const on = sorted.filter((p) => !p.out || present(p, end)).slice(0, cap);
+        const week = anyTotals(on.map((p) => ({ base: p.base, value: p.value, games: wDays.reduce((s, d) => s + (sched.on(p.team).get(d) ?? 0) * weightOn(p, d), 0) })), slots);
+        acc = acc ? plusAny(acc, week) : week;
+      }
+      t = acc ?? { t: zeroBase(), ddGames: [], tdGames: [] };
     }
     return scaledAny(t, 7 / sched.days.length);
   };
 
   const youName = input.team_name ?? "Your team";
-  const mine = totalsOf(rosterOf(youName, input.roster));
+  const mine = totalsOf(rosterOf(youName, input.roster, true));
   const others = input.league_rosters?.filter((t) => t.roster.length > 0);
   const real = Boolean(others && others.length >= 2);
   const field: { team: string; t: AnyTotals }[] = real
@@ -197,8 +269,22 @@ export function leagueRank(
   const say = real
     ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`
     : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`;
+  // Issue #117: one line naming your injured players and the day each is counted from.
+  const backIL = il.filter((x) => x.mine && !x.season).map((x) => ({ name: x.name, date: x.date!, source: x.source! }));
+  const seasonOut = il.filter((x) => x.mine && x.season).map((x) => x.name);
+  const mateAssumed = real ? il.filter((x) => !x.mine && !x.season && x.source === "assumed").length : 0;
+  const list = (src: "given" | "assumed") => backIL.filter((x) => x.source === src).map((x) => `${x.name} ${shortDate(x.date)}`).join(", ");
+  const ilNote = backIL.length || seasonOut.length || mateAssumed
+    ? [
+      ...(backIL.length ? [`League rank counts injured players from the day they are back: ${[list("given") && `${list("given")} (return dates given)`, list("assumed") && `${list("assumed")} (no return date: assumed back next week, ${shortDate(backNext)})`].filter(Boolean).join("; ")}.`] : []),
+      ...(seasonOut.length ? [`Out for the season, not counted: ${seasonOut.join(", ")}.`] : []),
+      ...(mateAssumed ? [`${mateAssumed} injured leaguemate player${mateAssumed === 1 ? "" : "s"} with no return date ${mateAssumed === 1 ? "is" : "are"} assumed back next week too.`] : []),
+    ].join(" ")
+    : undefined;
   return {
     source: real ? "leaguemates" : "simulated", teams: real ? field.length + 1 : field.length, lineup: daily ? "daily" : "weekly", slots, from, weeks: weeksCounted,
-    categories, headline, ...(table ? { table } : {}), ...(leftOut.length ? { left_out: leftOut } : {}), say,
+    categories, headline, ...(table ? { table } : {}), ...(leftOut.length ? { left_out: leftOut } : {}),
+    ...(backIL.length ? { back_from_il: backIL } : {}), ...(seasonOut.length ? { out_for_season: seasonOut } : {}),
+    ...(mateAssumed ? { leaguemates_assumed_back: mateAssumed } : {}), ...(ilNote ? { il_note: ilNote } : {}), say,
   };
 }

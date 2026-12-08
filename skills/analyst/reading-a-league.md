@@ -57,7 +57,7 @@ await Promise.all(Array.from({length: TEAMS}, (_, i) =>
   })))
 ```
 
-Tested on a 14-team league: all rosters in under a second, 14 to 17 players each including IL. Positions, injury tags and IL/BN slots are on the same rows: mark IL-slot players `"status":"IL"`. Fallback: open each team page in turn. Read once per session and reuse the rosters for team check, trade search and outlook. Send them to the team check as `league_rosters`: `[{"team":"<team name>","roster":[{"name":"..."},{"name":"...","status":"IL"}]}, ...]`, every team except the user's. Never put the league's or teams' names anywhere but the request.
+Tested on a 14-team league: all rosters in under a second, 14 to 17 players each including IL. Positions, injury tags and IL/BN slots are on the same rows: mark IL-slot players `"status":"IL"`, with the injury tag as `injury` and, where the host shows an estimated return (the player note or news blurb), `return_date` (YYYY-MM-DD), on every roster read, the user's included (issue #117: the league rank counts injured players from that day; with no date they are assumed back next week). Fallback: open each team page in turn. Read once per session and reuse the rosters for team check, trade search and outlook. Send them to the team check as `league_rosters`: `[{"team":"<team name>","roster":[{"name":"..."},{"name":"...","status":"IL","injury":"OUT","return_date":"2026-12-20"}]}, ...]`, every team except the user's. Never put the league's or teams' names anywhere but the request.
 
 ## ESPN (fantasy.espn.com/basketball)
 

@@ -688,6 +688,20 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   out.team_card = buildTeamCheckCard(out, input.team_name);
   if (out.league_rank) {
     applyLeagueRank(out.team_card, out.league_rank);
+    // Issue #117: the league rank counts injured players from the day they are back; say who and when, and fix their notes.
+    const lrk = out.league_rank;
+    if (lrk.il_note) out.team_card.notes.unshift(lrk.il_note);
+    if ("players" in out && Array.isArray(out.players) && (lrk.back_from_il || lrk.out_for_season)) {
+      const key = (n: string) => { const h = resolvePlayer(n, snapshot.players); return (h.status === "matched" ? h.player.name : n).toLowerCase(); };
+      const back = new Map((lrk.back_from_il ?? []).map((x) => [x.name.toLowerCase(), x]));
+      const season = new Set((lrk.out_for_season ?? []).map((x) => x.toLowerCase()));
+      for (const p of out.players as { name: string; status: string; note: string }[]) {
+        if (p.status !== "IL") continue;
+        const b = back.get(key(p.name));
+        if (b) p.note = `On IL: not in the percentiles; the league rank counts him from ${shortDate(b.date)} (${b.source === "given" ? "return date given" : "no return date: assumed back next week"}).`;
+        else if (season.has(key(p.name))) p.note = "On IL, out for the season: not counted.";
+      }
+    }
     for (const l of out.league_rank.left_out ?? []) out.team_card.notes.push(`${l.team}: ${l.players.join(", ")} not found, left out.`);
   }
   if (out.punt_view) {
