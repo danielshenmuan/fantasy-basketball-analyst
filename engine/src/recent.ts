@@ -214,7 +214,9 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
   const basis: PlayerBasis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
   if (few) { basis.few_games = true; if (cur) basis.season_mpg = r1(cur.mpg); }
   if (missed && past) basis.missed_season = { season: o.reference, from: past.season };
-  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
+  // Issue #103: the flag reads only the windows the estimate reads, so a left-out ramp-up window is not reported as a role.
+  const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent![k]!.gp < RETURN_WINDOW_MIN_GAMES) : []);
+  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
   if (rc) basis.role_change = rc;
   const seasonsUsed = [...(gS > 0 ? [o.current] : []), ...(past ? [past.season] : [])];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
@@ -224,13 +226,14 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
 /**
  * Minutes change flag. Once the season has PAST_SEASON.untilGames games: the last 7 / 15 days against the season to date.
  * Before that: the last 7 / 15 days and the season to date against last season. The most recent window that moved by
- * ROLE_CHANGE_MPG or more (with enough games in it) is reported.
+ * ROLE_CHANGE_MPG or more (with enough games in it) is reported. `leftOut` (issue #103): windows the estimate leaves out
+ * (a return from a missed season's ramp-up games), never reported.
  */
-export function roleChange(p: { recent?: Partial<Record<WindowKey, RecentWindow>> }, cur: SeasonLine | undefined, last: SeasonLine | undefined, recent: SnapshotRecent | null): RoleChange | undefined {
+export function roleChange(p: { recent?: Partial<Record<WindowKey, RecentWindow>> }, cur: SeasonLine | undefined, last: SeasonLine | undefined, recent: SnapshotRecent | null, leftOut: ReadonlySet<WindowKey> = new Set()): RoleChange | undefined {
   const gS = cur?.gp ?? 0;
   const young = gS < PAST_SEASON.untilGames;
   const windows: { window: WindowKey; gp: number; mpg: number }[] = [];
-  if (recent && gS > 0) for (const k of ["last7", "last15"] as const) { const w = p.recent?.[k]; if (validWindow(w) && recent.windows[k]) windows.push({ window: k, gp: w.gp, mpg: w.mpg }); }
+  if (recent && gS > 0) for (const k of ["last7", "last15"] as const) { const w = p.recent?.[k]; if (validWindow(w) && recent.windows[k] && !leftOut.has(k)) windows.push({ window: k, gp: w.gp, mpg: w.mpg }); }
   // Issue #62: no last season (a rookie): the recent windows against this season, the window's own games left out when
   // enough are left (ROLE_CHANGE_EARLIER_MIN_GAMES), else against the whole season to date.
   if (young && !(last && last.mpg > 0)) {
