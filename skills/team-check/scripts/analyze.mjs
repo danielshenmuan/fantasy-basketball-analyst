@@ -6562,30 +6562,71 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     const x = est.get(id);
     return x ? { base: x.base, team: x.team, value: anyValue(x.base, codes, baseline) } : undefined;
   };
+  const asOf = input.as_of ?? snapshot.generated_at.slice(0, 10);
+  const backNext = nextMonday(asOf);
+  const ramp = input.ramp === false ? null : input.ramp ?? DEFAULT_RAMP;
+  const lastDay = addDays(from, 7 * weeks - 1);
+  const il = [];
+  const availabilityOf = (r) => {
+    const onIL = r.status === "IL";
+    if (outForSeason(r.injury) && !r.return_date)
+      return null;
+    const tag = onIL ? "OUT" : r.injury;
+    const h = availabilityFromHost(tag, r.return_date, asOf, ramp);
+    if (!h.av)
+      return;
+    return onIL ? { ...h.av, outFrom: from < h.av.outFrom ? from : h.av.outFrom } : h.av;
+  };
   const leftOut = [];
-  const rosterOf = (team, list) => {
+  const rosterOf = (team, list, mine = false) => {
     const out = [], miss = [];
     for (const r of list) {
-      if (r.status === "IL")
-        continue;
+      const av = availabilityOf(r);
       const m = resolvePlayer(r.name, snapshot.players);
+      const name = m.status === "matched" ? m.player.name : r.name;
+      if (av === null) {
+        if (r.status === "IL")
+          il.push({ mine, name, season: true });
+        continue;
+      }
       const p = m.status === "matched" ? playerOf(m.player.id) : undefined;
-      if (p)
-        out.push(p);
-      else
+      if (!p) {
         miss.push(r.name);
+        continue;
+      }
+      if (av) {
+        const w = new Map(gameWeights(snapshot, p.team, from, sched.on(p.team).size, av, lastDay).games.map((g) => [g.date, g.w]));
+        out.push({ ...p, out: { av, w, il: r.status === "IL" } });
+        if (r.status === "IL" || av.assumedReturn)
+          il.push({ mine, name, date: av.returnDate ?? undefined, source: r.return_date ? "given" : "assumed" });
+      } else
+        out.push(p);
     }
     if (miss.length)
       leftOut.push({ team, players: miss });
     return out;
   };
-  const pick = daily ? dayPicker(sched, slots) : undefined;
+  const present = (p, day) => !p.out || day < p.out.av.outFrom || p.out.av.returnDate !== null && day >= p.out.av.returnDate;
+  const weightOn = (p, day) => p.out ? p.out.w.get(day) ?? 0 : 1;
   const totalsOf = (r) => {
+    const cap = Math.max(roster_spots, r.filter((p) => !p.out?.il).length);
+    const sorted = [...r].sort((a, b) => b.value - a.value);
     let t;
-    if (pick) {
+    if (daily) {
       const sum = zeroBase(), ddGames = [], tdGames = [];
-      pick(r, (list) => {
-        for (const { p, g } of list) {
+      const ons = sorted.map((p) => sched.on(p.team));
+      for (const day of sched.days) {
+        let onRoster = 0, started = 0;
+        for (let j = 0;j < sorted.length && started < slots; j++) {
+          const p = sorted[j];
+          if (!present(p, day))
+            continue;
+          if (++onRoster > cap)
+            break;
+          const g = (ons[j].get(day) ?? 0) * weightOn(p, day);
+          if (!(g > 0))
+            continue;
+          started++;
           for (const k of Object.keys(sum))
             sum[k] += p.base[k] * g;
           if (p.base.dd > 0)
@@ -6593,15 +6634,27 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
           if (p.base.td > 0)
             tdGames.push(p.base.td * g);
         }
-      });
+      }
       t = { t: sum, ddGames, tdGames };
-    } else {
+    } else if (!r.some((p) => p.out)) {
       t = anyTotals(r.map((p) => ({ base: p.base, games: sched.on(p.team).size, value: p.value })), slots);
+    } else {
+      let acc;
+      for (let k = 0;k < weeks; k++) {
+        const wDays = sched.days.filter((d) => d >= addDays(from, 7 * k) && d <= addDays(from, 7 * k + 6));
+        if (!wDays.length)
+          continue;
+        const end = addDays(from, 7 * k + 6);
+        const on = sorted.filter((p) => !p.out || present(p, end)).slice(0, cap);
+        const week = anyTotals(on.map((p) => ({ base: p.base, value: p.value, games: wDays.reduce((s, d) => s + (sched.on(p.team).get(d) ?? 0) * weightOn(p, d), 0) })), slots);
+        acc = acc ? plusAny(acc, week) : week;
+      }
+      t = acc ?? { t: zeroBase(), ddGames: [], tdGames: [] };
     }
     return scaledAny(t, 7 / sched.days.length);
   };
   const youName = input.team_name ?? "Your team";
-  const mine = totalsOf(rosterOf(youName, input.roster));
+  const mine = totalsOf(rosterOf(youName, input.roster, true));
   const others = input.league_rosters?.filter((t) => t.roster.length > 0);
   const real = Boolean(others && others.length >= 2);
   const field = real ? others.map((x) => ({ team: x.team, t: totalsOf(rosterOf(x.team, x.roster)) })) : draftLeagues([...est.keys()].map((id) => playerOf(id)).filter(Boolean), { teams, rosterSpots: roster_spots }, { leagues: 40, seed: input.seed ?? 1 }, "leagueRank").flat().map((r, i) => ({ team: `typical ${i + 1}`, t: totalsOf(r) }));
@@ -6644,6 +6697,15 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
   }
   const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `the best ${slots} players' games each week`;
   const say = real ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.` : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`;
+  const backIL = il.filter((x) => x.mine && !x.season).map((x) => ({ name: x.name, date: x.date, source: x.source }));
+  const seasonOut = il.filter((x) => x.mine && x.season).map((x) => x.name);
+  const mateAssumed = real ? il.filter((x) => !x.mine && !x.season && x.source === "assumed").length : 0;
+  const list = (src) => backIL.filter((x) => x.source === src).map((x) => `${x.name} ${shortDate(x.date)}`).join(", ");
+  const ilNote = backIL.length || seasonOut.length || mateAssumed ? [
+    ...backIL.length ? [`League rank counts injured players from the day they are back: ${[list("given") && `${list("given")} (return dates given)`, list("assumed") && `${list("assumed")} (no return date: assumed back next week, ${shortDate(backNext)})`].filter(Boolean).join("; ")}.`] : [],
+    ...seasonOut.length ? [`Out for the season, not counted: ${seasonOut.join(", ")}.`] : [],
+    ...mateAssumed ? [`${mateAssumed} injured leaguemate player${mateAssumed === 1 ? "" : "s"} with no return date ${mateAssumed === 1 ? "is" : "are"} assumed back next week too.`] : []
+  ].join(" ") : undefined;
   return {
     source: real ? "leaguemates" : "simulated",
     teams: real ? field.length + 1 : field.length,
@@ -6655,6 +6717,10 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     headline,
     ...table ? { table } : {},
     ...leftOut.length ? { left_out: leftOut } : {},
+    ...backIL.length ? { back_from_il: backIL } : {},
+    ...seasonOut.length ? { out_for_season: seasonOut } : {},
+    ...mateAssumed ? { leaguemates_assumed_back: mateAssumed } : {},
+    ...ilNote ? { il_note: ilNote } : {},
     say
   };
 }
@@ -7203,6 +7269,26 @@ function analyzeLeague(inputIn, snapshotIn) {
   out.team_card = buildTeamCheckCard(out, input.team_name);
   if (out.league_rank) {
     applyLeagueRank(out.team_card, out.league_rank);
+    const lrk = out.league_rank;
+    if (lrk.il_note)
+      out.team_card.notes.unshift(lrk.il_note);
+    if ("players" in out && Array.isArray(out.players) && (lrk.back_from_il || lrk.out_for_season)) {
+      const key = (n) => {
+        const h = resolvePlayer(n, snapshot.players);
+        return (h.status === "matched" ? h.player.name : n).toLowerCase();
+      };
+      const back = new Map((lrk.back_from_il ?? []).map((x) => [x.name.toLowerCase(), x]));
+      const season = new Set((lrk.out_for_season ?? []).map((x) => x.toLowerCase()));
+      for (const p of out.players) {
+        if (p.status !== "IL")
+          continue;
+        const b = back.get(key(p.name));
+        if (b)
+          p.note = `On IL: not in the percentiles; the league rank counts him from ${shortDate(b.date)} (${b.source === "given" ? "return date given" : "no return date: assumed back next week"}).`;
+        else if (season.has(key(p.name)))
+          p.note = "On IL, out for the season: not counted.";
+      }
+    }
     for (const l of out.league_rank.left_out ?? [])
       out.team_card.notes.push(`${l.team}: ${l.players.join(", ")} not found, left out.`);
   }
