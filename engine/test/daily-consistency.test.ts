@@ -46,8 +46,9 @@ describe("issue #46: the table, reproduced", () => {
     // With made / attempted FG% and FT% (#59; before it, 28 / 28 / 28 and 21 / 27 / 33):
     // Issue #87: in a daily-lock league the weekly model fields each day too, so it gives the daily number (before: 28 / 18 / 32
     // weekly, 21 / 28 / 32 daily; the daily numbers moved by the banked shooting split, now on the players fielded day by day).
-    expect(rows.map((m) => m.week_win_pct)).toEqual([22, 29, 34]);
-    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([22, 29, 34]);
+    // Issue #96: two rostered players who missed 2025-26 are now valued with 2024-25 as the prior (guard swap 34 -> 35).
+    expect(rows.map((m) => m.week_win_pct)).toEqual([22, 29, 35]);
+    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([22, 29, 35]);
   });
   test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
     for (const m of rows) {
@@ -67,7 +68,8 @@ describe("issue #46: the table, reproduced", () => {
   });
   test("a swap moves the daily number by what it does to the categories, from the same simulated weeks", () => {
     const [a, b] = [rows[0]!.daily!, rows[1]!.daily!];
-    const moved = Object.keys(a.categories_pct!).filter((k) => b.categories_pct![k]! - a.categories_pct![k]! >= 3);
+    // Issue #96 moved 3PM's gain from +3 to +2 points (AST +8 leads); two or more categories still move by 2 points or more.
+    const moved = Object.keys(a.categories_pct!).filter((k) => b.categories_pct![k]! - a.categories_pct![k]! >= 2);
     expect(moved.length).toBeGreaterThanOrEqual(2);
     expect(b.baseline_week_win_pct - a.baseline_week_win_pct).toBeGreaterThan(4);
   });
