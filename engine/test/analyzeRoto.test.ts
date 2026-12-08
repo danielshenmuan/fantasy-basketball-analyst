@@ -96,6 +96,24 @@ describe("roto league", () => {
     expect(Math.abs(o.trade!.you.delta_expected_points + 0)).toBeGreaterThan(0);
     expect(() => run(input(true, { trade: { partner: "Nobody", give: [{ name: "x" }], get: [{ name: "y" }] } as never }))).toThrow(/trade.partner/);
   });
+  test("trade: a misspelled give name is not scored, the card only asks which player (issue #113)", async () => {
+    const { renderRotoTradeCard } = await import("../src/card-roto");
+    const real = rosters[0]![0]!, typo = real.replace(/(\w)(\w*)$/, "$1$1$2");
+    const o = run(input(true, { trade: { partner: "Team 2", give: [{ name: typo }], get: [{ name: rosters[1]![0]! }] } as never }));
+    const t = o.trade!;
+    expect(t.you).toBeUndefined();
+    expect(t.partner_side).toBeUndefined();
+    expect(t.unresolved).toHaveLength(1);
+    expect(t.unresolved![0]).toMatchObject({ input: typo, side: "give", status: "not_found" });
+    expect(t.unresolved![0]!.candidates).toContain(real);
+    expect(t.card!.headline).toBeUndefined();
+    expect(t.card!.categories).toBeUndefined();
+    expect(t.card!.unresolved![0]).toStartWith(`Can't score this trade yet: which player is "${typo}"?`);
+    const html = renderRotoTradeCard(t.card!).split("</style>")[1]!;
+    expect(html).toContain("Can&#39;t score this trade yet");
+    expect(html).not.toContain("fa-big");
+    expect(o.names.find((n) => n.input === `${typo} (give)`)?.status).toBe("not_found");
+  });
   test("trade: rejects a player already on your roster, one you do not have, or one on both sides (issue #36)", () => {
     const t = (give: string, get: string) => () => run(input(true, { trade: { partner: "Team 2", give: [{ name: give }], get: [{ name: get }] } as never }));
     expect(t(rosters[0]![0]!, rosters[0]![1]!)).toThrow(new RegExp(`${rosters[0]![1]!} is already on your roster`));

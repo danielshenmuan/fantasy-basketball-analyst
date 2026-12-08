@@ -1,4 +1,4 @@
-import { asOfOf, checkTradeSides, parsePunt, playersBasis, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
+import { asOfOf, checkTradeSides, unresolvedTradeNames, type UnresolvedTradeName, parsePunt, playersBasis, resolveList, withScheduleDays, leftOutWarnings, type AnalyzeInput, type NameResult, type PlayerRef } from "./analyze";
 import { baseOf, categoryCode, isLowerCategory, parseCategories, ratioKeys, STANDARD_NINE, type BaseKey, type PlayerBase } from "./anycat";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, nextMonday, OUT_A_MONTH_DAYS, type Availability } from "./availability";
 import { asFraction } from "./banked";
@@ -75,7 +75,7 @@ export interface RotoOutput {
   team_card?: import("./card").TeamCheckCard;
   /** The roto standings card: every team's expected finish from `team_check.table` (see card-standings.ts); `--standings-card-html <file>` renders it. */
   standings_card?: import("./card-standings").RotoStandingsCard;
-  trade?: { partner: string; you: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number }; /** Issue #50: present when the two sides look lopsided by rank and percent rostered. Information only. */ veto_note?: import("./veto").VetoNote;
+  trade?: { partner: string; /** Issue #113: give or get names that matched no single player. The trade is then NOT scored (no `you`, `partner_side`): ask which player and rerun. */ unresolved?: UnresolvedTradeName[]; you?: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number; categories_delta: Record<string, number>; punt_fit?: RotoPuntFit }; partner_side?: { before: RotoFinish; after: RotoFinish; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number }; /** Issue #50: present when the two sides look lopsided by rank and percent rostered. Information only. */ veto_note?: import("./veto").VetoNote;
     /**
      * Issue #55 (as #52 for head-to-head): players in the trade tagged OUT with no return date. The headline assumes each back
      * next week (`back_next_week`); `if_out_a_month` is the same trade with them back on `out_a_month`, both rosters before and
@@ -319,61 +319,68 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     const partnerIdx = standings.findIndex((s) => s.team === t.partner);
     if (!t.partner || partnerIdx < 0 || partnerIdx === meIdx) throw new Error("trade.partner must be the name of another team in league.standings (its roster is changed by the trade too)");
     if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (names)");
-    const tNames: NameResult[] = [];
-    // A traded player keeps the injury window read from his roster (issue #55, as #52): the other team gets him as he is.
-    const carry = (from: Entry[]) => (e: Entry): Entry => { if (e.avail) return e; const r = from.find((x) => x.id === e.id); return r?.avail ? { ...e, avail: r.avail } : e; };
-    const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx).map(carry(entries[meIdx]!)), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx).map(carry(entries[partnerIdx]!));
-    names.push(...tNames);
-    tradeNames = { give: give.map((e) => e.name), get: get.map((e) => e.name) };
-    checkTradeSides(give, get, new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, estimated, []).map((e) => e.id)));
-    const wanted = (list: Entry[], from: Entry[], team: string) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
-    out.warnings.push(...wanted(get, entries[partnerIdx]!, teams[partnerIdx]!.name));
-    const gone = (rosterEntries: Entry[], players: RotoPlayer[], out_: Entry[]) => players.filter((_, i) => !out_.some((x) => x.id === rosterEntries[i]!.id));
-    const mineAfter = [...gone(entries[meIdx]!, teams[meIdx]!.players, give), ...get.map(toPlayer)];
-    const theirsAfter = [...gone(entries[partnerIdx]!, teams[partnerIdx]!.players, get), ...give.map(toPlayer)];
-    const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx]!, players: mineAfter }], [partnerIdx, { ...teams[partnerIdx]!, players: theirsAfter }]]));
-    out.trade = {
-      partner: teams[partnerIdx]!.name,
-      you: {
-        before: finish(moveBase, meIdx), after: finish(r, meIdx), ...delta(r, meIdx, moveBase), categories_delta: catDelta(r, meIdx, moveBase),
-        ...(tPunt ? { punt_fit: {
-          punted: tPunt, expected_points_before: r1(withoutPunt(moveBase, meIdx, tPunt)), expected_points_after: r1(withoutPunt(r, meIdx, tPunt)),
-          delta_expected_points: r2(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
-          categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c))),
-        } } : {}),
-      },
-      partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) },
-    };
-    const outs = [...give, ...get].filter((e) => e.avail?.assumedReturn);
-    if (outs.length) {
-      // Issue #55: OUT with no return date. The headline assumes them back next week; the same trade with them out a month, beside it.
-      const back = nextMonday(asOf), month = addDays(asOf, OUT_A_MONTH_DAYS);
-      const ids = new Set(outs.map((e) => e.id));
-      const L = (list: Entry[]) => list.map((e) => (ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: month } } : e));
-      const team = (ti: number, list: Entry[]) => ({ ...teams[ti]!, players: L(list).map(toPlayer) });
-      const keep = (list: Entry[], out_: Entry[]) => list.filter((e) => !out_.some((x) => x.id === e.id));
-      const b = moveSim.evaluate(new Map([[meIdx, team(meIdx, entries[meIdx]!)], [partnerIdx, team(partnerIdx, entries[partnerIdx]!)]]));
-      const a = moveSim.evaluate(new Map([[meIdx, team(meIdx, [...keep(entries[meIdx]!, give), ...get])], [partnerIdx, team(partnerIdx, [...keep(entries[partnerIdx]!, get), ...give])]]));
-      const players = outs.map((e) => e.name);
-      out.trade.out_no_date = {
-        players, back_next_week: back, out_a_month: month,
-        if_out_a_month: {
-          you: { before: finish(b, meIdx), after: finish(a, meIdx), ...delta(a, meIdx, b), categories_delta: catDelta(a, meIdx, b) },
-          partner_side: { before: finish(b, partnerIdx), after: finish(a, partnerIdx), ...delta(a, partnerIdx, b) },
+    // Issue #113: a name that matches no single player stops the trade before any number is computed.
+    const unresolved = unresolvedTradeNames(t, snapshot.players);
+    if (unresolved.length) {
+      for (const [list, sfx] of [[t.give, " (give)"], [t.get, " (get)"]] as const) resolveList(list, snapshot, estimated, names, sfx);
+      out.trade = { partner: teams[partnerIdx]!.name, unresolved };
+    } else {
+      const tNames: NameResult[] = [];
+      // A traded player keeps the injury window read from his roster (issue #55, as #52): the other team gets him as he is.
+      const carry = (from: Entry[]) => (e: Entry): Entry => { if (e.avail) return e; const r = from.find((x) => x.id === e.id); return r?.avail ? { ...e, avail: r.avail } : e; };
+      const give = resolveList(t.give, snapshot, estimated, tNames, " (give)", ctx).map(carry(entries[meIdx]!)), get = resolveList(t.get, snapshot, estimated, tNames, " (get)", ctx).map(carry(entries[partnerIdx]!));
+      names.push(...tNames);
+      tradeNames = { give: give.map((e) => e.name), get: get.map((e) => e.name) };
+      checkTradeSides(give, get, new Set(resolveList(input.roster.map((r) => ({ name: r.name })), snapshot, estimated, []).map((e) => e.id)));
+      const wanted = (list: Entry[], from: Entry[], team: string) => list.filter((e) => !from.some((x) => x.id === e.id)).map((e) => `WARNING: ${e.name} is not on ${team}'s roster as given.`);
+      out.warnings.push(...wanted(get, entries[partnerIdx]!, teams[partnerIdx]!.name));
+      const gone = (rosterEntries: Entry[], players: RotoPlayer[], out_: Entry[]) => players.filter((_, i) => !out_.some((x) => x.id === rosterEntries[i]!.id));
+      const mineAfter = [...gone(entries[meIdx]!, teams[meIdx]!.players, give), ...get.map(toPlayer)];
+      const theirsAfter = [...gone(entries[partnerIdx]!, teams[partnerIdx]!.players, get), ...give.map(toPlayer)];
+      const r = moveSim.evaluate(new Map([[meIdx, { ...teams[meIdx]!, players: mineAfter }], [partnerIdx, { ...teams[partnerIdx]!, players: theirsAfter }]]));
+      out.trade = {
+        partner: teams[partnerIdx]!.name,
+        you: {
+          before: finish(moveBase, meIdx), after: finish(r, meIdx), ...delta(r, meIdx, moveBase), categories_delta: catDelta(r, meIdx, moveBase),
+          ...(tPunt ? { punt_fit: {
+            punted: tPunt, expected_points_before: r1(withoutPunt(moveBase, meIdx, tPunt)), expected_points_after: r1(withoutPunt(r, meIdx, tPunt)),
+            delta_expected_points: r2(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
+            categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c))),
+          } } : {}),
         },
+        partner_side: { before: finish(moveBase, partnerIdx), after: finish(r, partnerIdx), ...delta(r, partnerIdx, moveBase) },
       };
-      const one = players.length === 1;
-      assumptions.push(`${players.join(", ")} ${one ? "is" : "are"} tagged OUT with no return date. The trade numbers assume ${one ? "him" : "them"} back next week (${back}); \`trade.out_no_date.if_out_a_month\` scores the same trade with ${one ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`);
+      const outs = [...give, ...get].filter((e) => e.avail?.assumedReturn);
+      if (outs.length) {
+        // Issue #55: OUT with no return date. The headline assumes them back next week; the same trade with them out a month, beside it.
+        const back = nextMonday(asOf), month = addDays(asOf, OUT_A_MONTH_DAYS);
+        const ids = new Set(outs.map((e) => e.id));
+        const L = (list: Entry[]) => list.map((e) => (ids.has(e.id) && e.avail?.assumedReturn ? { ...e, avail: { ...e.avail, returnDate: month } } : e));
+        const team = (ti: number, list: Entry[]) => ({ ...teams[ti]!, players: L(list).map(toPlayer) });
+        const keep = (list: Entry[], out_: Entry[]) => list.filter((e) => !out_.some((x) => x.id === e.id));
+        const b = moveSim.evaluate(new Map([[meIdx, team(meIdx, entries[meIdx]!)], [partnerIdx, team(partnerIdx, entries[partnerIdx]!)]]));
+        const a = moveSim.evaluate(new Map([[meIdx, team(meIdx, [...keep(entries[meIdx]!, give), ...get])], [partnerIdx, team(partnerIdx, [...keep(entries[partnerIdx]!, get), ...give])]]));
+        const players = outs.map((e) => e.name);
+        out.trade.out_no_date = {
+          players, back_next_week: back, out_a_month: month,
+          if_out_a_month: {
+            you: { before: finish(b, meIdx), after: finish(a, meIdx), ...delta(a, meIdx, b), categories_delta: catDelta(a, meIdx, b) },
+            partner_side: { before: finish(b, partnerIdx), after: finish(a, partnerIdx), ...delta(a, partnerIdx, b) },
+          },
+        };
+        const one = players.length === 1;
+        assumptions.push(`${players.join(", ")} ${one ? "is" : "are"} tagged OUT with no return date. The trade numbers assume ${one ? "him" : "them"} back next week (${back}); \`trade.out_no_date.if_out_a_month\` scores the same trade with ${one ? "him" : "them"} out a month (back ${month}). Both are assumptions; a return date in the request replaces them.`);
+      }
+      const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
+      const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
+      if (veto) out.trade.veto_note = veto;
     }
-    const look = looker(null, [t.give, t.get, input.roster, ...standings.map((s) => s.roster ?? [])], snapshot.players);
-    const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
-    if (veto) out.trade.veto_note = veto;
   }
 
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
   out.players_basis = playersBasis([input.roster, input.waiver?.candidates, input.trade?.give, input.trade?.get], snapshot, estimated);
   if (out.waiver) out.waiver.card = buildRotoWaiverCard(out, input.team_name);
-  if (out.trade) out.trade.card = buildRotoTradeCard(out, tradeNames!.give, tradeNames!.get);
+  if (out.trade) out.trade.card = buildRotoTradeCard(out, tradeNames?.give ?? [], tradeNames?.get ?? []);
   return out;
 }
 

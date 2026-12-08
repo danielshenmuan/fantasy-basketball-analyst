@@ -153,7 +153,8 @@ describe("renderTradeCard", () => {
     expect([...weights].sort()).toEqual(["400", "500"]);
   });
   test("buildTradeCard keeps the left-out names as notes", () => {
-    const o = run(league, { ...one, get: [ref(lateBench[3]!), { name: "Nobody Atall" }] });
+    // Issue #113: an unknown give or get name stops the trade (issue113 test); one on the other team's roster is a note.
+    const o = run(league, { ...one, other_roster: [...one.other_roster, { name: "Nobody Atall" }] });
     expect(o.card!.notes.some((n) => n.includes("Nobody Atall"))).toBe(true);
     expect(buildTradeCard(o, { categoryOrder: [...CATEGORIES], points: false, daily: false, nearWeeks: 2 }).notes).toEqual(o.veto_note ? [o.veto_note.text] : []);
   });

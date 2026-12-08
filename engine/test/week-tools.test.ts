@@ -81,6 +81,19 @@ describe("injury statuses and scenarios (#6)", () => {
     const o = analyze({ league, roster: withStar, matchup: { weeks: 200, scenarios: [{ name: "Nobody Atall" }] } }, snapshot).matchup!;
     expect(o.assumptions.join(" ")).toContain("scenario for \"Nobody Atall\" ignored");
   });
+  test("issue #113: a misspelled scenario or lineup name is in `names` (so the skill asks) and in the top-level warnings", () => {
+    const typo = nm(star).replace(/(\w)(\w*)$/, "$1$1$2");
+    const full = analyze({ league, roster: withStar, matchup: { weeks: 200, scenarios: [{ name: typo }], lineup: [typo, ...withStar.slice(1, 10).map((r) => r.name)] } }, snapshot);
+    const names = full.matchup!.names;
+    for (const sfx of [" (scenario)", " (lineup)"]) {
+      const n = names.find((x) => x.input === typo + sfx)!;
+      expect(n.status).toBe("not_found");
+      expect(n.closest!.map((c) => c.name)).toContain(nm(star));
+    }
+    expect(full.warnings.join(" ")).toContain(`"${typo} (scenario)" was not found`);
+    // The roster's own count of unmatched players is still only the roster's.
+    expect(full.matchup!.assumptions.join(" ")).not.toContain("could not be matched");
+  });
   test("without a day-by-day schedule games lost are spread evenly and flagged approximate", () => {
     const noDays: Snapshot = { ...snapshot, schedule: { source: "t", weeks: [{ start: "2026-11-23", games: Object.fromEntries(TEAMS.map((t) => [t, 3])) }] } };
     const o = analyze({ league, roster: withStar, matchup: { weeks: 200, scenarios: [{ name: nm(star), out_until: day(2) }] } }, noDays).matchup!;
