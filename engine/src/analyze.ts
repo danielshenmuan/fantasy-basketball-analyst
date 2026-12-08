@@ -1833,6 +1833,10 @@ const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
 export const NEAR_MISS_POINTS = 2;
 /** The same for each-category leagues (issue #51), in expected categories won a week. */
 export const NEAR_MISS_CATEGORIES = 0.05;
+/** Issue #106: the least an offer must raise your week win chance, in points; smaller is no real change and is not offered. */
+export const MIN_GAIN_POINTS = 1;
+/** The same for each-category leagues, in expected categories won a week. */
+export const MIN_GAIN_CATEGORIES = 0.02;
 /** A player tagged OUT with no return date, assumed back next week by the model. */
 const assumedBack = (e: Entry) => Boolean(e.avail?.assumedReturn);
 /** The same players with those of `outs` out until `back` instead of next week. */
@@ -1847,16 +1851,28 @@ const outNote = (names: string[], next: string, month: string, where: string) =>
 const lowConfidence = (list: Entry[]): string[] => list.flatMap((e) => { const n = lowConfidenceNote(e.basis); return n ? [`${e.name}: ${n}`] : []; });
 const isLowConfidence = (e: Entry) => e.basis?.few_games === true;
 
-/** Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. */
-export function searchExplain(s: SearchStats, listed: number, top: number): string {
+/**
+ * Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. Issue #106: with
+ * `each`, in expected categories won; the swaps that gain too little, and the offers that cost the other team a little.
+ */
+export function searchExplain(s: SearchStats, listed: number, top: number, each = false): string {
   const one = (k: number) => k === 1;
+  const win = each ? "expected categories won" : "week win chance";
+  const amount = (pts: number, cats: number) => (each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`);
   const parts = [`${s.pairs} one-for-one swap${one(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
-  if (s.helpYou === 0) parts.push("None raises your week win chance.");
-  else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your week win chance; ${s.helpBoth < top ? "only " : ""}${s.helpBoth} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's.`);
+  const small = s.tooSmall ?? 0, cost = s.costThem ?? 0;
+  const both = `${s.helpBoth < top && s.helpBoth + cost < top ? "only " : ""}${s.helpBoth}`;
+  const lower = cost ? `, and ${cost} lower${one(cost) ? "s" : ""} it by less than ${one(cost) ? "it raises" : "they raise"} yours (by at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
+  if (s.helpYou === 0) parts.push(`None raises your ${win}.`);
+  else if (small) {
+    const rest = s.helpYou - small;
+    parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${small === s.helpYou ? (one(small) ? "it does" : "all do") : `${small} of ${one(s.helpYou) ? "it" : "those"} do${one(small) ? "es" : ""}`} so by less than ${amount(MIN_GAIN_POINTS, MIN_GAIN_CATEGORIES)}, too little to propose.`);
+    if (rest > 0) parts.push(`Of the other ${rest}, ${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's${lower}.`);
+  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's${lower}.`);
   if (s.held < s.rescored) parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
   parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
-  if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's week win chance by up to ${NEAR_MISS_POINTS} points: listed apart in \`near_misses\`, not as offers.`);
+  if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
   const h = s.heldOut?.length ?? 0;
   if (h) parts.push(`${h} swap${one(h) ? "" : "s"} that help${one(h) ? "s" : ""} both sides would bring you a player with few games this season, valued mostly on last season: listed apart in \`near_misses\`, not as offers.`);
   return parts.join(" ");
@@ -1920,7 +1936,6 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     if (!each) return o;
     o.assumptions = o.assumptions.map(eachWording);
     if (t.punt?.length) o.assumptions.push(EACH_PUNT_NOTE);
-    if (o.explain) o.explain = eachWording(o.explain).replace(`by up to ${NEAR_MISS_POINTS} points`, `by up to ${NEAR_MISS_CATEGORIES} categories`);
     return o;
   };
   // The headline: the rest of the season (#39) when there is one, else the next weeks. `nearEnv`: the next weeks.
@@ -1947,7 +1962,11 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const shared = theirs.filter((p) => myAll.has(p.id));
     const top = t.top ?? 5;
     const stats = {} as SearchStats;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, { top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100, ...(t.include_low_confidence ? {} : { holdOut: isLowConfidence }) });
+    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+      top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+      // Issue #106: an offer gains you a real amount; one that costs them a little, and less than it gains you, is an offer too.
+      minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100, fairCost: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+      ...(t.include_low_confidence ? {} : { holdOut: isLowConfidence }) });
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
@@ -1969,8 +1988,10 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
           ...(lowConfidence([o.get]).length ? { low_confidence: lowConfidence([o.get]) } : {}),
         };
       }),
-      explain: searchExplain(stats, offers.length, top),
-      assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, "Offers are one-for-one swaps that raise your weekly win chance without lowering the other team's. They model the two rosters only: what the other owner actually values, and positions, are not modelled.", ...(punted ? [puntNote(punted)] : [])],
+      explain: searchExplain(stats, offers.length, top, Boolean(each)),
+      assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, each
+        ? `Offers are one-for-one swaps that raise your expected categories won by at least ${MIN_GAIN_CATEGORIES} a week, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_CATEGORIES} a week; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`
+        : `Offers are one-for-one swaps that raise your weekly win chance by at least ${MIN_GAIN_POINTS} point, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_POINTS} points; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`, ...(punted ? [puntNote(punted)] : [])],
     };
     const listApart = (o: (typeof stats.nearMisses)[number]) => {
       const nm = st.season ? evaluateTrade(mine, [o.give], [o.get], nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, [o.get], [o.give], nearEnv) : undefined;
@@ -1984,8 +2005,8 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     if (stats.nearMisses.length) {
       searched.near_misses = [...(searched.near_misses ?? []), ...stats.nearMisses.map(listApart)];
       searched.assumptions.push(each
-        ? `Near-misses (\`near_misses\`) help you but lower the other team's expected categories won by up to ${NEAR_MISS_CATEGORIES} categories a week, so they are not offers; they are listed apart and the offers' order is unchanged.`
-        : `Near-misses (\`near_misses\`) help you but lower the other team's week win chance by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
+        ? `Near-misses (\`near_misses\`) help you but lower the other team's expected categories won as much or more, by up to ${NEAR_MISS_CATEGORIES} categories a week, so they are not offers; they are listed apart and the offers' order is unchanged.`
+        : `Near-misses (\`near_misses\`) help you but lower the other team's week win chance as much or more, by up to ${NEAR_MISS_POINTS} points, so they are not offers; they are listed apart and the offers' order is unchanged.`);
     }
     const outsListed = [...new Set((searched.offers ?? []).flatMap((x) => x.if_out_a_month?.players ?? []))];
     if (outsListed.length) {
@@ -1994,7 +2015,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     }
     searched.players_basis = playersBasis([input.roster, t.other_roster], snapshot, st.estimated);
     eachNotes(searched);
-    searched.card = buildTradeCard(searched, cardContext());
+    searched.card = buildTradeCard(searched, cardContext({ top }));
     return searched;
   }
   if (!t.give?.length || !t.get?.length) throw new Error("trade needs give and get (or search with other_roster)");

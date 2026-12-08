@@ -116,14 +116,16 @@ describe("trade card: offer search", () => {
     expect(c.offers!.length).toBe(Math.min(5, o.offers!.length));
     c.offers!.forEach((x, i) => {
       const e = o.offers![i]!;
-      expect(x).toEqual({ give: e.give, get: e.get, delta_points: e.you.delta_points, next_delta_points: e.next_weeks!.you.delta_points });
+      // Issue #106: an offer that lowers the other team's carries their change.
+      expect(x).toEqual({ give: e.give, get: e.get, delta_points: e.you.delta_points, next_delta_points: e.next_weeks!.you.delta_points, ...(e.other_team.delta_points < 0 ? { other_delta_points: e.other_team.delta_points } : {}) });
     });
     expect(c.offer_labels).toEqual({ headline: "rest of season", next: "next 2 weeks" });
   }, 60000);
   test("rendered as a compact list", () => {
     const html = renderTradeCard(c);
     expect(html).toContain("You give → you get");
-    expect((html.match(/ → /g) ?? []).length).toBe(c.offers!.length + 1); // the rows and the column header
+    const list = html.slice(html.indexOf('<div class="fa-offers"'), html.indexOf('<ul class="fa-notes">') >= 0 ? html.indexOf('<ul class="fa-notes">') : undefined);
+    expect((list.match(/ → /g) ?? []).length).toBe(c.offers!.length + 1); // the rows and the column header
   });
 });
 

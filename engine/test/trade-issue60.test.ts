@@ -76,9 +76,11 @@ describe("trade search holds out a low-confidence player you would get (issue #6
     expect(note(held).season_mpg).toBe(13);
   });
   const NOTE = () => `${G}: ${lowConfidenceNote(note(held))}`;
-  test("with include_low_confidence his swap is still the headline offer, flagged on the offer and the card", () => {
-    expect(incl.offers![0]!.get).toBe(G);
-    expect(incl.offers![0]!.low_confidence).toEqual([NOTE()]);
+  test("with include_low_confidence his swap is still an offer, flagged on the offer and the card", () => {
+    // Issue #106: a near-fair swap (costs them less than it gains you) may now rank above his.
+    const his = incl.offers!.find((x) => x.get === G)!;
+    expect(his).toBeDefined();
+    expect(his.low_confidence).toEqual([NOTE()]);
     expect(incl.offers!.filter((x) => x.get !== G).every((x) => x.low_confidence === undefined)).toBe(true);
     expect(incl.near_misses?.some((x) => x.reason === "low_confidence") ?? false).toBe(false);
     expect(incl.card!.notes).toContain(`${NOTE()}.`);

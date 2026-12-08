@@ -570,7 +570,9 @@ export interface TradeCard {
   /** Search: the engine's offers, in its order, at most five. `out_month_delta_points`: the offer moves a player tagged OUT with no return date (issue #52); the change with him out a month. */
   offers?: { give: string; get: string; delta_points: number; next_delta_points?: number; out_month_delta_points?: number;
     /** Each-category leagues (issue #67): the same three as category wins over their horizons. */
-    category_wins?: number; next_category_wins?: number; out_month_category_wins?: number }[];
+    category_wins?: number; next_category_wins?: number; out_month_category_wins?: number;
+    /** Issue #106: the offer lowers the other team's (by less than it raises yours): their change over the headline horizon, a week. */
+    other_delta_points?: number }[];
   /** Labels for the offers' two columns. */
   offer_labels?: { headline: string; next?: string };
   /** Only warnings that change what a number means. */
@@ -592,6 +594,8 @@ export interface TradeCardContext {
   leftOut?: string[];
   /** Each-category league with a stated punt (issue #73): the punted categories, for the one line saying nothing changes. */
   eachPunt?: string[];
+  /** Search: the offers asked for (issue #106: a shorter list says why, in one line). */
+  top?: number;
 }
 
 const weeksLabel = (n: number) => (n === 1 ? "next week" : `next ${n} weeks`);
@@ -653,7 +657,12 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
         ...(x.next_weeks ? { next_category_wins: W(D(x.next_weeks.you), nearN) } : {}),
         ...(x.if_out_a_month ? { out_month_category_wins: W(D(x.if_out_a_month.you), headN) } : {}),
       } : {}),
+      ...(D(x.other_team) < 0 ? { other_delta_points: D(x.other_team) } : {}),
     }));
+    // Issue #106: a short list says why, in one line; the near-misses (cost them as much or more than they gain you) follow it.
+    const per = (d: number) => (c.each ? `${signed2(d)} a week` : `${signed(d)} points`);
+    if (o.explain && (o.offers ?? []).length < (c.top ?? 5)) notes.push(o.explain.split(/(?<=\.) /).filter((x) => !x.includes("`near_misses`")).join(" "));
+    for (const x of (o.near_misses ?? []).filter((n) => !n.reason)) notes.push(`Near-miss, not offered: ${x.give} → ${x.get} (you ${per(D(x.you))}, them ${per(D(x.other_team))}).`);
     const od = o.out_no_date;
     if (od && offers.some((x) => x.out_month_delta_points !== undefined)) notes.push(`${od.players.join(", ")}: OUT with no return date. Offers assume back ${short(od.back_next_week)}; "out a month" is back ${short(od.out_a_month)}.`);
     const hasNext = offers.some((x) => x.next_delta_points !== undefined);
@@ -775,8 +784,8 @@ export function renderTradeCard(card: TradeCard): string {
     html += `<div class="fa-sub"></div>`;
     html += card.offers.length
       ? `<div class="fa-rowlabel">${cats ? "Category wins added" : "Change in your week win chance (points)"}</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
-        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${sgn(x.out_month_delta_points, x.out_month_category_wins)}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${sgn(x.delta_points, x.category_wins)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : sgn(x.next_delta_points, x.next_category_wins)}</span>` : ""}`).join("")}</div>`
-      : `<div class="fa-label">No one-for-one swap found that helps you without hurting them.</div>`;
+        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${sgn(x.out_month_delta_points, x.out_month_category_wins)}</span>` : ""}${x.other_delta_points !== undefined ? `<span class="fa-label"> · costs them ${cats ? `${signed2(x.other_delta_points)} a week` : `${signed(x.other_delta_points)} points`}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${sgn(x.delta_points, x.category_wins)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : sgn(x.next_delta_points, x.next_category_wins)}</span>` : ""}`).join("")}</div>`
+      : `<div class="fa-label">No one-for-one swap found that clearly helps you and is fair to them.</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;
