@@ -2957,7 +2957,7 @@ function buildWaiverStreamingCard(o, c) {
     header: { team: c.teamName ?? "Your team", period: horizon },
     adds: { used: helps ? b.moves.length : 0, left: b.adds_left },
     headline: each ? { label: "expected categories won a week", before: o.baseline_expected_categories, ...helps ? { after: b.expected_categories, delta_points: b.delta_categories } : {} } : { label: "week win chance", before: o.baseline_week_win_pct, ...helps ? { after: b.week_win_pct, delta_points: b.delta_points } : {} },
-    plan: helps ? b.moves.map((m) => ({ add: m.add, drop: m.drop, ...o.games_source === "schedule" ? { games: m.add_games } : {} })) : [],
+    plan: helps ? b.moves.map((m) => ({ add: m.add, drop: m.drop, ...o.games_source === "schedule" ? { games: m.add_games } : {}, ...dropParts(m) })) : [],
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
     alternatives: [],
     ...helps && b.punt_fit && o.punt_fit ? { punt: { punted: o.punt_fit.punted, after: b.punt_fit.week_win_pct, delta_points: b.punt_fit.delta_points } } : {},
@@ -4999,7 +4999,12 @@ function analyzeAny(input, snapshotIn, codes, weights) {
     if (input.waiver) {
       const live = out.matchup ? liveWaiverOf(input, out.matchup, (add, drop) => thisMatchupOf(runAnyMatchup(liveMoveInput(input, add, drop), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true).daily, add.name, drop)) : undefined;
       const snap = live ? afterMatchup(snapshot, live.periodEnd) : snapshot;
-      out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snap, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories, live);
+      const rosGuard = (end, ids) => {
+        const w = { lineup_slots: input.waiver.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
+        const ros = anyMoveSetup({ ...input, waiver: w, trade: undefined }, afterMatchup(snapshot, end), codes, estimatedRos, poolRos, engine, seed, "rest_of_season");
+        return dropGuard(ros.env, resolveList(input.roster, snapshot, ros.estimated, []).filter((p) => ids.has(p.id)), ros.estimated, weeksAfter(snapshot, end, input.league.season_end));
+      };
+      out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snap, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories, live, rosGuard);
     }
     if (input.trade)
       out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
@@ -8014,7 +8019,12 @@ function runWaiver(input, snapshot, reference, currentSeason, baseline, status, 
   const w = input.waiver;
   checkWaiverCandidates(w);
   const snap = live ? afterMatchup(snapshot, live.periodEnd) : snapshot;
-  return waiverWith(input, snapshot, moveSetup(input, w, snap, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status, live);
+  const rosGuard = (end, ids) => {
+    const g = { lineup_slots: w.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
+    const ros = moveSetup({ ...input, waiver: g, trade: undefined }, g, afterMatchup(snapshot, end), reference, currentSeason, baseline, "rest_of_season");
+    return dropGuard(ros.env, resolveList(input.roster, snapshot, ros.estimated, []).filter((p) => ids.has(p.id)), ros.estimated, weeksAfter(snapshot, end, input.league.season_end));
+  };
+  return waiverWith(input, snapshot, moveSetup(input, w, snap, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status, live, rosGuard);
 }
 function liveWaiverOf(input, m, score) {
   const base = liveBaseline(m.daily);
@@ -8109,7 +8119,11 @@ function checkWaiverCandidates(w) {
   if (w.candidates.length > POOL_CAP)
     throw new Error(`waiver.candidates has more than ${POOL_CAP} players; send the best available`);
 }
-function waiverWith(input, snapshot, st, status, live) {
+var horizonEnd = (env) => {
+  const last = env.weeks[env.weeks.length - 1];
+  return last?.start ? addDays(last.start, Math.round(7 * (last.periodWeeks ?? 1)) - 1) : undefined;
+};
+function waiverWith(input, snapshot, st, status, live, rosGuard) {
   const w = input.waiver;
   const names = [];
   const notes = [];
@@ -8196,12 +8210,44 @@ function waiverWith(input, snapshot, st, status, live) {
     else {
       let cur = roster, left = cands.slice(), spots = plan.openSpots;
       const picked = [];
+      const end = horizonEnd(st.env);
+      let guardMade, guardTried = false;
+      const guard = () => {
+        if (!guardTried && rosGuard && end) {
+          guardTried = true;
+          guardMade = rosGuard(end, new Set(roster.map((p) => p.id)));
+        }
+        return guardMade;
+      };
+      const onRoster = new Set(roster.map((p) => p.id));
+      const horizonWeeks = st.env.weeks.reduce((n, x) => n + (x.periodWeeks ?? 1), 0);
+      const unit = each ? 1 : 100;
+      const costOf = (drop, add) => {
+        const g = guard();
+        if (!g)
+          return;
+        if (onRoster.has(drop.id))
+          return g.cost(drop.id, add.id);
+        const earlier = picked.find((p) => p.add.id === drop.id);
+        return g.costAfter(drop.id, add.id, earlier?.drop?.id ?? null);
+      };
+      const blocked = new Map;
       for (let i = 0;i < Math.min(w.adds_left, 5); i++) {
-        const r = rankWaiverMoves(cur, left, { ...env, openSpots: spots }, { top: 8 });
-        const m = r.moves.slice().sort((a, b) => b.delta - a.delta)[0];
+        let m;
+        let cost;
+        for (;; ) {
+          const droppable = cur.filter((p) => !blocked.has(p.id));
+          const r = rankWaiverMoves(cur, left, { ...env, openSpots: spots }, { top: 8, droppable });
+          m = r.moves.slice().sort((a, b) => b.delta - a.delta)[0];
+          cost = m?.drop ? costOf(m.drop, m.add) : undefined;
+          if (!m || !m.drop || !costsMoreThanItGains(cost, m.delta * unit * horizonWeeks, guard()?.weeks_left ?? 0))
+            break;
+          blocked.set(m.drop.id, m.drop.name);
+          m = undefined;
+        }
         if (!m)
           break;
-        picked.push({ add: m.add, drop: m.drop });
+        picked.push({ add: m.add, drop: m.drop, ...cost ? { cost } : {} });
         cur = (m.drop ? cur.filter((p) => p.id !== m.drop.id) : cur).concat(m.add);
         if (!m.drop)
           spots--;
@@ -8212,7 +8258,8 @@ function waiverWith(input, snapshot, st, status, live) {
       const none = picked.length === 0 ? { note: `No add helps this week: every candidate move lowers or leaves unchanged your ${each ? "expected categories won" : "weekly win chance"}.` } : {};
       bestUse = {
         adds_left: w.adds_left,
-        moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null, add_games: gamesFirst(p.add) })),
+        moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null, add_games: gamesFirst(p.add), ...p.cost ? { drop_cost: p.cost } : {} })),
+        ...blocked.size ? { season_cost_blocked: [...blocked.values()] } : {},
         week_win_pct: winPct(after.weekWin),
         delta_points: pct1(after.weekWin - base.weekWin),
         ...after.each && base.each ? { expected_categories: r2(after.each.score), delta_categories: r2(after.each.score - base.each.score), categories_delta: eachCatDelta(after, base, after.each.tieValue) } : {},
