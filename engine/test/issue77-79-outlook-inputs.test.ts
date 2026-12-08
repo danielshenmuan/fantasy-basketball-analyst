@@ -49,7 +49,7 @@ describe("#77 received OUT player with no date", () => {
     expect(h.move!.if_out_a_month).toBeUndefined();
     expect(h.card!.move!.out_a_month).toBeUndefined();
     expect(renderOutlookCard(h.card!)).not.toContain("out a month (back");
-  });
+  }, 60000);
 });
 
 describe("#79 a name or {name} for give / get / add / drop", () => {

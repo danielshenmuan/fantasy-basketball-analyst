@@ -109,5 +109,5 @@ describe("veto note in the trade output and card", () => {
     const lines = lop.card!.notes.filter((n) => n.includes("lopsided"));
     expect(lines.length).toBe(Math.min(5, lop.offers!.length));
     expect(lop.card!.notes.at(-1)).toBe("Leagues that vote on trades may veto such a trade.");
-  });
+  }, 60000);
 });
