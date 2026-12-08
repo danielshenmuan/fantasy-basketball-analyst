@@ -134,9 +134,9 @@ describe("moves are ranked by expected categories won", () => {
     const o = analyze({ league: ONE, roster, trade: { weeks: 600, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, give: [roster[0]!], get: [opponent[0]!] } }, snapshot).trade!;
     expect(o.you!.delta_categories).toBeUndefined();
   });
-  test("trade search (each-category): offers raise your expected categories without lowering theirs", () => {
+  test("trade search (each-category): offers raise your expected categories by a real amount and are fair to them (issue #106)", () => {
     const t = analyze({ league: EACH, roster, trade: { weeks: 300, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, search: true, other_roster: opponent, top: 3 } }, snapshot).trade!;
-    for (const o of t.offers!) { expect(o.you.delta_categories!).toBeGreaterThan(0); expect(o.other_team.delta_categories!).toBeGreaterThanOrEqual(0); }
+    for (const o of t.offers!) { expect(o.you.delta_categories!).toBeGreaterThanOrEqual(0.02); expect(o.other_team.delta_categories!).toBeGreaterThanOrEqual(Math.max(-0.05, -o.you.delta_categories!)); }
     expect(t.explain).not.toContain("week win chance");
   });
 });
