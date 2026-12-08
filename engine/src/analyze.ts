@@ -26,8 +26,9 @@ import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
 import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
-import { buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
+import { applyLeagueRank, buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
 import { teamPuntLine, teamPuntView } from "./teampunt";
+import { leagueRank } from "./leaguerank";
 import { buildWaiverCard } from "./card-waiver";
 import { DAILY_FALLBACK_NOTE, DAILY_MOVES_NOTE, moveDays, opponentDays, runDaily, typicalOpponentDays, type DailyEngine, type DailyOutput, type IlInfo } from "./daily";
 import { buildOutlookCard } from "./card-outlook";
@@ -120,6 +121,11 @@ export interface AnalyzeInput {
   team_name?: string;
   /** Today (YYYY-MM-DD) for injury windows. Default: the snapshot's date. */
   as_of?: string;
+  /**
+   * Team check (issue #99): every other team's roster in the league, read from the league pages (team name and players, IL
+   * marked). The team check then ranks your whole roster among them (`league_rank`), every team counted the same way.
+   */
+  league_rosters?: import("./leaguerank").LeagueRosterInput[];
   /**
    * Team check (issue #98): the categories the user has stated they punt (their own choice, or `strategy.punt` on the league
    * card). Adds `punt_view` beside the overall numbers, which do not change. Not for points leagues.
@@ -571,6 +577,8 @@ export interface AnalyzeOutput extends TeamAssessment {
   team_card?: import("./card").TeamCheckCard;
   /** Issue #98: with a stated punt (top-level `punt`), the team counted over the kept categories. */
   punt_view?: import("./teampunt").TeamPuntView;
+  /** Issue #99: your whole roster ranked among your leaguemates (or, without their rosters in a daily-lock league, typical teams). */
+  league_rank?: import("./leaguerank").LeagueRank;
 }
 
 function check(input: AnalyzeInput): void {
@@ -634,6 +642,16 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
       if (out.matchup.lineup_card) out.matchup.lineup_card.notes = [overText, ...out.matchup.lineup_card.notes];
     }
   }
+  // Issue #99: the team check ranks the whole roster among the leaguemates (every team counted the same way), or in a daily-lock
+  // league without their rosters against typical teams fielded day by day. Not inside the outlook's or a move's own runs.
+  const teamCheckOnly = !input.waiver && !input.trade && !input.outlook && !input.basis_horizon && !input.matchup?.opponent;
+  const pointsOut = "custom_categories" in out && Boolean(out.points);
+  if (teamCheckOnly && !pointsOut && (input.league_rosters?.length || input.league.lineup_lock === "daily")) {
+    const codes = "custom_categories" in out ? out.categories_used : [...CATEGORIES];
+    const slots = lineupSetting(input, input.matchup?.lineup_slots).slots;
+    const lr = leagueRank(input, snapshot, codes, slots, fmt.each);
+    if (lr) out.league_rank = lr;
+  }
   // Issue #98: a stated punt on the team check: the kept categories beside the overall numbers; the card shows the kept rows.
   const teamPunt = parsePunt(input.punt, "custom_categories" in out ? out.categories_used : CATEGORIES, "custom_categories" in out && Boolean(out.points));
   if (teamPunt) {
@@ -641,6 +659,10 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
     out.assumptions.push(`Your stated punt (${teamPunt.join(", ")}): \`punt_view\` counts the team over the ${out.punt_view.kept.length} kept categories only (percentiles, weekly chances, expected categories won, and${"custom_categories" in out ? "" : " the players ranked weakest first"}); the overall numbers count every category. This is your stated strategy, not a finding.`);
   }
   out.team_card = buildTeamCheckCard(out, input.team_name);
+  if (out.league_rank) {
+    applyLeagueRank(out.team_card, out.league_rank);
+    for (const l of out.league_rank.left_out ?? []) out.team_card.notes.push(`${l.team}: ${l.players.join(", ")} not found, left out.`);
+  }
   if (out.punt_view) {
     const kept = new Set(out.punt_view.kept);
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));

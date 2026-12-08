@@ -118,6 +118,8 @@ export interface AnyAnalyzeOutput {
   team_card?: import("./card").TeamCheckCard;
   /** Issue #98: with a stated punt (top-level `punt`), the team counted over the kept categories. */
   punt_view?: import("./teampunt").TeamPuntView;
+  /** Issue #99: your whole roster ranked among your leaguemates (or typical teams fielded day by day). */
+  league_rank?: import("./leaguerank").LeagueRank;
 }
 
 const band = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");

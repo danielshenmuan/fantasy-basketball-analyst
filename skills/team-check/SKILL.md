@@ -96,6 +96,17 @@ What it shows: every team in the league, one row each, sorted by expected final 
 The snapshot holds per-season averages for NBA players and the time it was generated (`snapshot.generated_at` in the result). It contains no game logs and no ownership data. When it is more than two days older than `as_of` (or today) during the season, the result has `stale_data` (`days_old`) and a warning, and every card says "Data is N days old."; tell the user first.
 
 
+## Rank among the leaguemates (issue #99)
+
+Read every other team's roster (see "All rosters" in `../analyst/reading-a-league.md`) and send them as `league_rosters`. The result then has `league_rank` (source `leaguemates`): every team, yours included, counted the same way over the next weeks of the real schedule (daily-lock leagues: the whole active roster with daily lineups, bench players starting on days a starter has no game; weekly-lock: the best `lineup_slots`).
+- Before the first rank, say `league_rank.say` in your own words.
+- `league_rank.categories`: per category `rank` (1 = best of `teams`), `you` and `league_avg` (a week; FG% and FT% as 0-1). Quote the rank ("3rd of 14 in REB"), never a percentile beside it.
+- `league_rank.headline`: expected categories won a week against an average leaguemate (`expected_categories` of `of`; one-win leagues `week_win_pct`) and your `rank` in the league by it. `table` lists every team's number (yours marked `you`); name other teams only as the league shows them, and only to the user.
+- `league_rank.left_out`: names not found on another team; say it in one line.
+- The card shows the ranks and the headline against an average leaguemate.
+
+If the rosters cannot be read, in a daily-lock league `league_rank` still comes back with source `simulated`: typical teams from simulated drafts, full rosters fielded day by day like yours, with `percentile` per category instead of `rank`. Say that it is against simulated teams, not their league. A weekly-lock league without rosters has no `league_rank`: use `ranking` as before. Whenever `league_rank` is present, quote it instead of `ranking` and `percentile_basis`.
+
 ## A punt the user has stated
 
 Only when the user has **stated** a punt, in this chat or as `strategy.punt` on their league card, send it as top-level `punt` (for example `"punt":["REB","BLK","FG%"]`; a chat statement overrides the card for that request), and say in one line that you are using it. Never suggest or infer one. The overall numbers do not change; `punt_view` adds the team counted over the kept categories only (issue #98):
