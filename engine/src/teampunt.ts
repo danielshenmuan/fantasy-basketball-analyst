@@ -16,6 +16,8 @@ export interface TeamPuntView {
   week?: { categories_win_pct: Record<string, number>; expected_categories?: number; of: number };
   /** Nine-category team check: the active players by the sum of their category scores over the kept categories, weakest first. */
   players?: { name: string; value: number; overall: number; counted: boolean }[];
+  /** Issue #99 with a punt: against a leaguemate (or typical team) drawn at random over the kept categories, and your rank by it among the leaguemates. */
+  league?: { source: "leaguemates" | "simulated"; punted: string[]; expected_categories?: number; of: number; week_win_pct?: number; rank?: number };
 }
 
 interface Source {
@@ -48,6 +50,6 @@ export function teamPuntView(o: Source, punted: string[], codes: readonly string
 
 /** One card line: "Punting REB, BLK, FG%: 3.40 of 6 kept categories expected a week; rows show the kept categories." */
 export function teamPuntLine(v: TeamPuntView): string {
-  const e = v.week?.expected_categories;
+  const e = v.league?.expected_categories ?? v.week?.expected_categories;
   return `Punting ${v.punted.join(", ")}: ${e !== undefined ? `${e.toFixed(2)} of ${v.kept.length} kept categories expected a week; ` : ""}rows show the ${v.kept.length} kept.`;
 }

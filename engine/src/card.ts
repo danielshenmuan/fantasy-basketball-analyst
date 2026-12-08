@@ -333,7 +333,9 @@ export interface TeamCheckCard {
     /** Each-category leagues (issue #51): expected categories won in the week, out of `total`, and the most likely result. */
     | { kind: "categories"; label: "expected categories won in a typical week" | "expected categories won in this week's matchup"; expected: number; total: number; most_likely: string; most_likely_pct: number }
     /** Issue #99: against your real leaguemates, every roster counted the same way: expected categories (or the week win chance) against an average leaguemate, and your rank by it. */
-    | { kind: "league"; label: string; expected?: number; total?: number; win_pct?: number; rank: number; teams: number }
+    | { kind: "league"; label: string; expected?: number; total?: number; win_pct?: number; rank: number; teams: number;
+      /** Issue #98: with a stated punt the headline is over the kept categories; this is the overall number beside it. */
+      overall?: { expected?: number; total?: number; win_pct?: number; rank: number } }
     | { kind: "place"; label: "expected finish"; place: number; teams: number; expected_points: number; current_points: number; first_pct: number; top_pct: number; top: number };
   /** Points leagues: expected week points, yours and the opponent's (a typical team unless a roster was given), and the margin. */
   expected_points?: { you: number; opponent: number; margin: number; opponent_label: "typical team" | "opponent" };
@@ -437,7 +439,14 @@ export function applyLeagueRank(card: TeamCheckCard, lr: import("./leaguerank").
       const c = byCat.get(r.name)!, p = n > 1 ? ((n - c.rank!) / (n - 1)) * 100 : 50;
       return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${ordinal(c.rank!)} of ${n}` };
     });
-    const h = lr.headline;
+    const h = lr.headline, pu = h.punt;
+    if (pu && pu.rank !== undefined) {
+      const overall = { ...(h.expected_categories !== undefined ? { expected: h.expected_categories, total: h.of! } : { win_pct: h.week_win_pct! }), rank: h.rank! };
+      card.headline = pu.expected_categories !== undefined
+        ? { kind: "league", label: `expected kept categories won a week against an average leaguemate (punting ${pu.punted.join(", ")})`, expected: pu.expected_categories, total: pu.of, rank: pu.rank, teams: n, overall }
+        : { kind: "league", label: `chance to beat an average leaguemate in a week (punting ${pu.punted.join(", ")})`, win_pct: pu.week_win_pct!, rank: pu.rank, teams: n, overall };
+      return;
+    }
     card.headline = h.expected_categories !== undefined
       ? { kind: "league", label: "expected categories won a week against an average leaguemate", expected: h.expected_categories, total: h.of!, rank: h.rank!, teams: n }
       : { kind: "league", label: "chance to beat an average leaguemate in a week", win_pct: h.week_win_pct!, rank: h.rank!, teams: n };
@@ -480,6 +489,7 @@ export function renderTeamCheckCard(card: TeamCheckCard): string {
       ? `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>`
       : `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
     sub.push(`<span>Rank <b>${ordinal(hl.rank)}</b> of ${hl.teams} in your league</span>`);
+    if (hl.overall) sub.push(`<span>Overall <b>${hl.overall.expected !== undefined ? `${hl.overall.expected.toFixed(1)} of ${hl.overall.total}` : `${hl.overall.win_pct}%`}</b>, ${ordinal(hl.overall.rank)}</span>`);
   } else if (hl?.kind === "place") {
     big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
     sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);

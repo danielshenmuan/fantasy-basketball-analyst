@@ -1431,7 +1431,12 @@ function applyLeagueRank(card, lr) {
       const c = byCat.get(r.name), p = n > 1 ? (n - c.rank) / (n - 1) * 100 : 50;
       return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${ordinal(c.rank)} of ${n}` };
     });
-    const h = lr.headline;
+    const h = lr.headline, pu = h.punt;
+    if (pu && pu.rank !== undefined) {
+      const overall = { ...h.expected_categories !== undefined ? { expected: h.expected_categories, total: h.of } : { win_pct: h.week_win_pct }, rank: h.rank };
+      card.headline = pu.expected_categories !== undefined ? { kind: "league", label: `expected kept categories won a week against an average leaguemate (punting ${pu.punted.join(", ")})`, expected: pu.expected_categories, total: pu.of, rank: pu.rank, teams: n, overall } : { kind: "league", label: `chance to beat an average leaguemate in a week (punting ${pu.punted.join(", ")})`, win_pct: pu.week_win_pct, rank: pu.rank, teams: n, overall };
+      return;
+    }
     card.headline = h.expected_categories !== undefined ? { kind: "league", label: "expected categories won a week against an average leaguemate", expected: h.expected_categories, total: h.of, rank: h.rank, teams: n } : { kind: "league", label: "chance to beat an average leaguemate in a week", win_pct: h.week_win_pct, rank: h.rank, teams: n };
   } else {
     card.rows_label = `Among typical teams from simulated drafts (${how}, percentile)`;
@@ -1466,6 +1471,8 @@ function renderTeamCheckCard(card) {
   } else if (hl?.kind === "league") {
     big = hl.expected !== undefined ? `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>` : `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
     sub.push(`<span>Rank <b>${ordinal(hl.rank)}</b> of ${hl.teams} in your league</span>`);
+    if (hl.overall)
+      sub.push(`<span>Overall <b>${hl.overall.expected !== undefined ? `${hl.overall.expected.toFixed(1)} of ${hl.overall.total}` : `${hl.overall.win_pct}%`}</b>, ${ordinal(hl.overall.rank)}</span>`);
   } else if (hl?.kind === "place") {
     big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
     sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);
@@ -6334,7 +6341,7 @@ function teamPuntView(o, punted, codes) {
   return view;
 }
 function teamPuntLine(v) {
-  const e = v.week?.expected_categories;
+  const e = v.league?.expected_categories ?? v.week?.expected_categories;
   return `Punting ${v.punted.join(", ")}: ${e !== undefined ? `${e.toFixed(2)} of ${v.kept.length} kept categories expected a week; ` : ""}rows show the ${v.kept.length} kept.`;
 }
 
@@ -6448,17 +6455,29 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     return row;
   });
   const sims = opts.sims ?? 2000;
+  const punt = opts.punt?.length ? opts.punt : undefined;
+  const kept = codes.filter((c) => !punt?.includes(c));
+  const round = (x) => each ? r24(x) : Math.round(x);
   const score = (me, opp) => {
-    const r = simulateAny(me, opp, codes, { weeks: sims, seed: input.seed ?? 1, slots, ...each ? { eachCategory: each } : {} });
-    return each ? r.each.score : r.weekWin * 100;
+    const r = simulateAny(me, opp, codes, { weeks: sims, seed: input.seed ?? 1, slots, ...each ? { eachCategory: each } : {}, ...punt ? { punt } : {} });
+    const all = each ? r.each.score : r.weekWin * 100;
+    const keptScore = !punt ? undefined : each ? kept.reduce((t, c) => t + (r.categories[c] ?? 0) + each.tieValue * (r.categoryTies[c] ?? 0), 0) : (r.puntWeekWin ?? 0) * 100;
+    return { all, kept: keptScore };
   };
-  const youScore = score(mine, field.map((x) => x.t));
-  const headline = each ? { expected_categories: r24(youScore), of: codes.length } : { week_win_pct: Math.round(youScore) };
+  const you = score(mine, field.map((x) => x.t));
+  const headline = each ? { expected_categories: r24(you.all), of: codes.length } : { week_win_pct: Math.round(you.all) };
+  if (punt)
+    headline.punt = { punted: punt, of: kept.length, ...each ? { expected_categories: r24(you.kept) } : { week_win_pct: Math.round(you.kept) } };
   let table;
   if (real) {
     const all = [{ team: youName, t: mine, you: true }, ...field];
-    table = all.map((x, i) => ({ team: x.team, value: i === 0 ? youScore : score(x.t, all.filter((_, j) => j !== i).map((y) => y.t)), ..."you" in x ? { you: true } : {} })).map((x) => ({ ...x, value: each ? r24(x.value) : Math.round(x.value) })).sort((a, b) => b.value - a.value);
-    headline.rank = 1 + table.filter((x) => !x.you && x.value > (each ? r24(youScore) : Math.round(youScore))).length;
+    table = all.map((x, i) => {
+      const s = i === 0 ? you : score(x.t, all.filter((_, j) => j !== i).map((y) => y.t));
+      return { team: x.team, value: round(s.all), ...s.kept !== undefined ? { punt_value: round(s.kept) } : {}, ..."you" in x ? { you: true } : {} };
+    }).sort((a, b) => b.value - a.value);
+    headline.rank = 1 + table.filter((x) => !x.you && x.value > round(you.all)).length;
+    if (headline.punt)
+      headline.punt.rank = 1 + table.filter((x) => !x.you && x.punt_value > round(you.kept)).length;
   }
   const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `the best ${slots} players' games each week`;
   const say = real ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.` : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`;
@@ -6991,18 +7010,20 @@ function analyzeLeague(inputIn, snapshotIn) {
         out.matchup.lineup_card.notes = [overText, ...out.matchup.lineup_card.notes];
     }
   }
+  const teamPunt = parsePunt(input.punt, "custom_categories" in out ? out.categories_used : CATEGORIES, "custom_categories" in out && Boolean(out.points));
   const teamCheckOnly = !input.waiver && !input.trade && !input.outlook && !input.basis_horizon && !input.matchup?.opponent;
   const pointsOut = "custom_categories" in out && Boolean(out.points);
   if (teamCheckOnly && !pointsOut && (input.league_rosters?.length || input.league.lineup_lock === "daily")) {
     const codes = "custom_categories" in out ? out.categories_used : [...CATEGORIES];
     const slots = lineupSetting(input, input.matchup?.lineup_slots).slots;
-    const lr = leagueRank(input, snapshot, codes, slots, fmt.each);
+    const lr = leagueRank(input, snapshot, codes, slots, fmt.each, { ...teamPunt ? { punt: teamPunt } : {} });
     if (lr)
       out.league_rank = lr;
   }
-  const teamPunt = parsePunt(input.punt, "custom_categories" in out ? out.categories_used : CATEGORIES, "custom_categories" in out && Boolean(out.points));
   if (teamPunt) {
     out.punt_view = teamPuntView(out, teamPunt, "custom_categories" in out ? out.categories_used : CATEGORIES);
+    if (out.league_rank?.headline.punt)
+      out.punt_view.league = { source: out.league_rank.source, ...out.league_rank.headline.punt };
     out.assumptions.push(`Your stated punt (${teamPunt.join(", ")}): \`punt_view\` counts the team over the ${out.punt_view.kept.length} kept categories only (percentiles, weekly chances, expected categories won, and${"custom_categories" in out ? "" : " the players ranked weakest first"}); the overall numbers count every category. This is your stated strategy, not a finding.`);
   }
   out.team_card = buildTeamCheckCard(out, input.team_name);

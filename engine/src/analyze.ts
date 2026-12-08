@@ -642,6 +642,8 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
       if (out.matchup.lineup_card) out.matchup.lineup_card.notes = [overText, ...out.matchup.lineup_card.notes];
     }
   }
+  // Issue #98: a stated punt on the team check: the kept categories beside the overall numbers; the card shows the kept rows.
+  const teamPunt = parsePunt(input.punt, "custom_categories" in out ? out.categories_used : CATEGORIES, "custom_categories" in out && Boolean(out.points));
   // Issue #99: the team check ranks the whole roster among the leaguemates (every team counted the same way), or in a daily-lock
   // league without their rosters against typical teams fielded day by day. Not inside the outlook's or a move's own runs.
   const teamCheckOnly = !input.waiver && !input.trade && !input.outlook && !input.basis_horizon && !input.matchup?.opponent;
@@ -649,13 +651,12 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   if (teamCheckOnly && !pointsOut && (input.league_rosters?.length || input.league.lineup_lock === "daily")) {
     const codes = "custom_categories" in out ? out.categories_used : [...CATEGORIES];
     const slots = lineupSetting(input, input.matchup?.lineup_slots).slots;
-    const lr = leagueRank(input, snapshot, codes, slots, fmt.each);
+    const lr = leagueRank(input, snapshot, codes, slots, fmt.each, { ...(teamPunt ? { punt: teamPunt } : {}) });
     if (lr) out.league_rank = lr;
   }
-  // Issue #98: a stated punt on the team check: the kept categories beside the overall numbers; the card shows the kept rows.
-  const teamPunt = parsePunt(input.punt, "custom_categories" in out ? out.categories_used : CATEGORIES, "custom_categories" in out && Boolean(out.points));
   if (teamPunt) {
     out.punt_view = teamPuntView(out as never, teamPunt, "custom_categories" in out ? out.categories_used : CATEGORIES);
+    if (out.league_rank?.headline.punt) out.punt_view.league = { source: out.league_rank.source, ...out.league_rank.headline.punt };
     out.assumptions.push(`Your stated punt (${teamPunt.join(", ")}): \`punt_view\` counts the team over the ${out.punt_view.kept.length} kept categories only (percentiles, weekly chances, expected categories won, and${"custom_categories" in out ? "" : " the players ranked weakest first"}); the overall numbers count every category. This is your stated strategy, not a finding.`);
   }
   out.team_card = buildTeamCheckCard(out, input.team_name);

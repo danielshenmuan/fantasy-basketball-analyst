@@ -47,9 +47,17 @@ export interface LeagueRank {
   weeks: number;
   categories: LeagueRankCategory[];
   /** Against a leaguemate (or typical team) drawn at random: expected categories won a week (each-category) or the week win chance in percent. */
-  headline: { expected_categories?: number; of?: number; week_win_pct?: number; rank?: number };
-  /** Leaguemates: every team's headline number, best first (`you` marks yours). */
-  table?: { team: string; value: number; you?: true }[];
+  headline: {
+    expected_categories?: number; of?: number; week_win_pct?: number; rank?: number;
+    /**
+     * Issue #98 with #99: your stated punt. The same against a leaguemate drawn at random, counted over the kept categories only
+     * (each-category: expected kept categories won, of the kept count; one-win: the week win chance with the punted ones counted
+     * as lost), and your rank among the teams by it (every team scored over the same kept categories).
+     */
+    punt?: { punted: string[]; expected_categories?: number; of: number; week_win_pct?: number; rank?: number };
+  };
+  /** Leaguemates: every team's headline number, best first (`you` marks yours); `punt_value` the same over your kept categories. */
+  table?: { team: string; value: number; punt_value?: number; you?: true }[];
   /** Players not found in the data, per team: left out of that team. */
   left_out?: { team: string; players: string[] }[];
   /** One sentence to say before the first rank or percentile. */
@@ -89,7 +97,7 @@ export function leagueRank(
     team_name?: string; as_of?: string; reference?: string; seed?: number;
   },
   snapshot: Snapshot, codes: string[], slots: number, each: EachCategory | undefined,
-  opts: { weeks?: number; sims?: number } = {},
+  opts: { weeks?: number; sims?: number; punt?: string[] } = {},
 ): LeagueRank | undefined {
   const weeks = opts.weeks ?? 4;
   const from = mondayOf(input.as_of ?? snapshot.generated_at.slice(0, 10));
@@ -162,19 +170,28 @@ export function leagueRank(
   });
 
   const sims = opts.sims ?? 2000;
+  const punt = opts.punt?.length ? opts.punt : undefined;
+  const kept = codes.filter((c) => !punt?.includes(c));
+  const round = (x: number) => (each ? r2(x) : Math.round(x));
   const score = (me: AnyTotals, opp: AnyTotals[]) => {
-    const r = simulateAny(me, opp, codes, { weeks: sims, seed: input.seed ?? 1, slots, ...(each ? { eachCategory: each } : {}) });
-    return each ? r.each!.score : r.weekWin * 100;
+    const r = simulateAny(me, opp, codes, { weeks: sims, seed: input.seed ?? 1, slots, ...(each ? { eachCategory: each } : {}), ...(punt ? { punt } : {}) });
+    const all = each ? r.each!.score : r.weekWin * 100;
+    // Issue #98: over the kept categories, from the same simulated weeks.
+    const keptScore = !punt ? undefined : each ? kept.reduce((t, c) => t + (r.categories[c] ?? 0) + each.tieValue * (r.categoryTies[c] ?? 0), 0) : (r.puntWeekWin ?? 0) * 100;
+    return { all, kept: keptScore };
   };
-  const youScore = score(mine, field.map((x) => x.t));
-  const headline: LeagueRank["headline"] = each ? { expected_categories: r2(youScore), of: codes.length } : { week_win_pct: Math.round(youScore) };
+  const you = score(mine, field.map((x) => x.t));
+  const headline: LeagueRank["headline"] = each ? { expected_categories: r2(you.all), of: codes.length } : { week_win_pct: Math.round(you.all) };
+  if (punt) headline.punt = { punted: punt, of: kept.length, ...(each ? { expected_categories: r2(you.kept!) } : { week_win_pct: Math.round(you.kept!) }) };
   let table: LeagueRank["table"];
   if (real) {
     const all = [{ team: youName, t: mine, you: true as const }, ...field];
-    table = all.map((x, i) => ({ team: x.team, value: i === 0 ? youScore : score(x.t, all.filter((_, j) => j !== i).map((y) => y.t)), ...("you" in x ? { you: true as const } : {}) }))
-      .map((x) => ({ ...x, value: each ? r2(x.value) : Math.round(x.value) }))
-      .sort((a, b) => b.value - a.value);
-    headline.rank = 1 + table.filter((x) => !x.you && x.value > (each ? r2(youScore) : Math.round(youScore))).length;
+    table = all.map((x, i) => {
+      const s = i === 0 ? you : score(x.t, all.filter((_, j) => j !== i).map((y) => y.t));
+      return { team: x.team, value: round(s.all), ...(s.kept !== undefined ? { punt_value: round(s.kept) } : {}), ...("you" in x ? { you: true as const } : {}) };
+    }).sort((a, b) => b.value - a.value);
+    headline.rank = 1 + table.filter((x) => !x.you && x.value > round(you.all)).length;
+    if (headline.punt) headline.punt.rank = 1 + table.filter((x) => !x.you && x.punt_value! > round(you.kept!)).length;
   }
   const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `the best ${slots} players' games each week`;
   const say = real

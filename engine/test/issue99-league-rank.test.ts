@@ -82,6 +82,27 @@ describe("issue #99: team check among leaguemates", () => {
     expect(o.team_card!.rows_label).toContain("whole roster, daily lineups");
   }, 60000);
 
+  test("with a stated punt (#98): the headline and the rank are over the kept categories, the overall number beside them", () => {
+    const PUNT = ["FT%", "TO"];
+    const o = analyze({ league: league("daily"), roster: draft[6]!, as_of: MON, punt: PUNT, league_rosters: mates(6), matchup: { lineup_slots: 10, weeks: 1000 } }, snapshot) as AnalyzeOutput;
+    const lr = o.league_rank!, pu = lr.headline.punt!;
+    expect(pu).toMatchObject({ punted: PUNT, of: 7 });
+    expect(pu.expected_categories!).toBeLessThanOrEqual(7);
+    expect(pu.expected_categories!).toBeLessThan(lr.headline.expected_categories!);
+    expect(pu.rank).toBe(1 + lr.table!.filter((x) => !x.you && x.punt_value! > pu.expected_categories!).length);
+    expect(lr.table!.every((x) => x.punt_value !== undefined)).toBe(true);
+    expect(o.punt_view!.league).toMatchObject({ source: "leaguemates", of: 7, rank: pu.rank });
+    const hl = o.team_card!.headline as { kind: string; expected: number; total: number; rank: number; overall: { expected: number; total: number; rank: number } };
+    expect(hl).toMatchObject({ kind: "league", expected: pu.expected_categories, total: 7, rank: pu.rank, overall: { expected: lr.headline.expected_categories, total: 9, rank: lr.headline.rank } });
+    expect(o.team_card!.rows.map((r) => r.name)).not.toContain("FT%");
+    expect(o.team_card!.notes.join(" ")).toContain(`${pu.expected_categories!.toFixed(2)} of 7 kept categories`);
+    const html = renderTeamCheckCard(o.team_card!);
+    expect(html).toContain("of 7");
+    expect(html).toContain("Overall");
+    // Without a punt: no punt numbers.
+    expect(check("daily", draft[6]!, mates(6)).league_rank!.headline.punt).toBeUndefined();
+  }, 60000);
+
   test("weekly lock without rosters: unchanged (no league_rank)", () => {
     expect(check("weekly", draft[6]!).league_rank).toBeUndefined();
   }, 60000);
