@@ -10,7 +10,7 @@ import { periodOver } from "./periodover";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotWeek } from "./snapshot";
 import { gtdChecks, type GtdCheck } from "./gtd";
 import { liveBaseline, liveMoveInput, thisMatchupOf, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline } from "./livewaiver";
-import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
+import { afterMatchup, costsMoreThanItGains, dropGuard, weeksAfter, DROP_COST_WEEKS, type DropCost, type DropGuard } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
@@ -284,7 +284,7 @@ export interface WaiverOutput {
   /** Open active roster spots after those moves: an add needs no drop while one is open. */
   open_spots: number;
   /** When `adds_left` was given: the best use of those adds, found by re-simulating the combined roster (never a sum of single moves). */
-  best_use_of_adds?: { adds_left: number; /** add_games: the add's games in the first period of `weeks_used`, as `moves[].add_games`. */ moves: { add: string; drop: string | null; add_games: number }[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number }; /** Each-category leagues with a stated punt (issue #98). */ each_punt_fit?: { kept: number; expected_categories: number; delta_categories: number }; /** Each-category leagues. */ expected_categories?: number; delta_categories?: number; categories_delta?: MoveCategoryDelta };
+  best_use_of_adds?: { adds_left: number; /** add_games: the add's games in the first period of `weeks_used`, as `moves[].add_games`. */ moves: { add: string; drop: string | null; add_games: number; /** Issue #105: the drop's rest-of-season cost a week (after the horizon), as the streaming plan's. */ drop_cost?: DropCost }[]; /** Issue #105: players the group would have dropped but the season check kept. */ season_cost_blocked?: string[]; week_win_pct: number; delta_points: number; note?: string; punt_fit?: { week_win_pct: number; delta_points: number }; /** Each-category leagues with a stated punt (issue #98). */ each_punt_fit?: { kept: number; expected_categories: number; delta_categories: number }; /** Each-category leagues. */ expected_categories?: number; delta_categories?: number; categories_delta?: MoveCategoryDelta };
   /** Injury statuses read from the league page that changed a player's games, and tags counted as playing. */
   injury_notes: string[];
   /** True when a week in `weeks_used` still has schedule games with a team to be announced. */
@@ -1543,7 +1543,13 @@ function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, c
   checkWaiverCandidates(w);
   // Issue #68: live, the waiver's own numbers cover the weeks after this matchup (this matchup's number comes from `live`).
   const snap = live ? afterMatchup(snapshot, live.periodEnd) : snapshot;
-  return waiverWith(input, snapshot, moveSetup(input, w, snap, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status, live);
+  // Issue #105: the rest-of-season drop guard for the group of adds, on the weeks after the waiver horizon.
+  const rosGuard: WaiverGuard = (end, ids) => {
+    const g = { lineup_slots: w.lineup_slots, horizon_weeks: 2, weeks: DROP_COST_WEEKS };
+    const ros = moveSetup({ ...input, waiver: g, trade: undefined }, g, afterMatchup(snapshot, end), reference, currentSeason, baseline, "rest_of_season");
+    return dropGuard(ros.env, resolveList(input.roster, snapshot, ros.estimated, []).filter((p) => ids.has(p.id)), ros.estimated, weeksAfter(snapshot, end, input.league.season_end));
+  };
+  return waiverWith(input, snapshot, moveSetup(input, w, snap, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status, live, rosGuard);
 }
 
 /**
@@ -1653,7 +1659,19 @@ export function checkWaiverCandidates(w: WaiverInput): void {
 }
 
 /** The waiver ranking for a prepared environment (shared by the nine-category and any-category paths). */
-export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup, status?: CategoryStatus[], live?: LiveWaiver): WaiverOutput {
+/**
+ * Issue #105: the rest-of-season drop guard for `best_use_of_adds`, on the weeks after the waiver horizon ending `end`, for the
+ * roster players `ids`. Built by each caller (its own rest-of-season move setup), only when a group move drops someone.
+ */
+export type WaiverGuard = (end: string, ids: Set<number>) => DropGuard;
+
+/** The last day of a move environment's horizon (its last period's start plus its length); undefined without a schedule. */
+const horizonEnd = (env: MoveEnv): string | undefined => {
+  const last = env.weeks[env.weeks.length - 1];
+  return last?.start ? addDays(last.start, Math.round(7 * (last.periodWeeks ?? 1)) - 1) : undefined;
+};
+
+export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup, status?: CategoryStatus[], live?: LiveWaiver, rosGuard?: WaiverGuard): WaiverOutput {
   const w = input.waiver!;
   const names: NameResult[] = [];
   const notes: string[] = [];
@@ -1734,13 +1752,42 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     else {
       // Greedy, measured: apply the best move, re-rank the rest against the changed roster, repeat. The combined roster is re-simulated at the end.
       let cur = roster, left = cands.slice(), spots = plan.openSpots;
-      const picked: { add: Entry; drop: Entry | null }[] = [];
+      const picked: { add: Entry; drop: Entry | null; cost?: DropCost }[] = [];
+      // Issue #105: the streaming plan's season check (#58): a drop whose cost over the rest of the season (after the horizon) is
+      // more than the move gains over the horizon is not used; that player is then kept for the rest of the group.
+      const end = horizonEnd(st.env);
+      let guardMade: DropGuard | undefined, guardTried = false;
+      const guard = () => {
+        if (!guardTried && rosGuard && end) { guardTried = true; guardMade = rosGuard(end, new Set(roster.map((p) => p.id))); }
+        return guardMade;
+      };
+      const onRoster = new Set(roster.map((p) => p.id));
+      const horizonWeeks = st.env.weeks.reduce((n, x) => n + (x.periodWeeks ?? 1), 0);
+      const unit = each ? 1 : 100;
+      const costOf = (drop: Entry, add: Entry): DropCost | undefined => {
+        const g = guard();
+        if (!g) return undefined;
+        if (onRoster.has(drop.id)) return g.cost(drop.id, add.id);
+        // A player added earlier in the group: on the roster with that move's drop replaced by him.
+        const earlier = picked.find((p) => p.add.id === drop.id);
+        return g.costAfter(drop.id, add.id, earlier?.drop?.id ?? null);
+      };
+      const blocked = new Map<number, string>();
       for (let i = 0; i < Math.min(w.adds_left, 5); i++) {
-        const r = rankWaiverMoves(cur, left, { ...env, openSpots: spots }, { top: 8 });
-        // Pick by the measured change in the weekly win chance (every listed move already raises it).
-        const m = r.moves.slice().sort((a, b) => b.delta - a.delta)[0];
+        let m: (typeof moves)[number] | undefined;
+        let cost: DropCost | undefined;
+        for (;;) {
+          const droppable = cur.filter((p) => !blocked.has(p.id));
+          const r = rankWaiverMoves(cur, left, { ...env, openSpots: spots }, { top: 8, droppable });
+          // Pick by the measured change in the weekly win chance (every listed move already raises it).
+          m = r.moves.slice().sort((a, b) => b.delta - a.delta)[0];
+          cost = m?.drop ? costOf(m.drop, m.add) : undefined;
+          if (!m || !m.drop || !costsMoreThanItGains(cost, m.delta * unit * horizonWeeks, guard()?.weeks_left ?? 0)) break;
+          blocked.set(m.drop.id, m.drop.name);
+          m = undefined;
+        }
         if (!m) break;
-        picked.push({ add: m.add, drop: m.drop });
+        picked.push({ add: m.add, drop: m.drop, ...(cost ? { cost } : {}) });
         cur = (m.drop ? cur.filter((p) => p.id !== m.drop!.id) : cur).concat(m.add);
         if (!m.drop) spots--;
         left = left.filter((p) => p.id !== m.add.id);
@@ -1749,7 +1796,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       const pf = picked.length > 0 ? puntOf(after) : undefined;
       const none = picked.length === 0 ? { note: `No add helps this week: every candidate move lowers or leaves unchanged your ${each ? "expected categories won" : "weekly win chance"}.` } : {};
       bestUse = {
-        adds_left: w.adds_left, moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null, add_games: gamesFirst(p.add) })),
+        adds_left: w.adds_left, moves: picked.map((p) => ({ add: p.add.name, drop: p.drop?.name ?? null, add_games: gamesFirst(p.add), ...(p.cost ? { drop_cost: p.cost } : {}) })),
+        ...(blocked.size ? { season_cost_blocked: [...blocked.values()] } : {}),
         week_win_pct: winPct(after.weekWin), delta_points: pct1(after.weekWin - base.weekWin),
         ...(after.each && base.each ? { expected_categories: r2(after.each.score), delta_categories: r2(after.each.score - base.each.score), categories_delta: eachCatDelta(after, base, after.each.tieValue) } : {}),
         ...none,

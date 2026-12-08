@@ -194,7 +194,7 @@ export function buildWaiverStreamingCard(o: WaiverOutput, c: WaiverStreamingCont
     headline: each
       ? { label: "expected categories won a week", before: o.baseline_expected_categories!, ...(helps ? { after: b.expected_categories!, delta_points: b.delta_categories! } : {}) }
       : { label: "week win chance", before: o.baseline_week_win_pct, ...(helps ? { after: b.week_win_pct, delta_points: b.delta_points } : {}) },
-    plan: helps ? b.moves.map((m) => ({ add: m.add, drop: m.drop, ...(o.games_source === "schedule" ? { games: m.add_games } : {}) })) : [],
+    plan: helps ? b.moves.map((m) => ({ add: m.add, drop: m.drop, ...(o.games_source === "schedule" ? { games: m.add_games } : {}), ...dropParts(m) })) : [],
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
     alternatives: [],
     ...(helps && b.punt_fit && o.punt_fit ? { punt: { punted: o.punt_fit.punted, after: b.punt_fit.week_win_pct, delta_points: b.punt_fit.delta_points } } : {}),

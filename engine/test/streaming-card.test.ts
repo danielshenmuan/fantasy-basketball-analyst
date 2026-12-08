@@ -96,7 +96,7 @@ describe("streaming card from waiver.best_use_of_adds", () => {
     expect(c.header.team).toBe("Glass Cleaners");
   });
   test("the plan is the engine's moves in its order, with each add's games; adds used vs left", () => {
-    expect(c.plan).toEqual(b.moves.map((x) => ({ add: x.add, drop: x.drop, games: x.add_games })));
+    expect(c.plan).toEqual(b.moves.map((x) => ({ add: x.add, drop: x.drop, games: x.add_games, ...(x.drop_cost?.text ? { drop_cost: x.drop_cost.text } : {}) })));
     expect(c.adds).toEqual({ used: b.moves.length, left: 2 });
     // add_games is the same number the ranked moves give for that player.
     for (const x of b.moves) { const r = o.moves.find((y) => y.add === x.add); if (r) expect(x.add_games).toBe(r.add_games!); }
