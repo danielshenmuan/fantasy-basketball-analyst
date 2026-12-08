@@ -2773,7 +2773,11 @@ function buildLineupCard(d, c) {
     rows,
     counted_by_day,
     counted_total: counted_by_day.reduce((t, x) => t + x, 0),
-    ...d.set_vs_best ? { set_vs_best: { games_as_set: d.set_vs_best.you.games_as_set, games_best: d.set_vs_best.you.games_best } } : {},
+    ...d.set_vs_best ? { set_vs_best: {
+      games_as_set: d.set_vs_best.you.games_as_set,
+      games_best: d.set_vs_best.you.games_best,
+      ...d.set_vs_best.as_set_expected_categories !== undefined && d.set_vs_best.your_best_expected_categories !== undefined ? { expected_categories_as_set: d.set_vs_best.as_set_expected_categories, expected_categories_best: d.set_vs_best.your_best_expected_categories } : {}
+    } } : {},
     legend: ORDER.filter((s) => seen.has(s)),
     notes
   };
@@ -2815,6 +2819,9 @@ function renderLineupCard(card) {
   const sub = [`<span>Counted games <b>${num(card.counted_total)}</b></span>`];
   if (card.set_vs_best && card.set_vs_best.games_as_set !== card.set_vs_best.games_best)
     sub.push(`<span>Games as set <b>${num(card.set_vs_best.games_as_set)}</b>, with the best lineup each day <b>${num(card.set_vs_best.games_best)}</b></span>`);
+  const sv = card.set_vs_best;
+  if (sv?.expected_categories_as_set !== undefined && sv.expected_categories_best !== undefined && sv.expected_categories_as_set !== sv.expected_categories_best)
+    sub.push(`<span>Expected categories as set <b>${num(sv.expected_categories_as_set)}</b>, with the best lineup each day <b>${num(sv.expected_categories_best)}</b></span>`);
   html += `<div class="fa-sub" style="margin-bottom:0">${sub.join("")}</div>`;
   const n = card.days.length, size = BLOCK(n), compact = size > 7;
   for (let s = 0;s < n; s += size) {
@@ -3750,9 +3757,10 @@ function runDaily(input, snapshot, m, a) {
       if (keepOpp)
         for (const [k, v] of savedOpp)
           oppSet.set(k, v);
-      return evaluate(base, a.weeks, fullGamesOf(), oppFielded()).win;
+      return evaluate(base, a.weeks, fullGamesOf(), oppFielded()).outcome;
     };
-    const asSet = winWith(true, true), yourBest = winWith(false, true), best = winWith(false, false);
+    const asSetO = winWith(true, true), yourBestO = winWith(false, true), bestO = winWith(false, false);
+    const asSet = asSetO.win, yourBest = yourBestO.win, best = bestO.win;
     const round1 = (x) => Math.round(x * 10) / 10;
     const missed = [];
     const sideGames = (rows, set, side) => {
@@ -3788,6 +3796,7 @@ function runDaily(input, snapshot, m, a) {
       as_set_week_win_pct: Math.round(asSet * 100),
       your_best_week_win_pct: Math.round(yourBest * 100),
       best_week_win_pct: Math.round(best * 100),
+      ...asSetO.each && yourBestO.each && bestO.each ? { as_set_expected_categories: r2(asSetO.each.score), your_best_expected_categories: r2(yourBestO.each.score), best_expected_categories: r2(bestO.each.score) } : {},
       you: sideGames(base, savedMy, "you"),
       missed
     };
@@ -3806,7 +3815,8 @@ function runDaily(input, snapshot, m, a) {
     out.set_vs_best = v;
     if (oppSet.size > 0 && !orows)
       notes.push("opponent_set_lineup was given without the opponent's roster (matchup.opponent), so it is not used.");
-    notes.push(`Lineups as set on the site: ${v.as_set_week_win_pct}% to win the week; with your best lineup each day ${v.your_best_week_win_pct}%; with both sides at their best each day ${v.best_week_win_pct}%. ${missed.length > 0 ? `${missed.length} day(s) have a starter slot left to a player with no game while a benched player has one: see set_vs_best.missed.` : "No day has a starter slot left to a player with no game while a benched player has one."} This is a measurement only: the lineup is not changed.`);
+    const headline = v.as_set_expected_categories !== undefined ? `Lineups as set on the site: ${v.as_set_expected_categories} expected categories won; with your best lineup each day ${v.your_best_expected_categories}; with both sides at their best each day ${v.best_expected_categories}.` : `Lineups as set on the site: ${v.as_set_week_win_pct}% to win the week; with your best lineup each day ${v.your_best_week_win_pct}%; with both sides at their best each day ${v.best_week_win_pct}%.`;
+    notes.push(`${headline} ${missed.length > 0 ? `${missed.length} day(s) have a starter slot left to a player with no game while a benched player has one: see set_vs_best.missed.` : "No day has a starter slot left to a player with no game while a benched player has one."} This is a measurement only: the lineup is not changed.`);
   }
   if (d.stream) {
     const s = d.stream;
