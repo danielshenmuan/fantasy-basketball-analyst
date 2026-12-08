@@ -431,25 +431,39 @@ export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env:
   };
 }
 
+/** Issue #106: a swap gains the user a real amount: more than nothing, and at least `minGain`. */
+export const swapGains = (dm: number, minGain = 0): boolean => dm > 0 && dm >= minGain;
+/**
+ * Issue #106: a swap is fair to the other team when it does not lower theirs (below `minTheirs`), or lowers it by at most
+ * `fairCost` and by less than it raises the user's (`dm`).
+ */
+export const swapFair = (dm: number, dt: number, minTheirs = 0, fairCost = 0): boolean => dt >= minTheirs || (minTheirs - dt <= fairCost && minTheirs - dt < dm);
+
 export interface Offer { give: Entry; get: Entry; mine: TradeResult; theirs: TradeResult }
 
 /**
- * One-for-one offers between two rosters that raise the user's weekly win chance without lowering the other
- * team's (by more than `minTheirDelta`, default: not at all), best for the user first. A model of the two rosters only:
- * it knows nothing about what the other owner values.
+ * One-for-one offers between two rosters that raise the user's weekly win chance by at least `minGain` (default: any
+ * amount) without lowering the other team's (by more than `minTheirDelta`, default: not at all). Issue #106: with `fairCost`,
+ * a swap that costs the other team at most `fairCost` and less than it gains the user is an offer too (a near-fair swap a
+ * real manager would propose); its `other_team` change says what it costs them. Best for the user first. A model of the
+ * two rosters only: it knows nothing about what the other owner values.
  */
 export function searchTrades(
   mine: Entry[], theirs: Entry[], env: MoveEnv,
-  opts: { top?: number; minTheirDelta?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean } = {},
+  opts: { top?: number; minTheirDelta?: number; minGain?: number; fairCost?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean } = {},
 ): Offer[] {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
+  const minGain = opts.minGain ?? 0, fairCost = opts.fairCost ?? 0;
+  // Issue #106: an offer gains the user a real amount, and costs the other team nothing, or a little and less than the user gains.
+  const gains = (dm: number) => swapGains(dm, minGain);
+  const fair = (dm: number, dt: number) => swapFair(dm, dt, minTheirs, fairCost);
   const baseMine = objective(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
   const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
   const near: typeof found = [];
   // Issue #60: swaps for a player held out (low confidence) are never offers; the best few are listed apart.
   const heldOut: typeof found = [];
-  let pairs = 0, slotBlocked = 0, helpYou = 0;
+  let pairs = 0, slotBlocked = 0, helpYou = 0, tooSmall = 0;
   for (const give of mine)
     for (const get of theirs) {
       // Never offer a swap that moves no one across: the same player on both sides, or one you already have (issue #36).
@@ -462,31 +476,40 @@ export function searchTrades(
       const dm = objective(scoreRoster(nextMine, env, quick)) - baseMine;
       if (dm <= 0) continue;
       helpYou++;
+      if (!gains(dm)) { tooSmall++; continue; }
       const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
-      if (dt >= minTheirs) (opts.holdOut?.(get) ? heldOut : found).push({ give, get, dm, dt });
+      if (fair(dm, dt)) {
+        // Issue #60: a player held out goes apart only when the swap helps both sides; one that costs them is not listed.
+        if (!opts.holdOut?.(get)) found.push({ give, get, dm, dt });
+        else if (dt >= minTheirs) heldOut.push({ give, get, dm, dt });
+      }
       else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss) near.push({ give, get, dm, dt });
     }
   found.sort((a, b) => b.dm - a.dm);
-  // Re-score twice as many as asked for at full length; keep only those that still help you without hurting them, best for you first.
+  // Re-score twice as many as asked for at full length; keep only those that still gain you enough and stay fair to them, best for you first.
   const top = opts.top ?? 5;
   const full = (list: typeof found) => list.map(({ give, get }) => ({ give, get, mine: evaluateTrade(mine, [give], [get], env), theirs: evaluateTrade(theirs, [get], [give], env) }));
-  const kept = full(found.slice(0, top * 2)).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta);
+  const holds = (o: Offer) => gains(o.mine.delta) && fair(o.mine.delta, o.theirs.delta);
+  const kept = full(found.slice(0, top * 2)).filter(holds).sort((a, b) => b.mine.delta - a.mine.delta);
   const offers = kept.slice(0, top);
   if (opts.stats) {
     const st = opts.stats;
-    Object.assign(st, { pairs, slotBlocked, helpYou, helpBoth: found.length, rescored: Math.min(found.length, top * 2), held: kept.length, nearMisses: [] });
+    Object.assign(st, {
+      pairs, slotBlocked, helpYou, tooSmall, minGain, helpBoth: found.filter((x) => x.dt >= minTheirs).length, costThem: found.filter((x) => x.dt < minTheirs).length,
+      rescored: Math.min(found.length, top * 2), held: kept.length, nearMisses: [],
+    });
     if (opts.holdOut) {
       // The best swap for each player held out (one line per player), at most 3 players.
       heldOut.sort((a, b) => b.dm - a.dm);
       const room = Math.min(3, top);
       const best = heldOut.filter((x, i) => heldOut.findIndex((y) => y.get.id === x.get.id) === i).slice(0, room * 2);
-      st.heldOut = full(best).filter((o) => o.mine.delta > 0 && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
+      st.heldOut = full(best).filter((o) => holds(o) && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
     }
-    // Issue #52: when the list is short, the best swaps that help you but cost them a little, re-scored at full length. Never offers.
+    // Issue #52: when the list is short, the best swaps that help you but cost them a little (issue #106: as much as or more than they gain you), re-scored at full length. Never offers.
     if (opts.nearMiss !== undefined && offers.length < top) {
       near.sort((a, b) => b.dm - a.dm);
       const room = Math.min(3, top - offers.length);
-      st.nearMisses = full(near.slice(0, room * 2)).filter((o) => o.mine.delta > 0 && o.theirs.delta < minTheirs && o.theirs.delta >= minTheirs - opts.nearMiss!)
+      st.nearMisses = full(near.slice(0, room * 2)).filter((o) => gains(o.mine.delta) && !fair(o.mine.delta, o.theirs.delta) && o.theirs.delta >= minTheirs - opts.nearMiss!)
         .sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
     }
   }
@@ -501,12 +524,17 @@ export interface SearchStats {
   slotBlocked: number;
   /** Swaps that raise your week win chance (quick screening pass). */
   helpYou: number;
-  /** Of those, the ones that do not lower the other team's (quick screening pass). */
+  /** Issue #106: of those, the ones that gain you less than `minGain` (too little to propose), and that bar. */
+  tooSmall?: number;
+  minGain?: number;
+  /** Of the rest, the ones that do not lower the other team's (quick screening pass). */
   helpBoth: number;
+  /** Issue #106: and the ones that lower it a little, by less than they gain you (quick screening pass). Offers too. */
+  costThem?: number;
   /** Of those, how many were re-scored at full length, and how many still helped both. */
   rescored: number;
   held: number;
-  /** Swaps that help you but lower the other team's week win chance a little. Not offers. */
+  /** Swaps that help you but lower the other team's week win chance a little, by as much as or more than they gain you. Not offers. */
   nearMisses: Offer[];
   /** Issue #60: swaps that help both but bring you a player held out (low confidence): the best for each such player, best for you first, at most 3. Not offers. */
   heldOut?: Offer[];

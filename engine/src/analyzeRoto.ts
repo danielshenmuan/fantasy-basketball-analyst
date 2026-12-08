@@ -8,7 +8,8 @@ import type { Entry } from "./moves";
 import { looker, vetoNote } from "./veto";
 import { buildRotoTradeCard, buildRotoWaiverCard } from "./card-roto";
 import { expectedShare, prepareRoto, rotoPoints, type RotoPlayer, type RotoResult, type RotoTeam, type RotoBanked } from "./roto";
-import { gameDays, type Snapshot, type SnapshotPlayer } from "./snapshot";
+import { buildPool, parseTargets, resolveAvailability, type PoolCandidate, type PoolInfo } from "./pool";
+import { gameDays, resolvePlayer, type Snapshot, type SnapshotPlayer } from "./snapshot";
 import type { Band, SeasonAverages } from "./types";
 
 /** One team's line in the standings, as the host shows it. */
@@ -70,7 +71,13 @@ export interface RotoOutput {
     categories: RotoCategoryRow[];
     table: RotoTableRow[];
   };
-  waiver?: { baseline: RotoFinish; moves: RotoMove[]; none_improve: boolean; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number }; /** The numbers the roto waiver card shows (see card-roto.ts); `--waiver-card-html <file>` renders it. */ card?: import("./card-roto").RotoWaiverCard };
+  waiver?: { baseline: RotoFinish; moves: RotoMove[];
+    /** True only when candidates were scored and none raises expected roto points (with `scored` 0 it is false: nothing was checked). */
+    none_improve: boolean;
+    /** Free agents actually scored (issue #107). 0 means none were: the card says so instead of "no pickup raises...". */
+    scored: number;
+    /** With `candidate_lists` (issue #48, #107): how the pool was built. JSON only. */
+    pool?: PoolInfo; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number }; /** The numbers the roto waiver card shows (see card-roto.ts); `--waiver-card-html <file>` renders it. */ card?: import("./card-roto").RotoWaiverCard };
   /** The numbers the team-check card shows (see card.ts). */
   team_card?: import("./card").TeamCheckCard;
   /** The roto standings card: every team's expected finish from `team_check.table` (see card-standings.ts); `--standings-card-html <file>` renders it. */
@@ -284,15 +291,36 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
   };
   const catDelta = (a: RotoResult, ti: number, b: RotoResult): Record<string, number> => Object.fromEntries(codes.map((c, ci) => [c, r2(a.teams[ti]!.categoryPoints[ci]! - b.teams[ti]!.categoryPoints[ci]!)]));
 
+  let candList: PoolCandidate[] | undefined;
   if (input.waiver && moveSim && moveBase) {
     const w = input.waiver;
     const mine = entries[meIdx]!, myPlayers = teams[meIdx]!.players;
     const openSpot = mine.length < lg.roster_spots;
     const moves: RotoMove[] = [];
     const wNames: NameResult[] = [];
-    for (const cand of w.candidates ?? []) {
+    // Issue #107: the candidates as sent, or merged from the host's sorted lists exactly as in head-to-head (issue #48): same cap,
+    // same `pool` output, tagged Out and the user's exclusions dropped, players whose team has no game left this season dropped.
+    const avail = resolveAvailability(input.availability, snapshot.players);
+    candList = w.candidates ?? [];
+    let poolInfo: PoolInfo | undefined;
+    if (w.candidate_lists) {
+      const built = buildPool(w.candidate_lists, {
+        targets: parseTargets(w.targets, codes) ?? [], exclude: avail.excludeKeys,
+        games: (c) => {
+          const h = resolvePlayer(c.name, snapshot.players);
+          const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
+          return e?.team ? teamLeft(e.team) : undefined;
+        },
+      });
+      candList = built.candidates;
+      poolInfo = built.info;
+    }
+    const mineIds = new Set(mine.map((e) => e.id));
+    const seen = new Set<number>();
+    for (const cand of candList) {
       const [ce] = resolveList([cand], snapshot, estimated, wNames, " (candidate)", ctx);
-      if (!ce) continue;
+      if (!ce || mineIds.has(ce.id) || avail.exclude.has(ce.id) || seen.has(ce.id)) continue;
+      seen.add(ce.id);
       const add = toPlayer(ce);
       let best: RotoMove | null = null;
       const options: (number | null)[] = [...(openSpot ? [null] : []), ...mine.map((_, i) => i)];
@@ -310,7 +338,9 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     }
     names.push(...wNames);
     moves.sort((a, b) => b.delta_expected_points - a.delta_expected_points);
-    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...(wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {}) };
+    out.waiver = {
+      baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.length > 0 && moves.every((m) => m.delta_expected_points <= 0), scored: moves.length,
+      ...(poolInfo ? { pool: { ...poolInfo, simulated: moves.length } } : {}), ...(wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {}) };
   }
 
   let tradeNames: { give: string[]; get: string[] } | undefined;
@@ -371,7 +401,7 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
   }
 
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
-  out.players_basis = playersBasis([input.roster, input.waiver?.candidates, input.trade?.give, input.trade?.get], snapshot, estimated);
+  out.players_basis = playersBasis([input.roster, candList, input.trade?.give, input.trade?.get], snapshot, estimated);
   if (out.waiver) out.waiver.card = buildRotoWaiverCard(out, input.team_name);
   if (out.trade) out.trade.card = buildRotoTradeCard(out, tradeNames!.give, tradeNames!.get);
   return out;

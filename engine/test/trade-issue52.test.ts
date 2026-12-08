@@ -48,7 +48,7 @@ describe("#52 short search list", () => {
     expect(big.explain).toStartWith(`${mine.length * other.length} one-for-one swaps were scored`);
     expect(big.offers!.length).toBeLessThan(200);
     expect(big.explain).toContain(big.offers!.length === 0 ? "So no offer is listed (200 asked for)." : `listed, not the 200 asked for.`);
-    expect(big.explain).toMatch(/raise your week win chance; only \d+ of those do(es)? not lower the other team's\./);
+    expect(big.explain).toMatch(/raise your week win chance; .*(only )?\d+ do(es)? not lower the other team's/);
   });
   test("a full list says so", () => {
     if (small.offers!.length === 2) expect(small.explain).toEndWith("The best 2 are listed.");

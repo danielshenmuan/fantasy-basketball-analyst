@@ -91,7 +91,7 @@ export interface StreamingCard {
 
 const MAX_ALTERNATIVES = 4;
 
-export interface DailyStreamingContext { teamName?: string; weekLabel?: string; scheduleIncomplete?: boolean; /** The matchup's category status (issue #47). */ status?: CategoryStatus[]; /** Each-category league with a stated punt (issue #73). */ eachPunt?: string[] }
+export interface DailyStreamingContext { teamName?: string; weekLabel?: string; scheduleIncomplete?: boolean; /** The matchup's category status (issue #47). */ status?: CategoryStatus[]; /** Each-category league with a stated punt (issue #73). */ eachPunt?: string[]; /** Issue #108: live-score warnings (a stat counted from 0, a key ignored), one line each. */ notes?: string[] }
 
 type DailyMove = NonNullable<DailyOutput["streaming"]>["moves"][number];
 /** Issue #58: the IL move and the drop's rest-of-season cost, when the engine gave them. */
@@ -133,6 +133,7 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
   if (c.scheduleIncomplete) notes.push(TBD_NOTE);
   if (s.il_full) notes.push(s.il_full);
   notes.push(...(d.gtd_lines ?? []));
+  notes.push(...(c.notes ?? []));
   return {
     kind: "streaming", source: "daily", ...(each ? { unit: "categories" as const, matchups: 1 } : {}),
     header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? "this week" },
@@ -157,6 +158,7 @@ function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"
   if (c.scheduleIncomplete) notes.push(TBD_NOTE);
   if (s.il_full) notes.push(s.il_full);
   notes.push(...(d.gtd_lines ?? []));
+  notes.push(...(c.notes ?? []));
   const two = sp.timeline.length > 7;
   const e = each ? sp.each : undefined;
   return {
@@ -176,7 +178,7 @@ function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"
   };
 }
 
-export interface WaiverStreamingContext { teamName?: string; periodWeeks: number[]; /** Each-category league (issue #51). */ each?: boolean; /** Each-category league with a stated punt (issue #73). */ eachPunt?: string[] }
+export interface WaiverStreamingContext { teamName?: string; periodWeeks: number[]; /** Each-category league (issue #51). */ each?: boolean; /** Each-category league with a stated punt (issue #73). */ eachPunt?: string[]; /** Issue #108: live-score warnings (a stat counted from 0, a key ignored), one line each. */ notes?: string[] }
 
 /** From `waiver.best_use_of_adds`: undefined when the request gave no `adds_left`. */
 export function buildWaiverStreamingCard(o: WaiverOutput, c: WaiverStreamingContext): StreamingCard | undefined {
@@ -196,7 +198,7 @@ export function buildWaiverStreamingCard(o: WaiverOutput, c: WaiverStreamingCont
     headline: each
       ? { label: "expected categories won a week", before: o.baseline_expected_categories!, ...(helps ? { after: b.expected_categories!, delta_points: b.delta_categories! } : {}) }
       : { label: "week win chance", before: o.baseline_week_win_pct, ...(helps ? { after: b.week_win_pct, delta_points: b.delta_points } : {}) },
-    plan: helps ? b.moves.map((m) => ({ add: m.add, drop: m.drop, ...(o.games_source === "schedule" ? { games: m.add_games } : {}) })) : [],
+    plan: helps ? b.moves.map((m) => ({ add: m.add, drop: m.drop, ...(o.games_source === "schedule" ? { games: m.add_games } : {}), ...dropParts(m) })) : [],
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? "games this period" : "games this week",
     alternatives: [],
     ...(helps && b.punt_fit && o.punt_fit ? { punt: { punted: o.punt_fit.punted, after: b.punt_fit.week_win_pct, delta_points: b.punt_fit.delta_points } } : {}),
