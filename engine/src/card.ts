@@ -104,6 +104,8 @@ export interface MatchupCard {
   days: { date: string; weekday: string; state: "done" | "today" | "upcoming"; you: number; opponent: number | null }[];
   /** Issue #76: game-time decisions ("X GTD: 3.46 if he plays, 3.30 if he sits.", "If X is ruled out, start Y."); issue #75: old data. */
   notes?: string[];
+  /** Issue #109: the user's what-ifs that changed the numbers ("What-if: X out through Dec 13. Your assumption."), shown as a banner. */
+  what_if?: string;
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -259,6 +261,32 @@ font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color
 .fa-card .fa-legend+.fa-days{margin-top:6px}
 `;
 
+/**
+ * Issue #109: one line naming the user's what-ifs (`matchup.scenarios`) that changed anyone's games, so a card built on them never
+ * passes for the real projection: "What-if: Jayson Tatum out through Dec 13; Kevin Durant (them) back Dec 12. Your assumptions."
+ * Undefined when no scenario changed a game (none given, none matched, or none fell in the period).
+ */
+export function whatIfLine(me: SideResult, opp?: SideResult): string | undefined {
+  const parts: string[] = [];
+  for (const [side, them] of [[me, false], [opp, true]] as const) {
+    for (const r of side?.rows ?? []) {
+      const s = r.scenario;
+      if (!s || !(r.lost > 0)) continue;
+      const when = s.returns ? `back ${short(s.returns)}`
+        : s.out_until ? (s.out_from ? `out ${short(s.out_from)} through ${short(s.out_until)}` : `out through ${short(s.out_until)}`)
+        : s.out_from ? `out from ${short(s.out_from)}` : "out all period";
+      parts.push(`${r.entry.name}${them ? " (them)" : ""} ${when}`);
+    }
+  }
+  return parts.length ? `What-if: ${parts.join("; ")}. Your assumption${parts.length > 1 ? "s" : ""}, not the real projection.` : undefined;
+}
+
+/** The what-if banner (issue #109): shared by the matchup, lineup and streaming cards. */
+export const WHATIF_CSS = `
+.fa-card .fa-whatif{margin:10px 0 0;padding:6px 10px;border:1px dashed var(--fa-today);border-radius:6px;font-size:13px;color:var(--fa-today)}
+`;
+export const whatIfHtml = (line?: string) => (line ? `<div class="fa-whatif" role="note">${esc(line)}</div>` : "");
+
 const NOTES_CSS = `
 .fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
 .fa-card .fa-notes li+li{margin-top:4px}
@@ -293,6 +321,8 @@ export function renderMatchupCard(card: MatchupCard): string {
   const notesCss = card.notes?.length ? NOTES_CSS : "";
   const notesHtml = card.notes?.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   const noteLine = h.note ? `<div class="fa-label" style="margin:0 0 8px">${esc(h.note)}</div>` : "";
+  const whatIf = card.final ? "" : whatIfHtml(card.what_if);
+  const whatIfCss = whatIf ? WHATIF_CSS : "";
   if (card.final) {
     const f = card.final;
     const R = { won: "W", lost: "L", tied: "T" } as const;
@@ -304,8 +334,8 @@ export function renderMatchupCard(card: MatchupCard): string {
       `<div class="fa-head"><span>${title}</span></div>${noteLine}` +
       `<div class="fa-big">${esc(f.score)}</div><div class="fa-label">Final: you ${f.result}</div>${rows}${notesHtml}</div>`;
   }
-  return `<div class="fa-card"><style>${CSS.trim()}${notesCss}</style>` +
-    `<div class="fa-head"><span>${title}</span>${pill}</div>${noteLine}` +
+  return `<div class="fa-card"><style>${CSS.trim()}${notesCss}${whatIfCss}</style>` +
+    `<div class="fa-head"><span>${title}</span>${pill}</div>${noteLine}${whatIf}` +
     (card.each
       ? `<div class="fa-big">${card.each.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${card.each.total}</span></div><div class="fa-label">${esc(cap(card.each.label))}</div>`
       : `<div class="fa-big">${card.headline.win_pct}%</div><div class="fa-label">${esc(card.headline.label[0]!.toUpperCase() + card.headline.label.slice(1))}</div>`) +

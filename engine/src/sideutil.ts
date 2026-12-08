@@ -17,6 +17,8 @@ export interface SideRow {
   lost: number;
   note?: string;
   av?: Availability;
+  /** Issue #109: the user's what-if for him, when one was given (the cards name it). */
+  scenario?: Scenario;
   /** Issue #61: marked IL, and back from the injured list by the end of this week. */
   back?: boolean;
   /**
@@ -140,7 +142,7 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     }
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(back ? { back } : {}) });
+    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(scen ? { scenario: scen } : {}), ...(back ? { back } : {}) });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);

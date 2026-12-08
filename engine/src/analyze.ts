@@ -26,7 +26,7 @@ import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
 import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
-import { applyLeagueRank, buildMatchupCard, buildTeamCheckCard, buildTradeCard, type TradeCardContext } from "./card";
+import { applyLeagueRank, buildMatchupCard, buildTeamCheckCard, buildTradeCard, whatIfLine, type TradeCardContext } from "./card";
 import { teamPuntLine, teamPuntView } from "./teampunt";
 import { leagueRank } from "./leaguerank";
 import { buildWaiverCard } from "./card-waiver";
@@ -1296,6 +1296,9 @@ function runMatchup(
   const streaming_card = daily
     ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}), ...(soFarCard.length ? { notes: soFarCard } : {}) })
     : undefined;
+  // Issue #109: a card built on the user's what-ifs says so, on every card the matchup returns.
+  const whatIf = whatIfLine(me.res, opp?.res);
+  if (whatIf) for (const k of [card, lineup_card, streaming_card]) if (k) k.what_if = whatIf;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }
 
