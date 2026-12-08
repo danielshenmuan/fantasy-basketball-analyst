@@ -449,6 +449,8 @@ export interface MatchupOutput {
   weeks: number;
   /** True when the stats already banked this week were counted (`so_far`). */
   so_far_counted: boolean;
+  /** Issue #108: what in `so_far` was read under another name, conflicted or not recognised, as plain warnings. */
+  so_far_notes?: string[];
   /** How the live score was built: "exact" (made and attempted counts given), "estimated" (only FG% / FT% given: attempts estimated) or "fresh-week" (no usable live score: the whole week is simulated from 0-0); "not_started" (issue #89) when the period starts after as_of and no live score was given. */
   live_score: import("./banked").LiveScore;
   /** Whole percent of simulated weeks you win each category. */
@@ -876,7 +878,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
       il: result.players.filter((p) => p.status === "IL").map((p) => p.name),
       bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name), daily: input.league.lineup_lock === "daily",
     }),
-    warnings: leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]),
+    warnings: [...leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]), ...(matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)],
     ...(matchup ? { matchup } : {}),
     ...(waiver ? { waiver } : {}),
     ...(trade ? { trade } : {}),
@@ -1002,6 +1004,36 @@ export function movePeriods(input: AnalyzeInput, weeks: SnapshotWeek[], first: s
   return { list: mergeIntoPeriods(weeks.filter((w) => w.start >= start), periods), first: start };
 }
 
+/** Issue #108: the keys the nine-category live score reads, and other names for them (the custom-category spellings). */
+const NINE_SO_FAR_KEYS = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "tov", "fgm", "fga", "ftm", "fta", "fg_pct", "ft_pct"]);
+const NINE_SO_FAR_ALIASES: Readonly<Record<string, string>> = { turnovers: "tov", to: "tov", "3pm": "fg3m", points: "pts" };
+const SO_FAR_META = new Set(["you", "opponent", "games_left", "remaining_share"]);
+/** Both sides with other names read as the stat (the stat's own key wins), and unknown keys named in `notes` and `card`. */
+function nineSoFar(sf: NonNullable<MatchupInput["so_far"]>, notes: string[], card: string[]): NonNullable<MatchupInput["so_far"]> {
+  const unknown = new Set<string>();
+  const label = { you: "your side", opponent: "the opponent" } as const;
+  const side = (x: BankedStats | undefined, w: "you" | "opponent"): BankedStats => {
+    if (!x || typeof x !== "object") return x as BankedStats;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(x)) if (NINE_SO_FAR_KEYS.has(k)) out[k] = v;
+    for (const [k, v] of Object.entries(x)) {
+      if (NINE_SO_FAR_KEYS.has(k)) continue;
+      const to = NINE_SO_FAR_ALIASES[k];
+      if (!to) { unknown.add(k); continue; }
+      if (out[to] === undefined) out[to] = v;
+      else if (typeof v === "number" && typeof out[to] === "number" && Math.abs(v - (out[to] as number)) > 0.5) notes.push(`so_far gives ${k} (${v}) and ${to} (${out[to]}) for ${label[w]}: ${to} is used; check the numbers read from the page.`);
+    }
+    return out as unknown as BankedStats;
+  };
+  const out = { ...sf, you: side(sf.you, "you"), opponent: side(sf.opponent, "opponent") };
+  for (const k of Object.keys(sf)) if (!SO_FAR_META.has(k)) unknown.add(k);
+  if (unknown.size) {
+    notes.push(`so_far has key${unknown.size === 1 ? "" : "s"} the engine does not know (${[...unknown].join(", ")}): ignored.`);
+    card.push(`Live score: ${[...unknown].join(", ")} not recognised, ignored.`);
+  }
+  return out;
+}
+
 /** Weekly head-to-head simulation (D12). Every player is estimated the same way as in the team assessment. */
 function runMatchup(
   input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string,
@@ -1014,7 +1046,9 @@ function runMatchup(
   const assumptions: string[] = [];
   // The matchup period (issue #43): an ordinary week, or two NBA weeks merged by the host.
   const mp = matchupPeriod(input, snapshot, m.week_start ?? mondayOf(snapshot.generated_at));
-  const sfIn = m.so_far;
+  // Issue #108: other names for a banked stat are read as that stat; a key the engine does not read is said, never dropped silently.
+  const soFarNotes: string[] = [], soFarCard: string[] = [];
+  const sfIn = m.so_far ? nineSoFar(m.so_far, soFarNotes, soFarCard) : undefined;
   if (sfIn) {
     if (!m.opponent || m.opponent.length === 0) throw new Error("matchup.so_far needs a real matchup.opponent");
     if (sfIn.games_left) {
@@ -1033,7 +1067,12 @@ function runMatchup(
   const notStarted = mp.period.start > asOfOf(input, snapshot);
   const liveScore: LiveScore = sfIn && usable ? liveScoreOf([sfIn.you, sfIn.opponent], { fg: true, ft: true }) : notStarted ? "not_started" : "fresh-week";
   const sf = liveScoreRead(liveScore) ? sfIn : undefined;
-  if (sfIn && !sf && !notStarted) assumptions.push(FRESH_WEEK_NOTE);
+  if (sfIn && !sf && !notStarted) {
+    assumptions.push(FRESH_WEEK_NOTE);
+    const lack = (["you", "opponent"] as const).flatMap((w) => countKeys.filter((k) => typeof sfIn[w]?.[k] !== "number").map((k) => `${k}${w === "you" ? "" : " (opponent)"}`));
+    if (lack.length) soFarCard.push(`Live score not used (missing ${lack.join(", ")}): the week starts from 0-0.`);
+  }
+  for (const n of soFarNotes) assumptions.push(`WARNING: ${n}`);
 
   // Games per team this matchup period, from the schedule in the snapshot.
   const weekStart = mp.weekStart;
@@ -1197,7 +1236,7 @@ function runMatchup(
     opponent: m.opponent && m.opponent.length > 0 ? "roster" : "typical",
     lineup_slots: slots,
     weeks,
-    so_far_counted: Boolean(sf),
+    so_far_counted: Boolean(sf), ...(soFarNotes.length ? { so_far_notes: soFarNotes } : {}),
     live_score: liveScore,
     categories: Object.fromEntries(CATEGORIES.map((c) => [c, pct(r.categories[c])])) as Record<Category, number>,
     week_win_pct: pct(r.weekWin),
@@ -1225,13 +1264,13 @@ function runMatchup(
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: false, categoryOrder: [...CATEGORIES], ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
-    ...(gtdLines.length ? { notes: gtdLines } : {}),
+    ...(gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}),
   });
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
     : undefined;
   const streaming_card = daily
-    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}) })
+    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}), ...(soFarCard.length ? { notes: soFarCard } : {}) })
     : undefined;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }

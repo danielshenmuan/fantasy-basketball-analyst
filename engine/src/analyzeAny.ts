@@ -536,16 +536,18 @@ function runAnyMatchup(
   });
   if (gtd.length) { out.gtd = gtd; if (daily) daily.gtd_lines = gtd.flatMap((g) => g.lines); }
   const gtdLines = gtd.flatMap((g) => g.lines);
+  // Issue #108: a stat counted from 0 or a key ignored in the live score is said on the cards, not only in the JSON.
+  const soFarCard = prep?.cardNotes ?? [];
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: Boolean(weights), categoryOrder: codes, ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
-    ...(gtdLines.length ? { notes: gtdLines } : {}),
+    ...(gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}),
   });
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
     : undefined;
   const streaming_card = daily
-    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}) })
+    ? buildDailyStreamingCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), scheduleIncomplete: tbd > 0, ...(categoryStatus ? { status: categoryStatus.categories } : {}), ...(soFarCard.length ? { notes: soFarCard } : {}) })
     : undefined;
   return { ...out, card, ...(lineup_card ? { lineup_card } : {}), ...(streaming_card ? { streaming_card } : {}) };
 }

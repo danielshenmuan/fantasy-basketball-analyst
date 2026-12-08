@@ -2892,6 +2892,7 @@ function buildDailyStreamingCard(d, c) {
   if (s.il_full)
     notes.push(s.il_full);
   notes.push(...d.gtd_lines ?? []);
+  notes.push(...c.notes ?? []);
   return {
     kind: "streaming",
     source: "daily",
@@ -2917,6 +2918,7 @@ function buildPlanCard(d, sp, helping, c, each = false) {
   if (s.il_full)
     notes.push(s.il_full);
   notes.push(...d.gtd_lines ?? []);
+  notes.push(...c.notes ?? []);
   const two = sp.timeline.length > 7;
   const e = each ? sp.each : undefined;
   return {
@@ -4758,11 +4760,30 @@ var WORD = {
   td: "triple-doubles"
 };
 var isNum2 = (v) => typeof v === "number" && Number.isFinite(v);
+var SO_FAR_ALIASES = { tov: "turnovers", to: "turnovers", min: "minutes", "3pm": "fg3m", "3pa": "fg3a" };
+var cap2 = (x) => x.charAt(0).toUpperCase() + x.slice(1);
 function prepareSoFar(you, opponent, need, codes) {
   const notes = [];
+  const cardNotes = [];
   const split = !codes.includes("OREB") && !codes.includes("DREB");
-  const sides = { you: { ...you }, opponent: { ...opponent } };
   const label = { you: "your side", opponent: "the opponent" };
+  const unalias = (x, s) => {
+    const out = { ...x };
+    for (const [alias, key] of Object.entries(SO_FAR_ALIASES)) {
+      if (!(alias in out))
+        continue;
+      const v = out[alias];
+      delete out[alias];
+      if (!isNum2(out[key]))
+        out[key] = v;
+      else if (isNum2(v) && Math.abs(v - out[key]) > 0.5)
+        notes.push(`so_far gives ${alias} (${v}) and ${key} (${out[key]}) for ${label[s]}: ${key} is used; check the numbers read from the page.`);
+    }
+    return out;
+  };
+  you = unalias(you, "you");
+  opponent = unalias(opponent, "opponent");
+  const sides = { you: { ...you }, opponent: { ...opponent } };
   const missing = new Map;
   const unknown = new Set;
   for (const s of ["you", "opponent"]) {
@@ -4801,8 +4822,10 @@ function prepareSoFar(you, opponent, need, codes) {
       }
     }
   }
-  if (unknown.size)
+  if (unknown.size) {
     notes.push(`so_far has key${unknown.size === 1 ? "" : "s"} the engine does not know (${[...unknown].join(", ")}): ignored.`);
+    cardNotes.push(`Live score: ${[...unknown].join(", ")} not recognised, ignored.`);
+  }
   const groups = new Map;
   for (const [k, who] of missing) {
     const g = who.length === 2 ? "" : ` for ${label[who[0]]}`;
@@ -4811,6 +4834,7 @@ function prepareSoFar(you, opponent, need, codes) {
   for (const [g, keys] of groups) {
     const words = [...new Set(keys.map((k) => WORD[k] ?? k))];
     notes.push(`so_far is missing ${keys.join("/")}${g}: ${words.join(", ")} start${words.length === 1 && !words[0].endsWith("s") ? "s" : ""} from 0.`);
+    cardNotes.push(soFarCardLine(words, g));
   }
   const shotsMissing = [];
   const needShot = { fg: need.includes("fgm") || need.includes("fga"), ft: need.includes("ftm") || need.includes("fta") };
@@ -4823,15 +4847,22 @@ function prepareSoFar(you, opponent, need, codes) {
     shotsMissing.push(k);
     const who = lack.length === 2 ? "" : ` for ${label[lack[0]]}`;
     notes.push(`so_far is missing ${k}m/${k}a and ${k}_pct${who}: ${k === "fg" ? "field goals" : "free throws"} start from 0.`);
+    cardNotes.push(soFarCardLine([k === "fg" ? "field goals" : "free throws"], who));
   }
   const raw = { you, opponent };
   const unusable = need.length > 0 && ["you", "opponent"].some((s) => needShot.fg && needShot.ft && shotRoute(raw[s], "fg") === "missing" && shotRoute(raw[s], "ft") === "missing" || need.every((k) => !isNum2(raw[s][k])) && !isNum2(raw[s].fg_pct) && !isNum2(raw[s].ft_pct) && !isNum2(raw[s].reb));
   if (unusable) {
     const lacking = ["you", "opponent"].filter((s) => shotRoute(raw[s], "fg") === "missing" && shotRoute(raw[s], "ft") === "missing").map((s) => label[s]);
     const kept = notes.filter((n) => !n.startsWith("so_far is missing"));
-    return { you: sides.you, opponent: sides.opponent, notes: [...kept, `so_far gives no shooting${lacking.length === 1 ? ` for ${lacking[0]}` : ""} (fgm/fga and ftm/fta, or fg_pct and ft_pct): the live score is not used.`], shotsMissing, unusable };
+    const keptCard = cardNotes.filter((n) => !n.includes("so far weren't read") && !n.includes("so far wasn't read"));
+    return { you: sides.you, opponent: sides.opponent, cardNotes: [...keptCard, "Live score not used: no shooting was read, so the week starts from 0-0."], notes: [...kept, `so_far gives no shooting${lacking.length === 1 ? ` for ${lacking[0]}` : ""} (fgm/fga and ftm/fta, or fg_pct and ft_pct): the live score is not used.`], shotsMissing, unusable };
   }
-  return { you: sides.you, opponent: sides.opponent, notes, shotsMissing, unusable };
+  return { you: sides.you, opponent: sides.opponent, notes, cardNotes, shotsMissing, unusable };
+}
+function soFarCardLine(words, who) {
+  const list = words.length === 1 ? words[0] : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+  const plural = words.length > 1 || list.endsWith("s");
+  return `${cap2(list)} so far ${plural ? "weren't" : "wasn't"} read${who}: counted from 0.`;
 }
 
 // src/analyzeAny.ts
@@ -5305,6 +5336,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
       daily.gtd_lines = gtd.flatMap((g) => g.lines);
   }
   const gtdLines = gtd.flatMap((g) => g.lines);
+  const soFarCard = prep?.cardNotes ?? [];
   const card = buildMatchupCard(out, {
     snapshot,
     periodEnd: mp.period.end,
@@ -5316,10 +5348,10 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     categoryOrder: codes,
     ...m.week_label ? { weekLabel: m.week_label } : {},
     ...m.opponent_name ? { opponentName: m.opponent_name } : {},
-    ...gtdLines.length ? { notes: gtdLines } : {}
+    ...gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
-  const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {} }) : undefined;
+  const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {}, ...soFarCard.length ? { notes: soFarCard } : {} }) : undefined;
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
 
@@ -7338,7 +7370,7 @@ function analyze(input, snapshotIn) {
       bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name),
       daily: input.league.lineup_lock === "daily"
     }),
-    warnings: leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]),
+    warnings: [...leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]), ...(matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)],
     ...matchup ? { matchup } : {},
     ...waiver ? { waiver } : {},
     ...trade ? { trade } : {}
@@ -7437,6 +7469,44 @@ function movePeriods(input, weeks, first) {
   const start = periods.length ? periodAt(first, periods).start : first;
   return { list: mergeIntoPeriods(weeks.filter((w) => w.start >= start), periods), first: start };
 }
+var NINE_SO_FAR_KEYS = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "tov", "fgm", "fga", "ftm", "fta", "fg_pct", "ft_pct"]);
+var NINE_SO_FAR_ALIASES = { turnovers: "tov", to: "tov", "3pm": "fg3m", points: "pts" };
+var SO_FAR_META = new Set(["you", "opponent", "games_left", "remaining_share"]);
+function nineSoFar(sf, notes, card) {
+  const unknown = new Set;
+  const label = { you: "your side", opponent: "the opponent" };
+  const side = (x, w) => {
+    if (!x || typeof x !== "object")
+      return x;
+    const out = {};
+    for (const [k, v] of Object.entries(x))
+      if (NINE_SO_FAR_KEYS.has(k))
+        out[k] = v;
+    for (const [k, v] of Object.entries(x)) {
+      if (NINE_SO_FAR_KEYS.has(k))
+        continue;
+      const to = NINE_SO_FAR_ALIASES[k];
+      if (!to) {
+        unknown.add(k);
+        continue;
+      }
+      if (out[to] === undefined)
+        out[to] = v;
+      else if (typeof v === "number" && typeof out[to] === "number" && Math.abs(v - out[to]) > 0.5)
+        notes.push(`so_far gives ${k} (${v}) and ${to} (${out[to]}) for ${label[w]}: ${to} is used; check the numbers read from the page.`);
+    }
+    return out;
+  };
+  const out = { ...sf, you: side(sf.you, "you"), opponent: side(sf.opponent, "opponent") };
+  for (const k of Object.keys(sf))
+    if (!SO_FAR_META.has(k))
+      unknown.add(k);
+  if (unknown.size) {
+    notes.push(`so_far has key${unknown.size === 1 ? "" : "s"} the engine does not know (${[...unknown].join(", ")}): ignored.`);
+    card.push(`Live score: ${[...unknown].join(", ")} not recognised, ignored.`);
+  }
+  return out;
+}
 function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNames, gtdOff = false) {
   const m = input.matchup;
   const { teams, roster_spots } = input.league;
@@ -7444,7 +7514,8 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   const lineupSlots = slotList ?? slots;
   const assumptions = [];
   const mp = matchupPeriod(input, snapshot, m.week_start ?? mondayOf(snapshot.generated_at));
-  const sfIn = m.so_far;
+  const soFarNotes = [], soFarCard = [];
+  const sfIn = m.so_far ? nineSoFar(m.so_far, soFarNotes, soFarCard) : undefined;
   if (sfIn) {
     if (!m.opponent || m.opponent.length === 0)
       throw new Error("matchup.so_far needs a real matchup.opponent");
@@ -7464,8 +7535,14 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   const notStarted = mp.period.start > asOfOf(input, snapshot);
   const liveScore = sfIn && usable ? liveScoreOf([sfIn.you, sfIn.opponent], { fg: true, ft: true }) : notStarted ? "not_started" : "fresh-week";
   const sf = liveScoreRead(liveScore) ? sfIn : undefined;
-  if (sfIn && !sf && !notStarted)
+  if (sfIn && !sf && !notStarted) {
     assumptions.push(FRESH_WEEK_NOTE);
+    const lack = ["you", "opponent"].flatMap((w) => countKeys.filter((k) => typeof sfIn[w]?.[k] !== "number").map((k) => `${k}${w === "you" ? "" : " (opponent)"}`));
+    if (lack.length)
+      soFarCard.push(`Live score not used (missing ${lack.join(", ")}): the week starts from 0-0.`);
+  }
+  for (const n of soFarNotes)
+    assumptions.push(`WARNING: ${n}`);
   const weekStart = mp.weekStart;
   const week = mp.week;
   const pw = mp.long ? { periodWeeks: mp.period.weeks } : {};
@@ -7656,6 +7733,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     lineup_slots: slots,
     weeks,
     so_far_counted: Boolean(sf),
+    ...soFarNotes.length ? { so_far_notes: soFarNotes } : {},
     live_score: liveScore,
     categories: Object.fromEntries(CATEGORIES.map((c) => [c, pct(r.categories[c])])),
     week_win_pct: pct(r.weekWin),
@@ -7701,10 +7779,10 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     categoryOrder: [...CATEGORIES],
     ...m.week_label ? { weekLabel: m.week_label } : {},
     ...m.opponent_name ? { opponentName: m.opponent_name } : {},
-    ...gtdLines.length ? { notes: gtdLines } : {}
+    ...gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
-  const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {} }) : undefined;
+  const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {}, ...soFarCard.length ? { notes: soFarCard } : {} }) : undefined;
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
 function sitOne(input, name, date) {
