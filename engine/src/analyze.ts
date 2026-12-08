@@ -1863,12 +1863,14 @@ export function searchExplain(s: SearchStats, listed: number, top: number, each 
   const small = s.tooSmall ?? 0, cost = s.costThem ?? 0;
   const both = `${s.helpBoth < top && s.helpBoth + cost < top ? "only " : ""}${s.helpBoth}`;
   const lower = cost ? `, and ${cost} lower${one(cost) ? "s" : ""} it by less than ${one(cost) ? "it raises" : "they raise"} yours (by at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
+  // PR 111 review: "none" rather than "only 0" when every swap lowers the other team's.
+  const noneBoth = (n: number) => (s.helpBoth === 0 ? (one(n) ? "it lowers the other team's" : "every one lowers the other team's") : `${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`);
   if (s.helpYou === 0) parts.push(`None raises your ${win}.`);
   else if (small) {
     const rest = s.helpYou - small;
     parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${small === s.helpYou ? (one(small) ? "it does" : "all do") : `${small} of ${one(s.helpYou) ? "it" : "those"} do${one(small) ? "es" : ""}`} so by less than ${amount(MIN_GAIN_POINTS, MIN_GAIN_CATEGORIES)}, too little to propose.`);
-    if (rest > 0) parts.push(`Of the other ${rest}, ${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's${lower}.`);
-  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's${lower}.`);
+    if (rest > 0) parts.push(`Of the other ${rest}, ${noneBoth(rest)}${lower}.`);
+  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`}${lower}.`);
   if (s.held < s.rescored) parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
   parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
