@@ -93,6 +93,9 @@ function topCategories(d: Record<string, number>, order: string[], skip: string[
   return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta) >= 0.5);
 }
 
+/** Issue #107: no free agent was scored (none sent, or every one tagged Out, excluded, without games left or already yours). */
+export const NONE_SCORED = "No free agents were scored, so this does not say whether a pickup would help. Send the free-agent lists and run it again.";
+
 export function buildRotoWaiverCard(o: RotoOutput, teamName?: string): RotoWaiverCard {
   const w = o.waiver!;
   const punted = w.punt_fit?.punted;
@@ -111,7 +114,7 @@ export function buildRotoWaiverCard(o: RotoOutput, teamName?: string): RotoWaive
     rows,
     more: Math.max(0, helping.length - rows.length),
     ...(noGain && rows.length ? { left_out: `${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.` } : {}),
-    ...(w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {}),
+    ...(w.scored === 0 ? { none: NONE_SCORED } : w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {}),
     notes: notesOf(o),
   };
 }

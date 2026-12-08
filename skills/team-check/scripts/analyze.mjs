@@ -4609,21 +4609,22 @@ function estimateForm(p, o) {
   }
   if (missed && past)
     basis.missed_season = { season: o.reference, from: past.season };
-  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent);
+  const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < RETURN_WINDOW_MIN_GAMES) : []);
+  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
   if (rc)
     basis.role_change = rc;
   const seasonsUsed = [...gS > 0 ? [o.current] : [], ...past ? [past.season] : []];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
   return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted ? { currentSeasonOnly: true } : {}, basis };
 }
-function roleChange(p, cur, last, recent) {
+function roleChange(p, cur, last, recent, leftOut = new Set) {
   const gS = cur?.gp ?? 0;
   const young = gS < PAST_SEASON.untilGames;
   const windows = [];
   if (recent && gS > 0)
     for (const k of ["last7", "last15"]) {
       const w = p.recent?.[k];
-      if (validWindow(w) && recent.windows[k])
+      if (validWindow(w) && recent.windows[k] && !leftOut.has(k))
         windows.push({ window: k, gp: w.gp, mpg: w.mpg });
     }
   if (young && !(last && last.mpg > 0)) {
@@ -5388,6 +5389,7 @@ function topCategories2(d, order, skip = []) {
   list.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
   return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta) >= 0.5);
 }
+var NONE_SCORED = "No free agents were scored, so this does not say whether a pickup would help. Send the free-agent lists and run it again.";
 function buildRotoWaiverCard(o, teamName) {
   const w = o.waiver;
   const punted = w.punt_fit?.punted;
@@ -5410,7 +5412,7 @@ function buildRotoWaiverCard(o, teamName) {
     rows,
     more: Math.max(0, helping.length - rows.length),
     ...noGain && rows.length ? { left_out: `${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.` } : {},
-    ...w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {},
+    ...w.scored === 0 ? { none: NONE_SCORED } : w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {},
     notes: notesOf(o)
   };
 }
@@ -5956,16 +5958,36 @@ function analyzeRoto(input, snapshotIn) {
     return { delta_expected_points: r22(x.expected_points - y.expected_points), delta_first_pct: r12(x.first_pct - y.first_pct), delta_top_pct: r12(x.top_pct - y.top_pct) };
   };
   const catDelta = (a, ti, b) => Object.fromEntries(codes.map((c, ci) => [c, r22(a.teams[ti].categoryPoints[ci] - b.teams[ti].categoryPoints[ci])]));
+  let candList;
   if (input.waiver && moveSim && moveBase) {
     const w = input.waiver;
     const mine = entries[meIdx], myPlayers = teams[meIdx].players;
     const openSpot = mine.length < lg.roster_spots;
     const moves = [];
     const wNames = [];
-    for (const cand of w.candidates ?? []) {
+    const avail = resolveAvailability(input.availability, snapshot.players);
+    candList = w.candidates ?? [];
+    let poolInfo;
+    if (w.candidate_lists) {
+      const built = buildPool(w.candidate_lists, {
+        targets: parseTargets(w.targets, codes) ?? [],
+        exclude: avail.excludeKeys,
+        games: (c) => {
+          const h = resolvePlayer(c.name, snapshot.players);
+          const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
+          return e?.team ? teamLeft(e.team) : undefined;
+        }
+      });
+      candList = built.candidates;
+      poolInfo = built.info;
+    }
+    const mineIds = new Set(mine.map((e) => e.id));
+    const seen = new Set;
+    for (const cand of candList) {
       const [ce] = resolveList([cand], snapshot, estimated, wNames, " (candidate)", ctx);
-      if (!ce)
+      if (!ce || mineIds.has(ce.id) || avail.exclude.has(ce.id) || seen.has(ce.id))
         continue;
+      seen.add(ce.id);
       const add = toPlayer(ce);
       let best = null;
       const options = [...openSpot ? [null] : [], ...mine.map((_, i) => i)];
@@ -5989,7 +6011,14 @@ function analyzeRoto(input, snapshotIn) {
     }
     names.push(...wNames);
     moves.sort((a, b) => b.delta_expected_points - a.delta_expected_points);
-    out.waiver = { baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.every((m) => m.delta_expected_points <= 0), ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r12(withoutPunt(moveBase, meIdx, wPunt)) } } : {} };
+    out.waiver = {
+      baseline: finish(moveBase, meIdx),
+      moves: moves.slice(0, Math.max(1, w.top ?? 8)),
+      none_improve: moves.length > 0 && moves.every((m) => m.delta_expected_points <= 0),
+      scored: moves.length,
+      ...poolInfo ? { pool: { ...poolInfo, simulated: moves.length } } : {},
+      ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r12(withoutPunt(moveBase, meIdx, wPunt)) } } : {}
+    };
   }
   let tradeNames;
   if (input.trade && moveSim && moveBase) {
@@ -6068,7 +6097,7 @@ function analyzeRoto(input, snapshotIn) {
     }
   }
   out.warnings = [...out.warnings, ...leftOutWarnings([names])];
-  out.players_basis = playersBasis([input.roster, input.waiver?.candidates, input.trade?.give, input.trade?.get], snapshot, estimated);
+  out.players_basis = playersBasis([input.roster, candList, input.trade?.give, input.trade?.get], snapshot, estimated);
   if (out.waiver)
     out.waiver.card = buildRotoWaiverCard(out, input.team_name);
   if (out.trade)
