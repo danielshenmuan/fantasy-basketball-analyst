@@ -151,7 +151,7 @@ Lowest first. **Filters** (`/v1/daily_leaders?mode=worst&rank_by=cold`; values f
 
 ## Open question: should ranking value and fantasy score be unified?
 
-Not decided. Recorded here so the choice is made once, on evidence.
+**Direction (Daniel, 2026-12-10): ranking value and fantasy score should be the same formula.** Intended to be unified; not yet implemented. Everything above describes today's behavior. What is still open is *which* baseline and turnover weight the unified score uses, and whether it takes measured category weights (below). Unification will be its own issue.
 
 - They differ in the two ways above that matter most: the **baseline** (league pool, blended, vs fixed constants) and the **turnover weight** (1 vs 0.2).
 - The nightly player rankings table (section 2) now gives a stored, per-window ranking value. It could serve the "how good is this player lately" question the per-game fantasy score is often used for.
