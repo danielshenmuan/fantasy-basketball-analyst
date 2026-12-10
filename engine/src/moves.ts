@@ -228,7 +228,7 @@ export function scoreRoster(roster: Entry[], env: MoveEnv, simWeeks = env.simWee
   for (const w of env.weeks) {
     const mine = all ? rosterTotals(all, w, env) : ilWeekTotals(roster, w, env);
     const pw = w.periodWeeks && w.periodWeeks !== 1 ? { periodWeeks: w.periodWeeks } : {};
-    const r = env.engine
+    const r: ReturnType<ScoreEngine["simulate"]> = env.engine
       ? env.engine.simulate(mine, w.opponents as unknown[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt })
       : simulateWeeks(mine as WeeklyTotals, w.opponents as WeeklyTotals[], { weeks: simWeeks, seed: env.seed, slots: env.slots, ...pw, ...punt });
     week += r.weekWin;

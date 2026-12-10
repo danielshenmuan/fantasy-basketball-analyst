@@ -2366,7 +2366,7 @@ function expectedOver(a, games, cats) {
   return out;
 }
 var decidedLines = (s) => (s ?? []).filter((x) => x.status === "decided").map((x) => ({ category: x.category, gap: x.gap, decided_for: x.decided_for }));
-var liveGaps = (s) => (s ?? []).filter((x) => x.status !== "decided").map((x) => ({ category: x.category, gap: x.gap, status: x.status }));
+var liveGaps = (s) => (s ?? []).flatMap((x) => x.status === "decided" ? [] : [{ category: x.category, gap: x.gap, status: x.status }]);
 function pickCategories(d, order, skip = [], max = 3, second = 1) {
   if (!d)
     return [];

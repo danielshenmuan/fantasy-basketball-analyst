@@ -267,7 +267,7 @@ export function typicalOpponents(
   opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays } = {},
 ): WeeklyTotals[] {
   const out: WeeklyTotals[] = [];
-  const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
+  const day = opts.daily ? dayPicker<DraftablePlayer>(opts.daily, slots) : undefined;
   for (const league of draftLeagues(players, settings, opts, "typicalOpponents"))
     for (const r of league) {
       if (!day) { out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots)); continue; }
