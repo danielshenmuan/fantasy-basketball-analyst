@@ -37,7 +37,7 @@ export type AnyBanked = Partial<Record<BaseKey, number>>;
 
 export interface AnyMatchupOutput {
   week_start: string | null;
-  /** Issue #76: your players tagged GTD / DTD / Q with a game to decide (category leagues). */
+  /** Issue #76: your players tagged GTD / DTD / Q with a game to decide (category and points leagues, issue #121). */
   gtd?: GtdCheck[];
   /** Every player named in the request: what he is valued on (issue #45). */
   players_basis?: Record<string, PlayerBasis>;
@@ -535,8 +535,8 @@ function runAnyMatchup(
     names, assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated),
   };
-  // Issue #76: each GTD player scored as sitting his next game (today with daily lineups). Points leagues: not yet.
-  const gtd = gtdOff || weights ? [] : gtdChecks({
+  // Issue #76: each GTD player scored as sitting his next game (today with daily lineups). Issue #121: points leagues too.
+  const gtd = gtdOff ? [] : gtdChecks({
     roster: input.roster, snapshot, asOf: ctx.asOf, weekStart: week ? weekStart : null, periodEnd: mp.period.end, gamesFor, daily: Boolean(daily), base: out,
     sitting: (name, date) => runAnyMatchup(sitOne(input, name, date), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true),
   });
