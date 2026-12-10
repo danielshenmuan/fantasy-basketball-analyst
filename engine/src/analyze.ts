@@ -1,4 +1,5 @@
 import { analyzeAny, type AnyAnalyzeOutput } from "./analyzeAny";
+import { draftHelp, type DraftInput } from "./draft";
 import { markStale } from "./stale";
 import { analyzeRoto, type RotoInput, type RotoOutput, type RotoStandingInput } from "./analyzeRoto";
 import { categoryCode, isStandardNine, parseCategories, parseWeights, untrackedScoring } from "./anycat";
@@ -630,6 +631,8 @@ function leagueEnd(input: AnalyzeInput): AnalyzeInput {
 
 /** The entry point: the standard nine take the original path, any other category list goes to the any-category engine. */
 export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutput | AnyAnalyzeOutput | RotoOutput {
+  // ANA-11: a request with `draft` is draft help (no roster needed); its output is DraftHelpOutput.
+  if ((inputIn as { draft?: unknown }).draft) return draftHelp(inputIn as unknown as DraftInput, snapshotIn) as never;
   // Issue #79: give / get / add / drop as a name or {name}, everywhere.
   const input = leagueEnd(normalizeMoves(inputIn));
   check(input);

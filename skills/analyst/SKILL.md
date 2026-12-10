@@ -1,6 +1,6 @@
 ---
 name: analyst
-description: Single entry point for fantasy basketball help. Use when the user says anything general about their fantasy basketball team, such as "check my team", "how am I doing", "this week's matchup", "will I win this week", "who should I pick up", "should I drop X", "is this trade good" or "set up my league", and has not named a specific skill. Reads the saved league card first, asks at most one question, and runs the right skill (setup, team-check, matchup, waiver, trade or outlook). Works for head-to-head category, head-to-head points and rotisserie (roto) leagues; in roto there is no weekly matchup or playoff outlook, and the team check gives the season finish. Read-only.
+description: Single entry point for fantasy basketball help. Use when the user says anything general about their fantasy basketball team, such as "check my team", "how am I doing", "this week's matchup", "will I win this week", "who should I pick up", "should I drop X", "is this trade good" or "set up my league", and has not named a specific skill. Reads the saved league card first, asks at most one question, and runs the right skill (setup, team-check, matchup, waiver, trade, outlook or draft). Works for head-to-head category, head-to-head points and rotisserie (roto) leagues; in roto there is no weekly matchup or playoff outlook, and the team check gives the season finish. Read-only.
 ---
 
 # Fantasy basketball analyst: start here
@@ -30,6 +30,7 @@ Show the league in one line (name, host, categories or points scoring, teams) so
 | A trade offer, "does this trade help", "find me a trade with team Z" | `trade` |
 | "Will I make the playoffs", "what seed", "title odds", "rest of the season", "how many wins will I finish with" | `outlook` |
 | "What if X is out / back Thursday", "who do I start/bench today", "stream a spot for the rest of the week" | `matchup` (scenarios and daily options) |
+| A live snake draft: "I'm on the clock", "who should I pick", "best available for my team" (head-to-head categories or points) | `draft` |
 | Setting up or changing the league | `setup` |
 
 Send the card's `format` as `league.format` with every request. In a head-to-head category league it is `h2h_each_category` (every category counts in the standings) or `h2h_one_win` (the week is one win); the engine ranks moves by expected categories won in the first and by the week win chance in the second. A card without it gets one win and a warning: pass the warning on and offer to run setup again.
@@ -46,7 +47,7 @@ Follow `../analyst/reading-a-league.md`: read, in one pass and without asking fo
 
 ## 4. Hand off
 
-Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt or draft help.
+Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt advice. Draft help only through the `draft` skill (snake drafts, head-to-head categories or points).
 
 **A pickup question in a daily-lineup league** (`lineup: daily` on the card, "who should I pick up", "stream a spot", "how do I use my adds this week") with a known opponent this week: run the `matchup` skill with `matchup.daily.stream` (free agents only, `adds_left`), not the plain waiver ranking. Its streaming plan is the day-by-day answer for this week. Use `waiver` when the question is about the next few weeks or the rest of the season, or in a weekly-lock or roto league.
 

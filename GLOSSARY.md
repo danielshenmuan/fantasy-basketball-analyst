@@ -19,3 +19,5 @@ Terms used in the engine, skills and docs. Plain meanings; the method lives in [
 - **Outlook**: the rest of the season played out many times from each week's win chance, with standings and the playoff bracket applied; the roster is held as it stands.
 - **Snapshot**: the nightly public file (`snapshot.json`) of per-game averages, teams and the four-week schedule that the skills read.
 - **Typical opponent**: a team from a simulated snake draft of a league of the same size and category list.
+- **Draft candidate**: at your pick in a snake draft, one of the best available players by measured value (default 10) that draft help scores by finishing the rest of the draft with him on your roster (ADR 0005).
+- **Measured value** (draft help): a player's category scores, each weighted by how much of a weekly gap in that category is skill rather than luck (between-player spread over the square root of spread squared plus weekly luck squared; the strongest category = 1). **Plain value** is the same with equal weights, the method of the nightly rankings table.

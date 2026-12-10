@@ -1865,6 +1865,7 @@ var defOf = (code) => {
     throw new Error(`unknown category ${code}`);
   return d;
 };
+var categoryDefinition = (code) => defOf(code);
 var isLowerCategory = (code) => Boolean(defOf(code).lower);
 function categoryValue(code, t) {
   const d = defOf(code);
@@ -5412,6 +5413,328 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
   return { ...out, card, ...lineup_card ? { lineup_card } : {}, ...streaming_card ? { streaming_card } : {} };
 }
 
+// src/draft.ts
+var r12 = (x) => Math.round(x * 10) / 10;
+var r22 = (x) => Math.round(x * 100) / 100;
+var r3 = (x) => Math.round(x * 1000) / 1000;
+function snakeTeam(pick, teams) {
+  const round = Math.floor(pick / teams), k = pick % teams;
+  return round % 2 === 0 ? k : teams - 1 - k;
+}
+function measuredWeights(codes, pool, bl) {
+  const n = LUCK_REFERENCE_SLOTS, g = DEFAULT_WEEK_GAMES;
+  const meanBase = {};
+  for (const k of Object.keys(pool[0]))
+    meanBase[k] = pool.reduce((s, p) => s + p[k], 0) / pool.length;
+  const T = (k) => meanBase[k] * n * g;
+  const idx = new Map(LUCK_STATS.map((s, i) => [s, i]));
+  const sd = (k) => idx.has(k) ? BASE_LUCK_SHARE[k] * T(k) : 0;
+  const cov = (a, b) => {
+    if (a === "dd" || a === "td")
+      return a === b ? n * g * meanBase[a] * (1 - meanBase[a]) : 0;
+    if (b === "dd" || b === "td")
+      return 0;
+    return sd(a) * sd(b) * BASE_LUCK_CORRELATION[idx.get(a)][idx.get(b)];
+  };
+  const covLin = (x, y) => {
+    let s = 0;
+    for (const [a, wa] of Object.entries(x))
+      for (const [b, wb] of Object.entries(y))
+        s += wa * wb * cov(a, b);
+    return s;
+  };
+  const linT = (x) => Object.entries(x).reduce((s, [k, w]) => s + w * T(k), 0);
+  const raw = {};
+  for (const c of codes) {
+    const d = categoryDefinition(c);
+    let teamSd, perPlayer;
+    if (!d.den) {
+      teamSd = Math.sqrt(Math.max(0, covLin(d.num, d.num)));
+      perPlayer = teamSd / (Math.sqrt(n) * g);
+    } else {
+      const N = linT(d.num), D = linT(d.den);
+      const r = D > 0 ? N / D : 0;
+      const v = D > 0 ? (covLin(d.num, d.num) - 2 * r * covLin(d.num, d.den) + r * r * covLin(d.den, d.den)) / (D * D) : 0;
+      perPlayer = Math.sqrt(Math.max(0, v)) * D / (Math.sqrt(n) * g);
+    }
+    const sb = bl[c].std;
+    raw[c] = sb / Math.sqrt(sb * sb + perPlayer * perPlayer);
+  }
+  const top = Math.max(...Object.values(raw));
+  return Object.fromEntries(codes.map((c) => [c, raw[c] / top]));
+}
+function zOf(base, c, bl) {
+  const d = categoryDefinition(c), b = bl[c];
+  const lin = (x) => Object.entries(x).reduce((s, [k, w]) => s + w * base[k], 0);
+  const z = d.den ? (lin(d.num) - b.ratio * lin(d.den)) / b.std : (lin(d.num) - b.mean) / b.std;
+  return isLowerCategory(c) ? -z : z;
+}
+function draftValues(input, snapshot) {
+  const { league } = input;
+  const points = league.scoring ? parseWeights(league.scoring) : undefined;
+  const codes = points ? Object.keys(points) : league.categories ? parseCategories(league.categories) : [...STANDARD_NINE];
+  const fmt = formatOf(league);
+  const reference = input.reference ?? snapshot.reference_season;
+  const current = seasonLabel(startYear(reference) + 1);
+  const recent = splitsFor(snapshot.recent, current);
+  const seasonGames = seasonGamesOf(snapshot.players, current);
+  const needed = neededStats(codes);
+  const est = [];
+  for (const p of snapshot.players) {
+    const e = estimateForm(p, { reference, current, horizon: "rest_of_season", recent, seasonGames });
+    if (!e.averages)
+      continue;
+    let base;
+    try {
+      base = baseOf({ ...e.averages, min: e.averages.min ?? 0 }, needed);
+    } catch {
+      continue;
+    }
+    est.push({ id: p.id, name: p.name, base, gp: e.effectiveGames, mpg: e.averages.min ?? 0 });
+  }
+  const poolSize = league.teams * league.roster_spots;
+  let players;
+  let weights;
+  if (points) {
+    players = est.map((x) => {
+      const v = pointsOf(points, x.base);
+      return { id: x.id, name: x.name, base: x.base, plain: v, measured: v };
+    });
+  } else {
+    const bl = buildAnyBaseline(est, codes, poolSize);
+    const top = [...est].sort((a, b) => b.gp * b.mpg - a.gp * a.mpg).slice(0, poolSize).map((x) => x.base);
+    weights = measuredWeights(codes, top, bl);
+    players = est.map((x) => {
+      let plain = 0, measured = 0;
+      for (const c of codes) {
+        const z = zOf(x.base, c, bl);
+        plain += z;
+        measured += weights[c] * z;
+      }
+      return { id: x.id, name: x.name, base: x.base, plain, measured };
+    });
+  }
+  return {
+    players,
+    codes,
+    ...points ? { points } : {},
+    ...weights ? { weights } : {},
+    ...fmt.each ? { each: fmt.each } : {},
+    ...fmt.note ? { formatNote: fmt.note } : {},
+    untracked: league.scoring ? untrackedScoring(league.scoring) : []
+  };
+}
+var nameOf = (r) => typeof r === "string" ? r : r.name;
+function draftHelp(input, snapshot) {
+  const t0 = Date.now();
+  const { league, draft } = input;
+  const { teams, roster_spots } = league;
+  if (!Number.isInteger(teams) || teams < 4 || teams > 30)
+    throw new Error("league.teams must be a whole number from 4 to 30");
+  if (!Number.isInteger(roster_spots) || roster_spots < 5 || roster_spots > 20)
+    throw new Error("league.roster_spots must be a whole number from 5 to 20");
+  if (!draft || !Number.isInteger(draft.my_slot) || draft.my_slot < 1 || draft.my_slot > teams)
+    throw new Error(`draft.my_slot must be your first-round pick, 1 to ${teams}`);
+  if (!Array.isArray(draft.picks))
+    throw new Error("draft.picks must list every pick made so far, in order ([] before the first pick)");
+  const total = teams * roster_spots;
+  const me = draft.my_slot - 1;
+  const now = draft.picks.length;
+  if (now >= total)
+    throw new Error("the draft is over: every roster spot is filled");
+  if (snakeTeam(now, teams) !== me) {
+    let k = now;
+    while (k < total && snakeTeam(k, teams) !== me)
+      k++;
+    throw new Error(`pick ${now + 1} is not yours: your next pick is ${k + 1} (${k - now} picks from now). Ask again when you are on the clock.`);
+  }
+  const V = draftValues(input, snapshot);
+  const assumptions = [], warnings = [];
+  if (V.formatNote)
+    warnings.push(`WARNING: ${V.formatNote}`);
+  if (V.untracked.length)
+    assumptions.push(`Scoring stats we have no data for are left out: ${V.untracked.join(", ")}.`);
+  const byId = new Map(V.players.map((p) => [p.id, p]));
+  const taken = new Set;
+  const rosters = Array.from({ length: teams }, () => []);
+  const notValued = [];
+  const myRoster = [];
+  draft.picks.forEach((r, i) => {
+    const t = snakeTeam(i, teams);
+    const m = resolvePlayer(nameOf(r), snapshot.players);
+    const p = m.status === "matched" ? byId.get(m.player.id) : undefined;
+    if (p)
+      taken.add(p.id);
+    rosters[t].push(p ?? null);
+    if (t === me) {
+      myRoster.push({ name: p?.name ?? nameOf(r), valued: Boolean(p) });
+      if (!p)
+        notValued.push(nameOf(r));
+    }
+  });
+  const pos = new Map;
+  const setPos = (name, raw) => {
+    const m = resolvePlayer(name, snapshot.players);
+    const ps = parsePositions(raw);
+    if (m.status === "matched" && ps)
+      pos.set(m.player.id, ps);
+  };
+  for (const [n, raw] of Object.entries(draft.my_positions ?? {}))
+    setPos(n, raw);
+  for (const r of draft.picks)
+    if (typeof r !== "string" && r.positions)
+      setPos(r.name, r.positions);
+  let availableIds;
+  if (draft.available?.length) {
+    availableIds = new Set;
+    for (const a of draft.available) {
+      const m = resolvePlayer(a.name, snapshot.players);
+      if (m.status === "matched" && byId.has(m.player.id) && !taken.has(m.player.id)) {
+        availableIds.add(m.player.id);
+        if (a.positions)
+          setPos(a.name, a.positions);
+      }
+    }
+  }
+  const slotList = league.slots ? parseSlots(league.slots) : undefined;
+  const nSlots = slotList?.length ?? roster_spots;
+  const free = V.players.filter((p) => !taken.has(p.id) && (!availableIds || availableIds.has(p.id)));
+  const byPlain = [...V.players].sort((a, b) => b.plain - a.plain);
+  const repl = byPlain[Math.min(byPlain.length - 1, total - 1)];
+  const stand = (p) => p ?? { ...repl, id: -1, name: "replacement level" };
+  const nCand = Math.max(1, Math.min(draft.candidates ?? 10, free.length));
+  const cands = [...free].sort((a, b) => b.measured - a.measured).slice(0, nCand);
+  if (cands.length === 0)
+    throw new Error("no available player is in the data");
+  const remainingPicks = total - now;
+  const keep = Math.min(free.length, remainingPicks + 3 * teams);
+  const poolPlain = [...free].sort((a, b) => b.plain - a.plain).slice(0, keep);
+  const poolMeas = [...free].sort((a, b) => b.measured - a.measured).slice(0, keep);
+  const simPool = [...new Set([...poolPlain, ...poolMeas, ...cands])];
+  const useSlots = Boolean(slotList) && rosters[me].every((p) => p !== null && pos.has(p.id)) && simPool.every((p) => pos.has(p.id));
+  const mySlots = useSlots ? slotList : nSlots;
+  if (slotList && !useSlots)
+    assumptions.push(`Your lineup is the best ${nSlots} players, positions not checked: positions were not given for every player (give the draft room's available list with positions to use the league's slots).`);
+  if (useSlots)
+    assumptions.push(`Your lineup is filled by the league's slots (${slotList.join(" ")}), positions from the draft room; leaguemates' lineups are their best ${nSlots}, positions not checked.`);
+  const leagues = Math.max(4, Math.min(draft.leagues ?? 120, 2000));
+  const weeks = Math.max(10, Math.min(draft.weeks ?? 150, 5000));
+  const seed = draft.seed ?? 1;
+  const g = DEFAULT_WEEK_GAMES;
+  const asAny = (p, mine) => ({ base: p.base, games: g, value: p.plain, ...mine && useSlots && pos.has(p.id) ? { positions: pos.get(p.id) } : {} });
+  const nextMine = (() => {
+    let k = now + 1;
+    while (k < total && snakeTeam(k, teams) !== me)
+      k++;
+    return k < total ? k : null;
+  })();
+  const score = (myList, opps, s) => {
+    const mine = anyTotals(myList.map((p) => asAny(p, true)), mySlots);
+    const o = opps.map((r) => anyTotals(r.map((p) => asAny(p, false)), nSlots));
+    if (V.points)
+      return 100 * simulatePoints(mine, o, V.points, { weeks, seed: s, slots: nSlots }).weekWin;
+    const r = simulateAny(mine, o, V.codes, { weeks, seed: s, slots: nSlots, ...V.each ? { eachCategory: V.each } : {} });
+    return V.each ? r.each.score : 100 * r.weekWin;
+  };
+  const plainOrder = [...simPool].sort((a, b) => b.plain - a.plain);
+  const measOrder = [...simPool].sort((a, b) => b.measured - a.measured);
+  const results = cands.map(() => []);
+  const thereNext = cands.map(() => 0);
+  for (let l = 0;l < leagues; l++) {
+    for (let ci = 0;ci < cands.length; ci++) {
+      const c = cands[ci];
+      const rand = mulberry32(seed * 1000003 + l * 7919 + 17);
+      const gone = new Set([c.id]);
+      const team = rosters.map((r) => r.map(stand));
+      team[me].push(c);
+      const pickFrom = (order) => {
+        const top = [];
+        for (let i = 0;i < order.length && top.length < DEFAULT_PICK_WEIGHTS.length; i++)
+          if (!gone.has(order[i].id))
+            top.push(order[i]);
+        const p = top[pickIndex(top.length, DEFAULT_PICK_WEIGHTS, rand)];
+        gone.add(p.id);
+        return p;
+      };
+      for (let k = now + 1;k < total; k++) {
+        const t = snakeTeam(k, teams);
+        team[t].push(pickFrom(t === me ? measOrder : plainOrder));
+      }
+      results[ci].push(score(team[me], team.filter((_, i) => i !== me), seed * 7 + l));
+    }
+  }
+  if (nextMine !== null) {
+    for (let l = 0;l < leagues; l++) {
+      const rand = mulberry32(seed * 1000003 + l * 7919 + 17);
+      const gone = new Set([cands[0].id]);
+      for (let k = now + 1;k < nextMine; k++) {
+        const top = [];
+        for (let i = 0;i < plainOrder.length && top.length < DEFAULT_PICK_WEIGHTS.length; i++)
+          if (!gone.has(plainOrder[i].id))
+            top.push(plainOrder[i]);
+        gone.add(top[pickIndex(top.length, DEFAULT_PICK_WEIGHTS, rand)].id);
+      }
+      cands.forEach((c, ci) => {
+        if (ci > 0 && !gone.has(c.id))
+          thereNext[ci]++;
+      });
+    }
+  }
+  const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+  const means = results.map(mean);
+  let best = 0;
+  means.forEach((m, i) => {
+    if (m > means[best])
+      best = i;
+  });
+  const se = results.map((xs) => {
+    const d = xs.map((x, l) => x - results[best][l]), md = mean(d);
+    return Math.sqrt(d.reduce((s, x) => s + (x - md) ** 2, 0) / Math.max(1, d.length - 1) / d.length);
+  });
+  const round = (x) => V.each ? r22(x) : r12(x);
+  const out = cands.map((c, i) => ({
+    rank: 0,
+    name: c.name,
+    ...pos.has(c.id) ? { positions: pos.get(c.id) } : {},
+    measured_value: r22(c.measured),
+    plain_value: r22(c.plain),
+    score: round(means[i]),
+    gap: round(means[i] - means[best]),
+    gap_noise: V.each ? r3(se[i]) : r12(se[i]),
+    tied_with_best: i === best || means[best] - means[i] <= 2 * se[i],
+    ...nextMine !== null && i > 0 ? { there_next_pick: Math.round(100 * thereNext[i] / leagues) / 100 } : {}
+  }));
+  const order = out.map((_, i) => i).sort((a, b) => means[b] - means[a]);
+  const ranked = order.map((i, k) => ({ ...out[i], rank: k + 1 }));
+  const tieGroup = ranked.filter((c) => c.tied_with_best).map((c) => c.name);
+  const scoredBy = V.points ? "week_win_pct_points" : V.each ? "expected_categories" : "week_win_pct";
+  assumptions.push(V.points ? "Shortlist: the best available by fantasy points per game in your league's scoring." : "Shortlist: the best available by measured value: each category counts by how much of a weekly gap in it is skill rather than luck (`weights`). A backtest on past seasons found this drafts better head-to-head teams than equal weights.", `Each candidate: the rest of the draft finished ${leagues} times with him on your roster. Leaguemates take one of the best few left by ${V.points ? "points per game" : "plain value (equal category weights, the nightly rankings' method)"}; your later picks one of the best few by ${V.points ? "points per game" : "measured value"}. Every candidate sees the same random draws.`, `Each finished league: your team against the others over ${weeks} simulated weeks at ${g} games per player, with the measured weekly luck. Values are rest-of-season form (before opening night: last season).`, "Not modelled: real drafters follow host rankings and ADP, not our values; future injuries; trades and role changes after the draft. Rookies have no NBA line and are not valued.");
+  if (V.points)
+    assumptions.push("Points leagues: in the back-test (docs/draft-help.md) the simulation's pick was not clearly better than simply taking the best available by points per game (+2 week-win points on average over three seasons, inside the noise). Treat the candidates inside a few points of each other as equal.");
+  if (notValued.length)
+    warnings.push(`Not in the data (not valued): ${notValued.join(", ")}. Each is counted as a replacement-level player.`);
+  const unit = V.points || !V.each ? "week win chance" : "expected categories won a week";
+  const tieText = tieGroup.length > 1 ? `; ${tieGroup.slice(1).join(", ")} ${tieGroup.length === 2 ? "is" : "are"} within the noise of him` : "";
+  const say = `Pick ${now + 1}: ${ranked[0].name} adds the most to your season-long ${unit}${tieText}. Numbers are simulated drafts and weeks, not a guarantee.`;
+  return {
+    kind: "draft_help",
+    pick: { overall: now + 1, round: Math.floor(now / teams) + 1, your_next: nextMine === null ? null : nextMine + 1, picks_until_next: nextMine === null ? null : nextMine - now },
+    scored_by: scoredBy,
+    ...V.points ? {} : { categories_used: V.codes },
+    ...V.weights ? { weights: Object.fromEntries(Object.entries(V.weights).map(([k, v]) => [k, r22(v)])) } : {},
+    candidates: ranked,
+    top_choice: ranked[0].name,
+    tie_group: tieGroup,
+    your_roster: myRoster,
+    not_valued: notValued,
+    lineup: useSlots ? "slots" : "best_n",
+    sims: { leagues, weeks, candidates: cands.length, ms: Date.now() - t0 },
+    assumptions,
+    warnings,
+    say
+  };
+}
+
 // src/stale.ts
 var STALE_DAYS = 2;
 var dayMs = 86400000;
@@ -5822,8 +6145,8 @@ function prepareRoto(teams, codes, opts = {}) {
 
 // src/analyzeRoto.ts
 var band2 = (frac) => frac >= 0.85 ? "elite" : frac >= 0.6 ? "strong" : frac >= 0.4 ? "neutral" : "weak";
-var r12 = (x) => Math.round(x * 10) / 10;
-var r22 = (x) => Math.round(x * 100) / 100;
+var r13 = (x) => Math.round(x * 10) / 10;
+var r23 = (x) => Math.round(x * 100) / 100;
 var COMPONENT = {
   minutes: "MIN",
   fgm: "FGM",
@@ -6004,24 +6327,24 @@ function analyzeRoto(input, snapshotIn) {
   const sim = prepareRoto(teams, codes, { sims, seed });
   const base = sim.evaluate();
   const finish = (r, ti) => ({
-    expected_points: r12(r.teams[ti].expectedPoints),
-    expected_place: r12(r.teams[ti].expectedPlace),
-    first_pct: r12(100 * r.teams[ti].place[0]),
-    top_pct: r12(100 * r.teams[ti].place.slice(0, top).reduce((s, x) => s + x, 0))
+    expected_points: r13(r.teams[ti].expectedPoints),
+    expected_place: r13(r.teams[ti].expectedPlace),
+    first_pct: r13(100 * r.teams[ti].place[0]),
+    top_pct: r13(100 * r.teams[ti].place.slice(0, top).reduce((s, x) => s + x, 0))
   });
   const me = base.teams[meIdx];
   const categories = codes.map((c, ci) => ({
     category: c,
-    current_total: r22(value(teams[meIdx], c)),
+    current_total: r23(value(teams[meIdx], c)),
     current_rank: N + 1 - current_.byCategory[ci][meIdx],
-    projected_total: r22(me.finalValues[ci]),
-    expected_rank: r12(N + 1 - me.categoryPoints[ci]),
-    expected_points: r12(me.categoryPoints[ci]),
+    projected_total: r23(me.finalValues[ci]),
+    expected_rank: r13(N + 1 - me.categoryPoints[ci]),
+    expected_points: r13(me.categoryPoints[ci]),
     band: band2((me.categoryPoints[ci] - 1) / (N - 1))
   }));
-  const table = base.teams.map((t, ti) => ({ team: t.name, current_points: r12(current_.total[ti]), ...(() => {
+  const table = base.teams.map((t, ti) => ({ team: t.name, current_points: r13(current_.total[ti]), ...(() => {
     const f = finish(base, ti);
-    return { expected_points: f.expected_points, expected_place: f.expected_place, first_pct: f.first_pct, top_pct: f.top_pct, finish_pct: t.place.map((x) => r12(100 * x)) };
+    return { expected_points: f.expected_points, expected_place: f.expected_place, first_pct: f.first_pct, top_pct: f.top_pct, finish_pct: t.place.map((x) => r13(100 * x)) };
   })() })).sort((a, b) => b.expected_points - a.expected_points);
   const assumptions = [
     `Roto: every team is ranked in each of ${codes.join(", ")} on season totals; best of ${N} teams earns ${N} points, worst 1, tied teams split the points, most points wins. Finish chances come from ${sims} simulated rest-of-seasons with a fixed seed.`,
@@ -6044,10 +6367,10 @@ function analyzeRoto(input, snapshotIn) {
     assumptions,
     team_check: {
       team: teams[meIdx].name,
-      current_points: r12(current_.total[meIdx]),
-      expected_points: r12(me.expectedPoints),
-      expected_place: r12(me.expectedPlace),
-      finish_pct: me.place.map((x) => r12(100 * x)),
+      current_points: r13(current_.total[meIdx]),
+      expected_points: r13(me.expectedPoints),
+      expected_place: r13(me.expectedPlace),
+      finish_pct: me.place.map((x) => r13(100 * x)),
       first_pct: finish(base, meIdx).first_pct,
       top_pct: finish(base, meIdx).top_pct,
       categories,
@@ -6063,9 +6386,9 @@ function analyzeRoto(input, snapshotIn) {
   const moveBase = moveSim?.evaluate();
   const delta = (a, ti, b) => {
     const x = finish(a, ti), y = finish(b, ti);
-    return { delta_expected_points: r22(x.expected_points - y.expected_points), delta_first_pct: r12(x.first_pct - y.first_pct), delta_top_pct: r12(x.top_pct - y.top_pct) };
+    return { delta_expected_points: r23(x.expected_points - y.expected_points), delta_first_pct: r13(x.first_pct - y.first_pct), delta_top_pct: r13(x.top_pct - y.top_pct) };
   };
-  const catDelta = (a, ti, b) => Object.fromEntries(codes.map((c, ci) => [c, r22(a.teams[ti].categoryPoints[ci] - b.teams[ti].categoryPoints[ci])]));
+  const catDelta = (a, ti, b) => Object.fromEntries(codes.map((c, ci) => [c, r23(a.teams[ti].categoryPoints[ci] - b.teams[ti].categoryPoints[ci])]));
   let candList;
   if (input.waiver && moveSim && moveBase) {
     const w = input.waiver;
@@ -6109,7 +6432,7 @@ function analyzeRoto(input, snapshotIn) {
           expected_points: finish(r, meIdx).expected_points,
           ...dl,
           categories_delta: catDelta(r, meIdx, moveBase),
-          ...wPunt ? { punt_fit: { expected_points: r12(withoutPunt(r, meIdx, wPunt)), delta_expected_points: r22(withoutPunt(r, meIdx, wPunt) - withoutPunt(moveBase, meIdx, wPunt)) } } : {}
+          ...wPunt ? { punt_fit: { expected_points: r13(withoutPunt(r, meIdx, wPunt)), delta_expected_points: r23(withoutPunt(r, meIdx, wPunt) - withoutPunt(moveBase, meIdx, wPunt)) } } : {}
         };
         if (!best || mv.delta_expected_points > best.delta_expected_points)
           best = mv;
@@ -6125,7 +6448,7 @@ function analyzeRoto(input, snapshotIn) {
       none_improve: moves.length > 0 && moves.every((m) => m.delta_expected_points <= 0),
       scored: moves.length,
       ...poolInfo ? { pool: { ...poolInfo, simulated: moves.length } } : {},
-      ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r12(withoutPunt(moveBase, meIdx, wPunt)) } } : {}
+      ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r13(withoutPunt(moveBase, meIdx, wPunt)) } } : {}
     };
   }
   let tradeNames;
@@ -6168,9 +6491,9 @@ function analyzeRoto(input, snapshotIn) {
           categories_delta: catDelta(r, meIdx, moveBase),
           ...tPunt ? { punt_fit: {
             punted: tPunt,
-            expected_points_before: r12(withoutPunt(moveBase, meIdx, tPunt)),
-            expected_points_after: r12(withoutPunt(r, meIdx, tPunt)),
-            delta_expected_points: r22(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
+            expected_points_before: r13(withoutPunt(moveBase, meIdx, tPunt)),
+            expected_points_after: r13(withoutPunt(r, meIdx, tPunt)),
+            delta_expected_points: r23(withoutPunt(r, meIdx, tPunt) - withoutPunt(moveBase, meIdx, tPunt)),
             categories_delta: Object.fromEntries(Object.entries(catDelta(r, meIdx, moveBase)).filter(([c]) => !tPunt.includes(c)))
           } } : {}
         },
@@ -6498,7 +6821,7 @@ function renderRotoStandingsCard(card) {
 }
 
 // src/teampunt.ts
-var r23 = (x) => Math.round(x * 100) / 100;
+var r24 = (x) => Math.round(x * 100) / 100;
 function teamPuntView(o, punted, codes) {
   const kept = codes.filter((c) => !punted.includes(c));
   const view = { punted, kept, ranking: o.ranking.filter((r) => kept.includes(r.category)) };
@@ -6507,14 +6830,14 @@ function teamPuntView(o, punted, codes) {
     const categories_win_pct = Object.fromEntries(kept.filter((c) => (c in m.categories)).map((c) => [c, m.categories[c]]));
     const ec = m.each_category;
     const expected = ec ? kept.reduce((t, c) => t + ((m.categories[c] ?? 0) + ec.tie_value * (ec.category_ties_pct[c] ?? 0)) / 100, 0) : undefined;
-    view.week = { categories_win_pct, ...expected !== undefined ? { expected_categories: r23(expected) } : {}, of: kept.length };
+    view.week = { categories_win_pct, ...expected !== undefined ? { expected_categories: r24(expected) } : {}, of: kept.length };
   }
   if (o.players) {
     view.players = o.players.filter((p) => p.status === "active" && p.z).map((p) => ({
       name: p.name,
       counted: p.counted,
-      value: r23(kept.reduce((t, c) => t + (p.z[c] ?? 0), 0)),
-      overall: r23(codes.reduce((t, c) => t + (p.z[c] ?? 0), 0))
+      value: r24(kept.reduce((t, c) => t + (p.z[c] ?? 0), 0)),
+      overall: r24(codes.reduce((t, c) => t + (p.z[c] ?? 0), 0))
     })).sort((a, b) => a.value - b.value);
   }
   return view;
@@ -6525,8 +6848,8 @@ function teamPuntLine(v) {
 }
 
 // src/leaguerank.ts
-var r24 = (x) => Math.round(x * 100) / 100;
-var r3 = (x) => Math.round(x * 1000) / 1000;
+var r25 = (x) => Math.round(x * 100) / 100;
+var r32 = (x) => Math.round(x * 1000) / 1000;
 function scheduleDays(snapshot, from, weeks) {
   const sched = snapshot.schedule?.days;
   if (!sched)
@@ -6679,7 +7002,7 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
   const categories = codes.map((c) => {
     const you = value(c, mine), vals = field.map((x) => value(c, x.t));
     const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
-    const row = { category: c, you: r3(you), league_avg: r3(avg) };
+    const row = { category: c, you: r32(you), league_avg: r32(avg) };
     if (real)
       row.rank = 1 + vals.filter((v) => better(c, v, you)).length;
     else
@@ -6689,7 +7012,7 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
   const sims = opts.sims ?? 2000;
   const punt = opts.punt?.length ? opts.punt : undefined;
   const kept = codes.filter((c) => !punt?.includes(c));
-  const round = (x) => each ? r24(x) : Math.round(x);
+  const round = (x) => each ? r25(x) : Math.round(x);
   const score = (me, opp) => {
     const r = simulateAny(me, opp, codes, { weeks: sims, seed: input.seed ?? 1, slots, ...each ? { eachCategory: each } : {}, ...punt ? { punt } : {} });
     const all = each ? r.each.score : r.weekWin * 100;
@@ -6697,9 +7020,9 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     return { all, kept: keptScore };
   };
   const you = score(mine, field.map((x) => x.t));
-  const headline = each ? { expected_categories: r24(you.all), of: codes.length } : { week_win_pct: Math.round(you.all) };
+  const headline = each ? { expected_categories: r25(you.all), of: codes.length } : { week_win_pct: Math.round(you.all) };
   if (punt)
-    headline.punt = { punted: punt, of: kept.length, ...each ? { expected_categories: r24(you.kept) } : { week_win_pct: Math.round(you.kept) } };
+    headline.punt = { punted: punt, of: kept.length, ...each ? { expected_categories: r25(you.kept) } : { week_win_pct: Math.round(you.kept) } };
   let table;
   if (real) {
     const all = [{ team: youName, t: mine, you: true }, ...field];
@@ -6928,7 +7251,7 @@ function refsOf(field, x) {
     throw new Error(`${field}: each item must be a name or {name}`);
   });
 }
-var nameOf = (field, x) => refOf(field, x).name;
+var nameOf2 = (field, x) => refOf(field, x).name;
 var namesOf = (field, x) => refsOf(field, x).map((r) => r.name);
 function normalizeMoves(input) {
   let out = input;
@@ -6945,7 +7268,7 @@ function normalizeMoves(input) {
     const mv = {
       ...m,
       ...m.add !== undefined ? { add: refOf("outlook.move.add", m.add) } : {},
-      ...m.drop !== undefined ? { drop: nameOf("outlook.move.drop", m.drop) } : {},
+      ...m.drop !== undefined ? { drop: nameOf2("outlook.move.drop", m.drop) } : {},
       ...m.give !== undefined ? { give: namesOf("outlook.move.give", m.give) } : {},
       ...m.get !== undefined ? { get: refsOf("outlook.move.get", m.get) } : {}
     };
@@ -7132,7 +7455,7 @@ function runOutlook(inp, roster, weekWin, seed = 1, each, opts) {
   if (inp.move) {
     const norm = (mv) => ({
       ...mv.add !== undefined ? { add: refOf("outlook.move.add", mv.add) } : {},
-      ...mv.drop !== undefined ? { drop: nameOf("outlook.move.drop", mv.drop) } : {},
+      ...mv.drop !== undefined ? { drop: nameOf2("outlook.move.drop", mv.drop) } : {},
       ...mv.give !== undefined ? { give: namesOf("outlook.move.give", mv.give) } : {},
       ...mv.get !== undefined ? { get: refsOf("outlook.move.get", mv.get) } : {}
     });
@@ -7226,6 +7549,8 @@ function leagueEnd(input) {
   return { ...input, outlook: { ...o, remaining, ...playoffs ? { playoffs } : {} } };
 }
 function analyzeLeague(inputIn, snapshotIn) {
+  if (inputIn.draft)
+    return draftHelp(inputIn, snapshotIn);
   const input = leagueEnd(normalizeMoves(inputIn));
   check(input);
   if (input.league.format === "roto") {
@@ -8802,6 +9127,8 @@ var USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--inpu
 Reads a request as JSON from --input or stdin:
   {"league":{"teams":12,"roster_spots":13},"roster":[{"name":"Nikola Jokic"},{"name":"Max Strus","status":"IL"}]}
 Prints the team assessment as JSON.
+A request with "draft" is draft help (snake drafts, head-to-head categories or points):
+  {"league":{"teams":12,"roster_spots":13},"draft":{"my_slot":5,"picks":["Nikola Jokic","..."]}}
   --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
   --lineup-card-html <file>  also write the daily lineup card (an HTML fragment) to <file>, when the matchup has a daily section.
   --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.
