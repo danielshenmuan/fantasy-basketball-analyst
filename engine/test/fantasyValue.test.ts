@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import golden from "./fixtures/golden-2025-26.json";
 import {
-  CATEGORIES, DEFAULT_TO_WEIGHT, ENGINE_VERSION, categoryZ, fantasyValue,
+  CATEGORIES, ENGINE_VERSION, FALLBACK_WEIGHTS, categoryZ, fantasyValue,
   type Category, type LeagueBaselines, type SeasonAverages,
 } from "../src";
 
@@ -11,6 +11,8 @@ const players = golden.players as unknown as {
   expected: { z: Record<Category, number>; z_total_season: number };
 }[];
 const EPS = 1e-6;
+/** Every category at weight 1: the API's z_total_season formula (the default is now the measured weights, issue #127). */
+const EQ = Object.fromEntries(CATEGORIES.map((c) => [c, 1])) as Record<Category, number>;
 
 describe("golden: reproduces production GET /v1/player_baselines", () => {
   for (const p of players) {
@@ -24,7 +26,7 @@ describe("golden: reproduces production GET /v1/player_baselines", () => {
       }
     });
     test(`${p.name}: total at toWeight=1 equals the API's z_total_season`, () => {
-      const fv = fantasyValue(p.inputs, baselines, { toWeight: 1 });
+      const fv = fantasyValue(p.inputs, baselines, { weights: EQ });
       // The API returns z_total_season rounded to 3 decimals, so compare at that precision.
       expect(Math.abs(fv.total - p.expected.z_total_season)).toBeLessThanOrEqual(0.0006);
       expect(Math.round(fv.total * 1000) / 1000).toBeCloseTo(p.expected.z_total_season, 3);
@@ -34,14 +36,13 @@ describe("golden: reproduces production GET /v1/player_baselines", () => {
 
 describe("turnover weight", () => {
   const jokic = players.find((p) => p.name.includes("Joki"))!;
-  test("default is 0.2", () => {
-    expect(DEFAULT_TO_WEIGHT).toBe(0.2);
-    expect(fantasyValue(jokic.inputs, baselines).categories.TO.weight).toBe(0.2);
+  test("default is the measured weight (issue #127); this API baseline has no pool attempts, so the fallback set", () => {
+    expect(fantasyValue(jokic.inputs, baselines).categories.TO.weight).toBe(FALLBACK_WEIGHTS.TO);
   });
   test("total = (sum of the other 8) - w x TO z", () => {
     const eight = CATEGORIES.filter((c) => c !== "TO").reduce((s, c) => s + jokic.expected.z[c], 0);
     for (const w of [0, 0.2, 0.5, 1]) {
-      const fv = fantasyValue(jokic.inputs, baselines, { toWeight: w });
+      const fv = fantasyValue(jokic.inputs, baselines, { weights: { ...EQ, TO: w } });
       expect(Math.abs(fv.total - (eight - w * jokic.expected.z.TO))).toBeLessThan(EPS); // raw API TO z, subtracted
     }
   });
@@ -53,8 +54,8 @@ describe("turnover weight", () => {
   test("a turnover-prone player gains as the weight falls; a careful one loses relatively", () => {
     const westbrook = players.find((p) => p.name.includes("Westbrook"))!; // TO z +2.68
     const wade = players.find((p) => p.name.includes("Wade"))!;           // TO z -1.07
-    const gainW = fantasyValue(westbrook.inputs, baselines, { toWeight: 0.2 }).total - fantasyValue(westbrook.inputs, baselines, { toWeight: 1 }).total;
-    const gainD = fantasyValue(wade.inputs, baselines, { toWeight: 0.2 }).total - fantasyValue(wade.inputs, baselines, { toWeight: 1 }).total;
+    const gainW = fantasyValue(westbrook.inputs, baselines, { weights: { ...EQ, TO: 0.2 } }).total - fantasyValue(westbrook.inputs, baselines, { weights: EQ }).total;
+    const gainD = fantasyValue(wade.inputs, baselines, { weights: { ...EQ, TO: 0.2 } }).total - fantasyValue(wade.inputs, baselines, { weights: EQ }).total;
     expect(gainW).toBeGreaterThan(0);
     expect(gainD).toBeLessThan(0);
   });
@@ -63,14 +64,14 @@ describe("turnover weight", () => {
 describe("league-aware weights", () => {
   const edwards = players.find((p) => p.name.includes("Edwards"))!;
   test("a punted category (weight 0) contributes nothing and is removed from the total", () => {
-    const full = fantasyValue(edwards.inputs, baselines, { toWeight: 1 });
-    const punt = fantasyValue(edwards.inputs, baselines, { toWeight: 1, weights: { "FT%": 0 } });
+    const full = fantasyValue(edwards.inputs, baselines, { weights: EQ });
+    const punt = fantasyValue(edwards.inputs, baselines, { weights: { ...EQ, "FT%": 0 } });
     expect(punt.categories["FT%"].contribution).toBe(0);
     expect(Math.abs(full.total - punt.total - full.categories["FT%"].contribution)).toBeLessThan(EPS);
   });
   test("a category weighted 2 counts double", () => {
-    const base = fantasyValue(edwards.inputs, baselines, { toWeight: 1 });
-    const dbl = fantasyValue(edwards.inputs, baselines, { toWeight: 1, weights: { BLK: 2 } });
+    const base = fantasyValue(edwards.inputs, baselines, { weights: EQ });
+    const dbl = fantasyValue(edwards.inputs, baselines, { weights: { ...EQ, BLK: 2 } });
     expect(Math.abs(dbl.categories.BLK.contribution - 2 * base.categories.BLK.contribution)).toBeLessThan(EPS);
   });
 });

@@ -1,5 +1,6 @@
 export * from "./types";
-export { ENGINE_VERSION, DEFAULT_TO_WEIGHT, categoryZ, fantasyValue } from "./fantasyValue";
+export { ENGINE_VERSION, categoryZ, fantasyValue } from "./fantasyValue";
+export { measuredWeights, poolWeights, rankingValue, weightsOf, SCORING_METHOD, FALLBACK_WEIGHTS } from "./scoring";
 export { buildBaseline, blendBaselines, blendWeight, BLEND_K } from "./baseline";
 export { estimateForm, splitsFor, FORM_WEIGHTS, PAST_SEASON, ROLE_CHANGE_MPG, type Horizon, type PlayerBasis, type RoleChange, type SnapshotRecent } from "./recent";
 export { shootingPct } from "./shooting";
@@ -28,4 +29,6 @@ export { buildRotoTradeCard, buildRotoWaiverCard, renderRotoTradeCard, renderRot
 export { buildDailyStreamingCard, buildWaiverStreamingCard, renderStreamingCard, type StreamingCard } from "./card-streaming";
 export { buildRotoStandingsCard, renderRotoStandingsCard, type RotoStandingsCard } from "./card-standings";
 export type { LineupGrid, LineupCell } from "./daily";
-export { draftHelp, draftValues, measuredWeights, snakeTeam, type DraftInput, type DraftHelpOutput, type DraftCandidate } from "./draft";
+export { draftHelp, draftValues, snakeTeam, type DraftInput, type DraftHelpOutput, type DraftCandidate } from "./draft";
+export { rankPlayers, gameScore, gameAverages, minGames, RANK_WINDOWS, RANK_TEAMS, RANK_ROSTER_SPOTS, type RankInput, type RankOutput, type RankRow, type GameLine, type WindowLine } from "./rank";
+export { leagueBaseline, seasonPool } from "./baseline";

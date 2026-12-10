@@ -3,12 +3,13 @@ import { resolvePlayer } from "./snapshot";
 import { estimateForm, seasonGamesOf, splitsFor } from "./recent";
 import { seasonLabel, startYear } from "./history";
 import { DEFAULT_WEEK_GAMES, LUCK_REFERENCE_SLOTS, type EachCategory } from "./matchup";
+export { measuredWeights } from "./scoring";
 import {
   anyTotals, baseOf, buildAnyBaseline, categoryDefinition, isLowerCategory, neededStats, parseCategories, parseWeights, pointsOf,
   simulateAny, simulatePoints, STANDARD_NINE, untrackedScoring, type AnyPlayer, type AnyTotals, type Baseline, type BaseKey,
   type PlayerBase, type Weights,
 } from "./anycat";
-import { BASE_LUCK_CORRELATION, BASE_LUCK_SHARE, LUCK_STATS, type LuckStat } from "./lucktable";
+import { measuredWeights } from "./scoring";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
 import { formatOf } from "./eachcat";
@@ -102,51 +103,6 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000;
 export function snakeTeam(pick: number, teams: number): number {
   const round = Math.floor(pick / teams), k = pick % teams;
   return round % 2 === 0 ? k : teams - 1 - k;
-}
-
-/**
- * Measured category weights (G-score style): weight = between-player spread / sqrt(spread^2 + luck^2), both per player per
- * game, the strongest category = 1. Luck: a typical team (13 average pool players, 3.4 games each) gets the engine's measured
- * base-stat luck (share x total, correlated); a counting category's luck is the sum of its parts', a ratio's by the delta
- * method; spread over 13 independent players gives the per-player figure. Double- and triple-doubles: binomial per game.
- */
-export function measuredWeights(codes: string[], pool: PlayerBase[], bl: Baseline): Record<string, number> {
-  const n = LUCK_REFERENCE_SLOTS, g = DEFAULT_WEEK_GAMES;
-  const meanBase = {} as Record<BaseKey, number>;
-  for (const k of Object.keys(pool[0]!) as BaseKey[]) meanBase[k] = pool.reduce((s, p) => s + p[k], 0) / pool.length;
-  const T = (k: BaseKey) => meanBase[k] * n * g;
-  const idx = new Map<string, number>(LUCK_STATS.map((s, i) => [s, i]));
-  const sd = (k: BaseKey) => (idx.has(k) ? BASE_LUCK_SHARE[k as LuckStat] * T(k) : 0);
-  const cov = (a: BaseKey, b: BaseKey): number => {
-    if (a === "dd" || a === "td") return a === b ? n * g * meanBase[a] * (1 - meanBase[a]) : 0;
-    if (b === "dd" || b === "td") return 0;
-    return sd(a) * sd(b) * BASE_LUCK_CORRELATION[idx.get(a)!]![idx.get(b)!]!;
-  };
-  type Lin = Partial<Record<BaseKey, number>>;
-  const covLin = (x: Lin, y: Lin) => {
-    let s = 0;
-    for (const [a, wa] of Object.entries(x) as [BaseKey, number][]) for (const [b, wb] of Object.entries(y) as [BaseKey, number][]) s += wa * wb * cov(a, b);
-    return s;
-  };
-  const linT = (x: Lin) => (Object.entries(x) as [BaseKey, number][]).reduce((s, [k, w]) => s + w * T(k), 0);
-  const raw: Record<string, number> = {};
-  for (const c of codes) {
-    const d = categoryDefinition(c);
-    let teamSd: number, perPlayer: number;
-    if (!d.den) {
-      teamSd = Math.sqrt(Math.max(0, covLin(d.num, d.num)));
-      perPlayer = teamSd / (Math.sqrt(n) * g);
-    } else {
-      const N = linT(d.num), D = linT(d.den);
-      const r = D > 0 ? N / D : 0;
-      const v = D > 0 ? (covLin(d.num, d.num) - 2 * r * covLin(d.num, d.den) + r * r * covLin(d.den, d.den)) / (D * D) : 0;
-      perPlayer = Math.sqrt(Math.max(0, v)) * D / (Math.sqrt(n) * g);
-    }
-    const sb = bl[c]!.std;
-    raw[c] = sb / Math.sqrt(sb * sb + perPlayer * perPlayer);
-  }
-  const top = Math.max(...Object.values(raw));
-  return Object.fromEntries(codes.map((c) => [c, raw[c]! / top]));
 }
 
 /** Per-category z of a player (higher always better), as anyValue sums them. */

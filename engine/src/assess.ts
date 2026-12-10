@@ -1,3 +1,4 @@
+import { rankingValue, weightsOf } from "./scoring";
 import { categoryZ } from "./fantasyValue";
 import { estimateAverages, GAMES_CAP, RECENCY_WEIGHTS } from "./history";
 import { RATE_CATEGORIES, type Benchmark } from "./simulate";
@@ -85,11 +86,12 @@ export function assessTeam(
   const cut = opts.cutoffs ?? DEFAULT_CUTOFFS;
   const spots = benchmark.lineupSlots;
   const zero = Object.fromEntries(CATEGORIES.map((c) => [c, 0])) as Record<Category, number>;
+  const weights = weightsOf(baseline); // issue #127: the one ranking value
   const rows = roster.map((r) => {
     const est: FormEstimate = r.estimate ?? estimateAverages(r.history, opts.reference, { current: opts.current });
     const z = est.averages ? categoryZ(est.averages, baseline) : null;
     const status = r.status ?? "active";
-    const value = z ? CATEGORIES.reduce((s, c) => s + z[c], 0) : CATEGORIES.reduce((s, c) => s + benchmark.poolMean[c], 0);
+    const value = rankingValue(z ?? benchmark.poolMean, weights);
     return { r, est, z, status, value };
   });
   const actives = rows.filter((x) => x.status === "active").sort((a, b) => b.value - a.value);

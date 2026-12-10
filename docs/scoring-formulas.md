@@ -4,12 +4,14 @@ The project scores players in several different ways. They look alike (all are s
 
 Nothing on this page changes a formula. Terms are defined in [GLOSSARY.md](../GLOSSARY.md).
 
+**Update (issue #127, [ADR 0006](adr/0006-one-scoring-formula.md)):** ranking value, measured value, the nightly rankings, the headline Fantasy Value and the per-game fantasy score are now ONE formula: category z against the league pool's blended yardstick, weighted by the measured skill-vs-luck weights (`engine/src/scoring.ts`), summed. The engine side is in place; the nightly rankings and the per-game fantasy score follow when nba_api runs the engine (DATA-77) and is redeployed. Sections 2 and 4 describe nba_api as it runs until then. Social and cold scores are unchanged.
+
 | Score | Question it answers | Unit | Yardstick (mean / std) | TO weight | Lives in |
 |---|---|---|---|---|---|
-| **Ranking value** | How good is this player for a team in this league? | per-game averages (season or form estimate) | the league's rosterable pool, blended across seasons | 1 | analyst `engine/src/fantasyValue.ts` (`categoryZ`), `baseline.ts`, `analyze.ts` |
+| **Ranking value** | How good is this player for a team in this league? | per-game averages (season or form estimate) | the league's rosterable pool, blended across seasons | measured (~0.8) | analyst `engine/src/fantasyValue.ts` (`categoryZ`), `baseline.ts`, `analyze.ts` |
 | **Measured value** (draft help) | Which available player should I draft for an H2H league? | per-game averages | ranking value's yardstick for the league | measured weight | analyst `engine/src/draft.ts` (`measuredWeights`) |
 | **Player rankings** (nightly table) | Who are the top players season-to-date and over the last 7 / 14 / 30 days? | per-game averages in the window | ranking value's yardstick for a default 12 x 13 league | 1 | nba_api `jobs/rankings.py` -> `rankings.json`, BigQuery `nba_data.player_rankings` |
-| **Headline Fantasy Value** | One league-agnostic number for a player | per-game averages | whatever baseline the caller passes | 0.2 | analyst `fantasyValue()` (default options) |
+| **Headline Fantasy Value** | One league-agnostic number for a player | per-game averages | whatever baseline the caller passes | the baseline's measured weight (fallback set on a bare row) | analyst `fantasyValue()` (default options) |
 | **Fantasy score** (`z_score`) | How good was this one game? | one box score | fixed constants | 0.2 | nba_api `jobs/espn_ingest.py` (`add_zscores`), column `z_score` in `player_daily_game_stats_espn` / `v_player_daily_game_stats` |
 | **Season z-total** (API) | How good is this player this season, and lately (last 5)? | per-game season / last-N averages | all players with minutes that season | 1 | nba_api `api/service/player_baselines.py` (`GET /v1/player_baselines`) |
 | **Social score** | Who had the best night (爆氣榜)? | one box score | fixed constants (same as fantasy score) | 0.2 | nba_api `infra/bq/ddl/v_player_daily_game_stats_social.sql` |
@@ -38,7 +40,7 @@ Every score starts from a z-score per category: z = (value - mean) / std. The ni
 - TO: -(avg - mean) / std, so every z reads "higher is better".
 - Division by 0 or a missing std gives 0.
 
-**Value** = sum of the nine z-scores, **every weight 1** (turnovers in full, as a standard nine-category league scores them). See `analyze.ts` (`value: CATEGORIES.reduce(... + z[c])`) and `assess.ts`.
+**Value** = sum over the nine categories of measured weight x z (`rankingValue`, `engine/src/scoring.ts`; issue #127). The weights are those of the same pool(s) the yardstick comes from, blended with the same w (`leagueBaseline`, `baseline.ts`), and are carried on the baseline (`baseline.weights`). Before issue #127 every weight was 1.
 
 **What it is computed on.** A player's estimated per-game averages: last seasons and current form, per [ADR 0004](adr/0004-current-form-basis.md) and [recent-form.md](recent-form.md). Leagues with another category list use the same method over their own categories (`anycat.ts`, [ADR 0001](adr/0001-any-category-engine.md)); points leagues use the league's own point values instead.
 
@@ -51,7 +53,7 @@ weight(c) = spread(c) / sqrt(spread(c)^2 + luck(c)^2),   then divided by the lar
 measured value = sum over categories of weight(c) x z(c)
 ```
 
-spread = the league baseline's between-player std; luck = the engine's measured weekly base-stat luck for a typical team (13 average pool players, 3.4 games each), brought to per player per game (`measuredWeights`, `engine/src/draft.ts`). Points leagues use fantasy points per game instead. The output also gives the **plain value** (equal weights, the ranking value / nightly rankings method), which the simulated leaguemates draft by. `rankings.json` stays plain value.
+spread = the league baseline's between-player std; luck = the engine's measured weekly base-stat luck for a typical team (13 average pool players, 3.4 games each), brought to per player per game (`measuredWeights`, now in `engine/src/scoring.ts`, the single implementation every score uses). Points leagues use fantasy points per game instead. The output also gives the **plain value** (equal weights), which the simulated leaguemates draft by, standing in for public equal-weight rankings. On the 2025-26 pool of 156: PTS 0.97, REB 0.96, AST 1, STL 0.57, BLK 0.84, 3PM 0.85, FG% 0.57, FT% 0.60, TO 0.82.
 
 ## 2. Player rankings (nightly table, nba_api PR 76)
 
@@ -67,9 +69,7 @@ spread = the league baseline's between-player std; luck = the engine's measured 
 
 ## 3. Headline Fantasy Value (engine, league-agnostic)
 
-`fantasyValue(averages, baseline)` with no options: the same `categoryZ`, summed with weight 1 for every category except **TO at 0.2** (`DEFAULT_TO_WEIGHT`). Reason in the code: turnovers correlate 0.82 with assists and 0.80 with shot attempts, so full weight mostly re-penalises usage. League-aware calls pass the league's weights (`opts.weights`, `opts.toWeight`). The code comment notes that with `toWeight: 1` and the API's baseline it reproduces the API's `z_total_season` (section 5).
-
-The plugin's ranking paths call `categoryZ` and sum with weight 1 directly; `fantasyValue()` is exported for library use and tests. It sets the same turnover weight (0.2) as the per-game fantasy score below, which is the reason the two are kept in step (comment in `jobs/espn_ingest.py`).
+`fantasyValue(averages, baseline)` with no options = the ranking value: the baseline's measured weights (`weightsOf`); a bare baseline row without weights (the API's) uses `FALLBACK_WEIGHTS`, the 2025-26 pool's set. `opts.weights` / `opts.toWeight` override single categories. With every weight 1 and the API's baseline it reproduces the API's `z_total_season` (section 5). `DEFAULT_TO_WEIGHT` (0.2) is gone (issue #127).
 
 ## 4. Fantasy score (per-game `z_score`)
 
@@ -161,11 +161,10 @@ Lowest first. **Filters** (`/v1/daily_leaders?mode=worst&rank_by=cold`; values f
 | TO | -1 | -0.2 | -0.2 | -0.5 |
 | Fouls | - | - | - | -0.15 per foul above 3 |
 
-## Open question: should ranking value and fantasy score be unified?
+## Decided: one formula (issue #127, ADR 0006)
 
-**Direction (Daniel, 2026-12-10): ranking value and fantasy score should be the same formula.** Intended to be unified; not yet implemented. Everything above describes today's behavior. What is still open is *which* baseline and turnover weight the unified score uses, and whether it takes measured category weights (below). Unification will be its own issue.
+**Daniel, 2026-12-10: ranking value and fantasy score are the same formula, with measured category weights, all nine categories, no "Minus 1".**
 
-- They differ in the two ways above that matter most: the **baseline** (league pool, blended, vs fixed constants) and the **turnover weight** (1 vs 0.2).
-- The nightly player rankings table (section 2) now gives a stored, per-window ranking value. It could serve the "how good is this player lately" question the per-game fantasy score is often used for.
-- Backtest (Dec 2026, [Our ranking vs DURANT](https://claude.ai/artifact/UaLgCdB3i9xQ9GLNt6MMjM); script in the project files, `analysis/durant-backtest/`): list accuracy is about a tie with DURANT (rank correlation ~0.69 vs 0.68), but in a simulated H2H draft our equal-weight z-sum wins 44% of matchups vs DURANT 52%. Equal weights with full turnover weight overvalue low-volume specialists. **Measured category weights** (luck-adjusted, from the engine's measured weekly luck) beat equal z-score weights for H2H drafting by about 12 points in all 3 seasons tested. Draft help now uses them (section 1b, ADR 0005); the ranking value, nightly rankings and fantasy score do not.
-- Any change to the engine's baseline or z code also needs the rankings golden regenerated (`tools/test_rankings.py` in nba_api).
+- Back-test ([Our ranking vs DURANT](https://claude.ai/artifact/UaLgCdB3i9xQ9GLNt6MMjM), `analysis/durant-backtest/` in the project files), H2H matchup win rate over equal weights in a simulated draft, three season pairs: measured weights +17.5, +5.9, +16.4 (mean +13.3); measured weights plus Minus 1 +11.6, -3.7, +3.7 (mean +3.9); equal weights with TO 0.5 mean +6.3, TO 0.2 +5.5. Minus 1 cost about 9 points in every punt setup tested too.
+- The per-game fantasy score is the same function on one game's line (made / attempted shooting): `gameScore` in `engine/src/rank.ts`. Because every piece is linear, a player's average game score over any stretch equals his ranking value on those games' averages.
+- nba_api runs the engine (`rank.mjs`, built from `engine/src/rank-cli.ts`) for the nightly rankings, the baseline and the game scores, so nothing is ported (DATA-77).

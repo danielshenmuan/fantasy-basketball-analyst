@@ -3,6 +3,7 @@ import { analyzeLeague, renderTradeCard, type AnalyzeInput, type Snapshot } from
 import type { TradeOutput } from "../src/analyze";
 import { MIN_GAIN_CATEGORIES, MIN_GAIN_POINTS, NEAR_MISS_CATEGORIES, NEAR_MISS_POINTS, searchExplain } from "../src/analyze";
 import { swapFair, swapGains } from "../src/moves";
+import { esc } from "../src/card";
 import { day, EARLY, LATE, mine, other, ref, snapshot as base } from "./daily-moves.fixture";
 
 /**
@@ -96,7 +97,7 @@ for (const [name, league, each] of [["categories", {}, false], ["points", { scor
         if (d < 0) expect(x.other_delta_points).toBe(d); else expect(x.other_delta_points).toBeUndefined();
       });
       const html = renderTradeCard(c);
-      for (const x of c.offers!) if (x.other_delta_points !== undefined) expect(html).toContain(`${x.give} → ${x.get}<span class="fa-label"> · costs them `);
+      for (const x of c.offers!) if (x.other_delta_points !== undefined) expect(html).toContain(`${esc(x.give)} → ${esc(x.get)}<span class="fa-label"> · costs them `);
     });
     test("a short list says why in one card line, without field names", () => {
       if (t.offers!.length >= 8) return;

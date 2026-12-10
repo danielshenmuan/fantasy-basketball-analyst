@@ -3,7 +3,7 @@ import { analyze, analyzeLeague, type AnalyzeInput } from "../src";
 import { scoreRoster, type Entry, type MoveEnv } from "../src/moves";
 import { weeklyTotals } from "../src/matchup";
 import type { SeasonAverages } from "../src/types";
-import { earlyBench, fixture, free, lateBench, mine, other, ref, snapshot, starters, sweetener, teamOf, EARLY } from "./daily-moves.fixture";
+import { earlyBench, fixture, free, lateBench, mine, nm, other, ref, snapshot, starters, sweetener, teamOf, EARLY } from "./daily-moves.fixture";
 
 /**
  * Issue #40: in a daily-lock league, trades and waivers are scored with the daily model. There is no fixed starter/bench line:
@@ -36,9 +36,14 @@ describe("trades in a daily-lock league (#40)", () => {
   test("roster spots matter in a daily league: a side over them drops its lowest-valued player, open spots get replacement-level players", () => {
     // 1-for-2 into a full roster: your lowest-valued player goes (an early-team bench player who never gets a counted slot),
     // so it scores like sending him back explicitly.
-    const over = trade(daily, [starters[9]!], [lateBench[3]!, sweetener]).you.delta_points;
-    const pkg = trade(daily, [starters[9]!, earlyBench[2]!], [lateBench[3]!, sweetener]).you.delta_points;
-    expect(Math.abs(over - pkg)).toBeLessThan(1);
+    // Which early bench player is lowest-valued depends on the ranking value's weights (issue #127), so read it from the output.
+    const overT = trade(daily, [starters[9]!], [lateBench[3]!, sweetener]);
+    const gone = overT.you.roster_rule!.dropped;
+    expect(gone).toHaveLength(1);
+    const cut = earlyBench.find((i) => nm(i) === gone[0]);
+    expect(cut).toBeDefined();
+    const pkg = trade(daily, [starters[9]!, cut!], [lateBench[3]!, sweetener]).you.delta_points;
+    expect(Math.abs(overT.you.delta_points - pkg)).toBeLessThan(1);
     // 2-for-1: the open spot is filled by a replacement-level player, not left empty.
     const under = trade(daily, [starters[9]!, earlyBench[2]!], [lateBench[3]!]).you.delta_points;
     const core = trade(daily, [starters[9]!], [lateBench[3]!]).you.delta_points;
@@ -96,18 +101,19 @@ describe("waivers in a daily-lock league (#40)", () => {
 });
 
 describe("weekly-lock leagues are unchanged (#40)", () => {
-  // Numbers produced by the engine before #40 (same inputs, same seed).
+  // Numbers produced by the engine before #40 (same inputs, same seed); re-pinned for issue #127 (measured weights move the
+  // ranking value, so the simulated typical opponents and the candidate order). Custom and points leagues did not move.
   const give = [ref(starters[9]!), ref(earlyBench[0]!)], get = [ref(lateBench[3]!), ref(lateBench[4]!)];
   for (const lock of ["weekly", undefined] as const) {
     const league = { teams: 14, roster_spots: 13, ...(lock ? { lineup_lock: lock } : {}) };
     test(`lineup_lock ${lock ?? "omitted"}: trade and waiver numbers are exactly as before`, () => {
       const tr = analyze({ league, roster: mine.map(ref), trade: { weeks: W, lineup_slots: 10, give, get, other_roster: other.map(ref) } }, snapshot).trade!;
-      expect([tr.you.before_week_win_pct, tr.you.after_week_win_pct, tr.you.delta_points]).toEqual([33, 35, 2.4]);
-      expect([tr.other_team!.before_week_win_pct, tr.other_team!.after_week_win_pct, tr.other_team!.delta_points]).toEqual([89, 89, 0]);
+      expect([tr.you.before_week_win_pct, tr.you.after_week_win_pct, tr.you.delta_points]).toEqual([32, 33, 1.1]);
+      expect([tr.other_team!.before_week_win_pct, tr.other_team!.after_week_win_pct, tr.other_team!.delta_points]).toEqual([88, 88, 0]);
       const wv = analyze({ league, roster: mine.map(ref), waiver: { weeks: W, lineup_slots: 10, candidates: free.map(ref), adds_left: 2 } }, snapshot).waiver!;
-      expect(wv.baseline_week_win_pct).toBe(33);
-      expect(wv.moves.map((m) => m.delta_points)).toEqual([1.8, 1.8, 1.1, 0.9, 0.4, 0.2]);
-      expect([wv.best_use_of_adds!.week_win_pct, wv.best_use_of_adds!.delta_points]).toEqual([36, 3.4]);
+      expect(wv.baseline_week_win_pct).toBe(32);
+      expect(wv.moves.map((m) => m.delta_points)).toEqual([2.8, 1.4, 1.4, 0.9, 0.2]);
+      expect([wv.best_use_of_adds!.week_win_pct, wv.best_use_of_adds!.delta_points]).toEqual([37, 4.7]);
       const one = { weeks: W, lineup_slots: 10, give: [ref(starters[9]!)], get: [ref(lateBench[3]!)], other_roster: other.map(ref) };
       const cu = (analyzeLeague({ league: { ...league, categories: CUSTOM }, roster: mine.map(ref), trade: one }, snapshot) as any).trade;
       expect([cu.you.delta_points, cu.other_team.delta_points]).toEqual([0, 0]);

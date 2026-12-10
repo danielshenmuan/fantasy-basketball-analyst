@@ -66,8 +66,9 @@ const G = plain.offers![0]!.get;
 const S3: Snapshot = { ...S2, players: S2.players.map((p) => (p.name === G ? { ...p, seasons: [{ ...p.seasons[0]!, gp: 1, mpg: 13 }, ...p.seasons.slice(1)] } : p)) };
 
 describe("trade search holds out a low-confidence player you would get (issue #60)", () => {
-  const held = runS(S3, {});
-  const incl = runS(S3, { include_low_confidence: true });
+  // top 10: with measured weights (issue #127) more swaps of similar size reach the list, and his can rank below 5th.
+  const held = runS(S3, { top: 10 });
+  const incl = runS(S3, { include_low_confidence: true, top: 10 });
   const note = (t: TradeOutput) => t.players_basis![G]!;
   test("the season is under way and he has 1 game: low confidence, flagged", () => {
     expect(plain.near_misses?.some((x) => x.reason === "low_confidence") ?? false).toBe(false);
@@ -83,7 +84,9 @@ describe("trade search holds out a low-confidence player you would get (issue #6
     expect(his.low_confidence).toEqual([NOTE()]);
     expect(incl.offers!.filter((x) => x.get !== G).every((x) => x.low_confidence === undefined)).toBe(true);
     expect(incl.near_misses?.some((x) => x.reason === "low_confidence") ?? false).toBe(false);
-    expect(incl.card!.notes).toContain(`${NOTE()}.`);
+    // The card shows the first few offers; the flag is on the card when his offer is among them.
+    const onCard = incl.card!.offers!.some((x) => x.get === G);
+    expect(incl.card!.notes.includes(`${NOTE()}.`)).toBe(onCard);
   });
   test("by default it is not an offer: listed apart with the reason, one line for him, and the card says why", () => {
     expect(held.offers!.some((x) => x.get === G)).toBe(false);
