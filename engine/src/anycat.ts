@@ -130,6 +130,8 @@ const defOf = (code: string): CategoryDef => {
   if (!d) throw new Error(`unknown category ${code}`);
   return d;
 };
+/** A category's definition (its base-stat sums and whether lower wins). Draft help's measured weights read it (ANA-11). */
+export const categoryDefinition = (code: string): CategoryDef => defOf(code);
 /** True when a lower total wins the category (turnovers, fouls). */
 export const isLowerCategory = (code: string): boolean => Boolean(defOf(code).lower);
 /** The value of a category for a set of base totals. */

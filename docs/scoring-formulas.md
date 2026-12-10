@@ -7,6 +7,7 @@ Nothing on this page changes a formula. Terms are defined in [GLOSSARY.md](../GL
 | Score | Question it answers | Unit | Yardstick (mean / std) | TO weight | Lives in |
 |---|---|---|---|---|---|
 | **Ranking value** | How good is this player for a team in this league? | per-game averages (season or form estimate) | the league's rosterable pool, blended across seasons | 1 | analyst `engine/src/fantasyValue.ts` (`categoryZ`), `baseline.ts`, `analyze.ts` |
+| **Measured value** (draft help) | Which available player should I draft for an H2H league? | per-game averages | ranking value's yardstick for the league | measured weight | analyst `engine/src/draft.ts` (`measuredWeights`) |
 | **Player rankings** (nightly table) | Who are the top players season-to-date and over the last 7 / 14 / 30 days? | per-game averages in the window | ranking value's yardstick for a default 12 x 13 league | 1 | nba_api `jobs/rankings.py` -> `rankings.json`, BigQuery `nba_data.player_rankings` |
 | **Headline Fantasy Value** | One league-agnostic number for a player | per-game averages | whatever baseline the caller passes | 0.2 | analyst `fantasyValue()` (default options) |
 | **Fantasy score** (`z_score`) | How good was this one game? | one box score | fixed constants | 0.2 | nba_api `jobs/espn_ingest.py` (`add_zscores`), column `z_score` in `player_daily_game_stats_espn` / `v_player_daily_game_stats` |
@@ -40,6 +41,17 @@ Every score starts from a z-score per category: z = (value - mean) / std. The ni
 **Value** = sum of the nine z-scores, **every weight 1** (turnovers in full, as a standard nine-category league scores them). See `analyze.ts` (`value: CATEGORIES.reduce(... + z[c])`) and `assess.ts`.
 
 **What it is computed on.** A player's estimated per-game averages: last seasons and current form, per [ADR 0004](adr/0004-current-form-basis.md) and [recent-form.md](recent-form.md). Leagues with another category list use the same method over their own categories (`anycat.ts`, [ADR 0001](adr/0001-any-category-engine.md)); points leagues use the league's own point values instead.
+
+## 1b. Measured value (draft help, ADR 0005)
+
+**Purpose.** Draft help's shortlist order in head-to-head category leagues ([ADR 0005](adr/0005-draft-help.md), [draft-help.md](draft-help.md)). The same per-category z-scores as the ranking value, but each category is weighted by how much of a weekly gap in it is skill rather than luck:
+
+```
+weight(c) = spread(c) / sqrt(spread(c)^2 + luck(c)^2),   then divided by the largest weight (strongest category = 1)
+measured value = sum over categories of weight(c) x z(c)
+```
+
+spread = the league baseline's between-player std; luck = the engine's measured weekly base-stat luck for a typical team (13 average pool players, 3.4 games each), brought to per player per game (`measuredWeights`, `engine/src/draft.ts`). Points leagues use fantasy points per game instead. The output also gives the **plain value** (equal weights, the ranking value / nightly rankings method), which the simulated leaguemates draft by. `rankings.json` stays plain value.
 
 ## 2. Player rankings (nightly table, nba_api PR 76)
 
@@ -155,5 +167,5 @@ Lowest first. **Filters** (`/v1/daily_leaders?mode=worst&rank_by=cold`; values f
 
 - They differ in the two ways above that matter most: the **baseline** (league pool, blended, vs fixed constants) and the **turnover weight** (1 vs 0.2).
 - The nightly player rankings table (section 2) now gives a stored, per-window ranking value. It could serve the "how good is this player lately" question the per-game fantasy score is often used for.
-- Backtest (Dec 2026, [Our ranking vs DURANT](https://claude.ai/artifact/UaLgCdB3i9xQ9GLNt6MMjM); script in the project files, `analysis/durant-backtest/`): list accuracy is about a tie with DURANT (rank correlation ~0.69 vs 0.68), but in a simulated H2H draft our equal-weight z-sum wins 44% of matchups vs DURANT 52%. Equal weights with full turnover weight overvalue low-volume specialists. **Measured category weights** (luck-adjusted, from the engine's measured weekly luck) beat equal z-score weights for H2H drafting by about 12 points in all 3 seasons tested. Recommended for draft help (#11) and H2H ranking value; not yet adopted.
+- Backtest (Dec 2026, [Our ranking vs DURANT](https://claude.ai/artifact/UaLgCdB3i9xQ9GLNt6MMjM); script in the project files, `analysis/durant-backtest/`): list accuracy is about a tie with DURANT (rank correlation ~0.69 vs 0.68), but in a simulated H2H draft our equal-weight z-sum wins 44% of matchups vs DURANT 52%. Equal weights with full turnover weight overvalue low-volume specialists. **Measured category weights** (luck-adjusted, from the engine's measured weekly luck) beat equal z-score weights for H2H drafting by about 12 points in all 3 seasons tested. Draft help now uses them (section 1b, ADR 0005); the ranking value, nightly rankings and fantasy score do not.
 - Any change to the engine's baseline or z code also needs the rankings golden regenerated (`tools/test_rankings.py` in nba_api).
