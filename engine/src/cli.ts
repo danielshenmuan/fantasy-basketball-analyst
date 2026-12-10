@@ -17,6 +17,8 @@ const USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--in
 Reads a request as JSON from --input or stdin:
   {"league":{"teams":12,"roster_spots":13},"roster":[{"name":"Nikola Jokic"},{"name":"Max Strus","status":"IL"}]}
 Prints the team assessment as JSON.
+A request with "draft" is draft help (snake drafts, head-to-head categories or points):
+  {"league":{"teams":12,"roster_spots":13},"draft":{"my_slot":5,"picks":["Nikola Jokic","..."]}}
   --card-html <file>  also write the matchup card (an HTML fragment) to <file>, when the request has a matchup.
   --lineup-card-html <file>  also write the daily lineup card (an HTML fragment) to <file>, when the matchup has a daily section.
   --team-card-html <file>  also write the team-check card (an HTML fragment) to <file>.

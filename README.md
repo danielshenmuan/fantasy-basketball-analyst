@@ -4,7 +4,7 @@ A free, open-source fantasy basketball analyst for AI agents (ChatGPT, Claude, a
 
 It turns your league's rosters into plain answers: where your team is strong and weak in each category, who to pick up, and what trades make sense. Your agent reads your league; this project supplies the numbers and the method.
 
-**Status:** works for head-to-head category, head-to-head points and roto leagues. The engine, the data file (published nightly) and seven read-only skills exist as one Claude plugin. Draft help is not built. To try the plugin: `/plugin marketplace add danielshenmuan/fantasy-basketball-analyst`, then install `fantasy-basketball-analyst`.
+**Status:** works for head-to-head category, head-to-head points and roto leagues. The engine, the data file (published nightly) and eight read-only skills exist as one Claude plugin, including draft help for snake drafts (back-tested on past seasons; not yet used in a real draft). To try the plugin: `/plugin marketplace add danielshenmuan/fantasy-basketball-analyst`, then install `fantasy-basketball-analyst`.
 
 ## Supported league formats
 
@@ -21,6 +21,7 @@ It turns your league's rosters into plain answers: where your team is strong and
 - **`waiver`**: ranks each pickup (with its best drop) by how much it changes your weekly win chance, or in roto your expected final points. Respects your add limit and IL slots.
 - **`trade`**: scores a trade by how it changes your weekly win chance (and the other team's, when their roster is known), and can search one-for-one offers. In roto: the change in expected final points for both sides.
 - **`outlook`**: rest of season and playoffs for head-to-head leagues. Projected wins, playoff chance, seed chances and title chance, and how a move changes them.
+- **`draft`**: live snake-draft help for head-to-head category and points leagues. At your pick, ranks the best available players by how much each raises your season-long week win chance, measured by finishing the rest of the draft many times with each one on your roster. See [docs/draft-help.md](docs/draft-help.md).
 
 Every number is measured: a move's value is the difference between two simulations. The skills add no advice that was not measured.
 
@@ -32,7 +33,7 @@ Every number is measured: a move's value is the difference between two simulatio
 
 ## Not built yet
 
-- **Draft help** (issue #11): designed, not built.
+- **Draft help for roto, auction and keeper drafts.** Snake drafts in head-to-head leagues only (ADR 0005). Draft help has not yet been used in a real draft; that check waits for the next season's drafts (issue #11).
 - **NBA Cup games with teams still TBD** (issue #8): knockout games whose teams are not decided yet have no team in the schedule, so some teams' game counts for that week may be low. The output warns (`schedule_incomplete`); the counts fill in once a source names the teams.
 
 ## Layout
