@@ -19,3 +19,8 @@ Terms used in the engine, skills and docs. Plain meanings; the method lives in [
 - **Outlook**: the rest of the season played out many times from each week's win chance, with standings and the playoff bracket applied; the roster is held as it stands.
 - **Snapshot**: the nightly public file (`snapshot.json`) of per-game averages, teams and the four-week schedule that the skills read.
 - **Typical opponent**: a team from a simulated snake draft of a league of the same size and category list.
+- **Ranking value**: a player's value in the engine: the sum of his nine category z-scores, every weight 1 (turnovers negated, in full), against the league's rosterable pool (top teams x roster spots by minutes, blended between seasons). Orders lineups, waivers, trades and the team check. Formula: [docs/scoring-formulas.md](docs/scoring-formulas.md).
+- **Player rankings**: the nightly stored ranking value for a default 12-team, 13-spot league, season to date and last 7 / 14 / 30 days (`rankings.json`, BigQuery `nba_data.player_rankings`).
+- **Fantasy Value / fantasy score**: the league-agnostic headline number with turnovers at 0.2. As `z_score` on each game row in the data it is one game's value on fixed constants, not on the league's pool, so it is not the same number as the ranking value.
+- **Social score**: the fantasy score with steals, blocks and threes at half weight; ranks the 爆氣榜 and every social post. Internal only.
+- **Cold score**: the score that ranks the 爆胎榜: assists, steals, blocks and threes count less, FG% (x1.5), turnovers (-0.5) and fouls above 3 count more. Players with a standout stat (15+ points, 8+ rebounds or 6+ assists) are left out.
