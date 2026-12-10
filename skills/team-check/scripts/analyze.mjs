@@ -4309,9 +4309,23 @@ function typicalOpponentDays(input, snapshot, start, gamesFor, length) {
 
 // src/gtd.ts
 var GTD_GAP = 0.2;
+var GTD_POINTS_GAP = 2;
 var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY"]);
+var isPoints = (o) => o.expected_points !== undefined || o.daily?.likely_final.expected_points !== undefined;
+function weekWinPct(o) {
+  if (!isPoints(o))
+    return;
+  return o.daily ? o.daily.baseline_week_win_pct : o.week_win_pct;
+}
+function measureOf(o) {
+  const w = weekWinPct(o);
+  if (w !== undefined)
+    return { measure: "week_win_pct", value: w };
+  const e = expectedWins(o);
+  return e === undefined ? undefined : { measure: "categories", value: e };
+}
 function expectedWins(o) {
-  if (o.expected_points !== undefined || o.daily?.likely_final.expected_points)
+  if (isPoints(o))
     return;
   const each = o.daily ? o.daily.each_category : o.each_category;
   if (each)
@@ -4322,9 +4336,11 @@ function expectedWins(o) {
 function gtdChecks(c) {
   if (!c.weekStart)
     return [];
-  const plays = expectedWins(c.base);
-  if (plays === undefined)
+  const base = measureOf(c.base);
+  if (!base)
     return [];
+  const { measure, value: plays } = base;
+  const points = measure === "week_win_pct";
   const out = [];
   for (const r of c.roster) {
     const tag = r.injury?.trim().toUpperCase();
@@ -4340,11 +4356,11 @@ function gtdChecks(c) {
     if (!date)
       continue;
     const alt = c.sitting(hit.player.name, date);
-    const sits = expectedWins(alt);
+    const sits = measureOf(alt)?.value;
     if (sits === undefined)
       continue;
     const gap = plays - sits;
-    const show = gap >= GTD_GAP - 0.000000001;
+    const show = gap >= (points ? GTD_POINTS_GAP : GTD_GAP) - 0.000000001;
     let backup;
     if (c.daily && c.base.daily && alt.daily) {
       const b = c.base.daily.lineup_by_day.find((x) => x.date === date), a = alt.daily.lineup_by_day.find((x) => x.date === date);
@@ -4355,10 +4371,10 @@ function gtdChecks(c) {
     }
     const short = hit.player.name;
     const lines = [
-      ...show ? [`${short} ${tag}: ${plays.toFixed(2)} if he plays, ${sits.toFixed(2)} if he sits.`] : [],
+      ...show ? [points ? `${short} ${tag}: ${plays}% if he plays, ${sits}% if he sits.` : `${short} ${tag}: ${plays.toFixed(2)} if he plays, ${sits.toFixed(2)} if he sits.`] : [],
       ...backup ? [`If ${short} is ruled out, start ${backup}.`] : []
     ];
-    out.push({ name: hit.player.name, tag, date, plays: Math.round(plays * 100) / 100, sits: Math.round(sits * 100) / 100, show_both: show, ...backup ? { backup } : {}, lines });
+    out.push({ name: hit.player.name, tag, measure, date, plays: Math.round(plays * 100) / 100, sits: Math.round(sits * 100) / 100, show_both: show, ...backup ? { backup } : {}, lines });
   }
   return out;
 }
@@ -5354,7 +5370,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     assumptions,
     players_basis: playersBasis([input.roster, m.opponent, m.daily?.stream?.candidates], snapshot, estimated)
   };
-  const gtd = gtdOff || weights ? [] : gtdChecks({
+  const gtd = gtdOff ? [] : gtdChecks({
     roster: input.roster,
     snapshot,
     asOf: ctx.asOf,
