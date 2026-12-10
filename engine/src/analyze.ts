@@ -1051,7 +1051,7 @@ function nineSoFar(sf: NonNullable<MatchupInput["so_far"]>, notes: string[], car
   const unknown = new Set<string>();
   const label = { you: "your side", opponent: "the opponent" } as const;
   const side = (x: BankedStats | undefined, w: "you" | "opponent"): BankedStats => {
-    if (!x || typeof x !== "object") return x as BankedStats;
+    if (!x || typeof x !== "object") return x as unknown as BankedStats;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(x)) if (NINE_SO_FAR_KEYS.has(k)) out[k] = v;
     for (const [k, v] of Object.entries(x)) {
@@ -1141,16 +1141,16 @@ function runMatchup(
     ...(input.il_returns ? { ilReturns: roster_spots, weekOf: weekStart } : {}),
   };
   const toWeekly = (s: SideResult) => s.chosen.map((x) => ({ averages: x.entry.averages, games: countedGames(x), value: x.entry.value, positions: x.positions }));
-  const weeklyOf = (list: PlayerRef[], label: string, side: "you" | "opponent"): { totals: WeeklyTotals; remaining: WeeklyTotals; share: number; names: NameResult[]; rows: PlayerGames[]; res: SideResult; banked?: BankedStats } => {
+  const weeklyOf = (list: PlayerRef[], label: string, side: "you" | "opponent"): { totals: WeeklyTotals; remaining: WeeklyTotals; share: number; names: NameResult[]; rows: PlayerGames[]; res: SideResult; banked?: BankedStats & WeeklyTotals } => {
     const res = resolveSide(list, label, side, { ...ctx, ...(side === "you" && m.lineup ? { lineup: m.lineup } : {}) });
     const players = toWeekly(res);
     const totals = weeklyTotals(players, res.slots);
     if (!sf) return { totals, remaining: totals, share: 1, names: res.names, rows: res.playerRows, res };
     const given = side === "you" ? sf.you : sf.opponent;
-    const bankedOf = (playedGames: (x: SideResult["chosen"][number]) => number): BankedStats => {
+    const bankedOf = (playedGames: (x: SideResult["chosen"][number]) => number): BankedStats & WeeklyTotals => {
       const pl = weeklyTotals(res.chosen.map((x, i) => ({ ...players[i]!, games: playedGames(x) })), res.slots);
       const { fg_pct: _a, ft_pct: _b, ...rest } = given;
-      return { ...rest, ...bankedShooting(given, pl) } as BankedStats;
+      return { ...rest, ...bankedShooting(given, pl) } as BankedStats & WeeklyTotals;
     };
     if (!sf.games_left) return { totals, remaining: scaledTotals(totals, sf.remaining_share!), share: sf.remaining_share!, names: res.names, rows: res.playerRows, res, banked: bankedOf((x) => countedGames(x) * (1 - sf.remaining_share!)) };
     // Each player's remaining games are his own team games left. The lineup is the one that counts, as in weeklyTotals.
@@ -2025,7 +2025,7 @@ export function inheritRefs(list: PlayerRef[], roster: PlayerRef[], snapshot: Sn
     const m = i >= 0 ? roster[i]! : undefined;
     if (!m) return r;
     const out: PlayerRef = { ...r };
-    for (const k of ["injury", "status", "return_date", "positions", "rank", "pct_rostered"] as const) if (out[k] === undefined && m[k] !== undefined) (out as Record<string, unknown>)[k] = m[k];
+    for (const k of ["injury", "status", "return_date", "positions", "rank", "pct_rostered"] as const) if (out[k] === undefined && m[k] !== undefined) (out as unknown as Record<string, unknown>)[k] = m[k];
     return out;
   });
 }

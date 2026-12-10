@@ -6,8 +6,13 @@
   "main": "src/index.ts",
   "scripts": {
     "test": "bun test",
-    "build": "bun build src/cli.ts --target=node --outfile=../skills/team-check/scripts/analyze.mjs"
+    "build": "bun build src/cli.ts --target=node --outfile=../skills/team-check/scripts/analyze.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.src.json"
   },
   "license": "MIT",
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "bun-types": "^1.4.5",
+    "typescript": "^5"
+  }
 }

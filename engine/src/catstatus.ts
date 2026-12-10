@@ -224,7 +224,7 @@ export function expectedOver(a: import("./types").SeasonAverages, games: number,
     if (k === undefined) { Object.assign(out, expectedOverAny(a, games, c)); continue; }
     if (k === "fg") { const fga = a.fga * games, fgm = (a.fgm ?? a.fga * a.fg_pct) * games; out["FG%"] = r1(fga > 0 ? (fgm / fga) * 100 : 0); out.FGA = r1(fga); }
     else if (k === "ft") { const fta = a.fta * games, ftm = (a.ftm ?? a.fta * a.ft_pct) * games; out["FT%"] = r1(fta > 0 ? (ftm / fta) * 100 : 0); out.FTA = r1(fta); }
-    else out[c] = r1(({ pts: a.pts, reb: a.reb, ast: a.ast, stl: a.stl, blk: a.blk, fg3m: a.fg3m, tov: a.turnovers } as const)[k] * games);
+    else out[c] = r1(({ pts: a.pts, reb: a.reb, ast: a.ast, stl: a.stl, blk: a.blk, fg3m: a.fg3m, tov: a.turnovers } as const)[k as "pts" | "reb" | "ast" | "stl" | "blk" | "fg3m" | "tov"] * games);
   }
   return out;
 }
@@ -236,7 +236,7 @@ export interface DecidedLine { category: string; gap: number; decided_for: "you"
 export const decidedLines = (s?: CategoryStatus[]): DecidedLine[] =>
   (s ?? []).filter((x) => x.status === "decided").map((x) => ({ category: x.category, gap: x.gap, decided_for: x.decided_for! }));
 /** The live gap in each category still in play or swing, in the card's order. */
-export const liveGaps = (s?: CategoryStatus[]) => (s ?? []).filter((x) => x.status !== "decided").map((x) => ({ category: x.category, gap: x.gap, status: x.status }));
+export const liveGaps = (s?: CategoryStatus[]) => (s ?? []).flatMap((x) => (x.status === "decided" ? [] : [{ category: x.category, gap: x.gap, status: x.status }]));
 
 /**
  * The categories a pick moves most (issue #47): the largest change first, then up to `max - 1` more of 1 point or more; decided

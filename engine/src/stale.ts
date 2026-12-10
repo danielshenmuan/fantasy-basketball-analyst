@@ -28,11 +28,11 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export const bundledNote = (generatedAt: string) => `Offline copy of the data, from ${MONTHS[Number(generatedAt.slice(5, 7)) - 1]} ${Number(generatedAt.slice(8, 10))}.`;
 
 type Card = { notes?: string[] };
-type Out = Record<string, unknown> & { warnings?: string[]; stale_data?: { days_old: number }; snapshot?: { generated_at: string; source?: "bundled" } };
+type Out = object & { warnings?: string[]; stale_data?: { days_old: number }; snapshot?: { generated_at: string; source?: "bundled" } };
 
 /** Every card in an output: team, standings, matchup (with its lineup and streaming cards), waiver (and its streaming card), trade, outlook. */
 export function cardsOf(out: Out): Card[] {
-  const o = out as Record<string, Record<string, Card | undefined> | Card | undefined>;
+  const o = out as unknown as Record<string, Record<string, Card | undefined> | Card | undefined>;
   const sub = (k: string, ...names: string[]) => names.map((n) => (o[k] as Record<string, Card | undefined> | undefined)?.[n]);
   return [o.team_card as Card | undefined, o.standings_card as Card | undefined, ...sub("matchup", "card", "lineup_card", "streaming_card"),
     ...sub("waiver", "card", "streaming_card"), ...sub("trade", "card"), ...sub("outlook", "card")].filter((c): c is Card => Boolean(c));

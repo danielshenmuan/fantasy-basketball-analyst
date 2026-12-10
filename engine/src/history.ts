@@ -52,7 +52,7 @@ export function estimateAverages(
     const s = h.seasons.find((x) => x.season === label);
     if (!s || !(s.gp > 0)) return;
     const w = r * Math.min(s.gp, cap);
-    for (const f of FIELDS) acc[f] += w * s.averages[f];
+    for (const f of FIELDS) acc[f] += w * s.averages[f]!;
     for (const f of MADE) {
       const v = f === "min" ? (s.mpg > 0 ? s.mpg : undefined) : s.averages[f];
       if (typeof v === "number") { made[f].acc += w * v; made[f].w += w; }
