@@ -21,7 +21,9 @@ const run = (move: unknown, roster: AnalyzeInput["roster"] = [...mine.map(ref), 
 } as AnalyzeInput, snapshot).outlook!;
 
 describe("#77 received OUT player with no date", () => {
-  const o = run({ give: [nm(starters[9]!)], get: [{ name: nm(free[0]!), injury: "OUT" }] });
+  // A bench player for the best free agent (issue #127: with measured weights, starters[9] for him gains too little for
+  // a month out to stay positive, so give the roster's last bench player).
+  const o = run({ give: [nm(mine[12]!)], get: [{ name: nm(free[0]!), injury: "OUT" }] });
   test("your own OUT players and the received one are separate scenarios", () => {
     expect(o.out_no_date!.players).toEqual([nm(free[1]!), nm(free[2]!)]);
     expect(o.move!.if_out_a_month!.players).toEqual([nm(free[0]!)]);

@@ -1,5 +1,6 @@
 import { LUCK_REFERENCE_SLOTS, luckScale, DEFAULT_WEEKS, dayPicker, draftLeagues, EachTally, type EachCategory, type EachCategoryResult } from "./matchup";
 import { periodLuck } from "./period";
+import { fvWeight } from "./scoring";
 import { BASE_LUCK_CORRELATION, BASE_LUCK_SHARE, LUCK_STATS, type LuckStat } from "./lucktable";
 import { pickLineup, type Slots } from "./lineup";
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
@@ -207,13 +208,13 @@ export function buildAnyBaseline(pool: { base: PlayerBase; gp: number; mpg: numb
   return out;
 }
 
-/** A player's ranking value: the sum of his category scores, higher always better (lower-is-better categories flipped). */
+/** A player's Fantasy Value in this league: the sum of weight x category score (FV weights, scoring.ts), higher always better. */
 export function anyValue(base: PlayerBase, codes: string[], bl: Baseline): number {
   let v = 0;
   for (const c of codes) {
     const d = defOf(c), b = bl[c]!;
     const z = d.den ? (lin(d.num, base) - b.ratio! * lin(d.den, base)) / b.std : (lin(d.num, base) - b.mean) / b.std;
-    v += d.lower ? -z : z;
+    v += fvWeight(c) * (d.lower ? -z : z); // Fantasy Value weights (issue #127); 1 outside the standard nine
   }
   return v;
 }

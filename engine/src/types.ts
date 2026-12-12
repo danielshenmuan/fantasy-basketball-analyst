@@ -54,16 +54,6 @@ export interface LeagueBaselines {
   };
 }
 
-/** Category weights. 1 = counts fully, 0 = not scored / punted. Omitted categories use the default. */
-export type CategoryWeights = Partial<Record<Category, number>>;
-
-export interface FantasyValueOptions {
-  /** Per-category weights, e.g. a league that does not score TO, or a user punting FT%. */
-  weights?: CategoryWeights;
-  /** Shorthand for weights.TO. Ignored if weights.TO is given. */
-  toWeight?: number;
-}
-
 export interface CategoryValue {
   /**
    * Standardised score where HIGHER IS ALWAYS BETTER, in every category. For turnovers the sign is already

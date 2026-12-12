@@ -1,3 +1,5 @@
+import { leagueBaseline } from "./baseline";
+import { fantasyValueOf } from "./scoring";
 import { analyzeAny, type AnyAnalyzeOutput } from "./analyzeAny";
 import { draftHelp, type DraftInput } from "./draft";
 import { markStale } from "./stale";
@@ -850,31 +852,16 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const reference = input.reference ?? snapshot.reference_season;
   const { teams, roster_spots } = input.league;
 
-  const poolOf = (season: string): PlayerSeason[] => {
-    const out: PlayerSeason[] = [];
-    for (const p of snapshot.players) {
-      const s = p.seasons.find((x) => x.season === season);
-      if (s && s.mpg > 0 && s.gp > 0) out.push({ player_id: p.id, name: p.name, gp: s.gp, mpg: s.mpg, averages: s.averages });
-    }
-    return out;
-  };
-  const pool = poolOf(reference);
-  if (pool.length < teams * roster_spots) throw new Error(`snapshot has only ${pool.length} players for ${reference}; need at least ${teams * roster_spots}`);
-  let baseline = buildBaseline(pool, teams * roster_spots);
-
-  // D1: blend in the season in progress, w = g / (g + 40). The baseline is the only thing blended; players are still
-  // valued from their history (a separate decision), so only the yardstick moves with the season.
-  const currentSeason = seasonLabel(startYear(reference) + 1);
-  const currentPool = poolOf(currentSeason);
-  const teamGames = input.team_games ?? currentPool.reduce((m, p) => Math.max(m, p.gp), 0);
-  const w = currentPool.length >= teams * roster_spots ? blendWeight(teamGames) : 0;
-  if (w > 0) baseline = blendBaselines(baseline, buildBaseline(currentPool, teams * roster_spots), w);
+  // The league baseline (M2 pool, D1 season blend) lives in baseline.ts so the nba_api rankings use the same one (issue #127).
+  const lb = leagueBaseline(snapshot, teams * roster_spots, reference, input.team_games);
+  const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
+  let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
   const sim: SimPlayer[] = pool.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
-      id: p.player_id, z, total: CATEGORIES.reduce((t, c) => t + z[c], 0),
+      id: p.player_id, z, total: fantasyValueOf(z), // Fantasy Value (issue #127)
       shots: { fgm: a.fgm ?? a.fga * a.fg_pct, fga: a.fga, ftm: a.ftm ?? a.fta * a.ft_pct, fta: a.fta },
     };
   });
@@ -1354,7 +1341,7 @@ function estimatePlayers(snapshot: Snapshot, reference: string, currentSeason: s
     const e = estimateForm(p, { reference, current: currentSeason, horizon, recent, seasonGames });
     if (!e.averages) continue;
     const z = categoryZ(e.averages, baseline);
-    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: CATEGORIES.reduce((t, c) => t + z[c], 0), confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) });
+    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: fantasyValueOf(z), confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) });
   }
   return out;
 }

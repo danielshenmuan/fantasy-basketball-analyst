@@ -1,4 +1,6 @@
 import type { LeagueBaselines, PlayerSeason } from "./types";
+import type { Snapshot } from "./snapshot";
+import { seasonLabel, startYear } from "./history";
 import { shootingPct } from "./shooting";
 
 /** Population standard deviation. */
@@ -56,4 +58,31 @@ export function blendBaselines(last: LeagueBaselines, current: LeagueBaselines, 
   const mix = <T extends Record<string, number>>(a: T, b: T): T =>
     Object.fromEntries(Object.keys(a).map((k) => [k, (1 - w) * a[k]! + w * b[k]!])) as T;
   return { means: mix(last.means, current.means), stds: mix(last.stds, current.stds) };
+}
+
+/** Every player with a line in `season` (minutes and games > 0), as a PlayerSeason. */
+export function seasonPool(snapshot: Snapshot, season: string): PlayerSeason[] {
+  const out: PlayerSeason[] = [];
+  for (const p of snapshot.players) {
+    const s = p.seasons.find((x) => x.season === season);
+    if (s && s.mpg > 0 && s.gp > 0) out.push({ player_id: p.id, name: p.name, gp: s.gp, mpg: s.mpg, averages: s.averages });
+  }
+  return out;
+}
+
+/**
+ * The league baseline every analysis uses: the reference season's top `poolSize` players by minutes (M2), blended with
+ * the season in progress at w = g / (g + 40) (D1) once it has a full pool. `teamGames` defaults to the most games
+ * any player has this season. Shared by analyze() and rank.ts (the per-game fantasy score's yardstick), issue #127.
+ */
+export function leagueBaseline(snapshot: Snapshot, poolSize: number, reference: string = snapshot.reference_season, teamGamesIn?: number) {
+  const pool = seasonPool(snapshot, reference);
+  if (pool.length < poolSize) throw new Error(`snapshot has only ${pool.length} players for ${reference}; need at least ${poolSize}`);
+  let baseline = buildBaseline(pool, poolSize);
+  const currentSeason = seasonLabel(startYear(reference) + 1);
+  const currentPool = seasonPool(snapshot, currentSeason);
+  const teamGames = teamGamesIn ?? currentPool.reduce((m, p) => Math.max(m, p.gp), 0);
+  const weightCurrent = currentPool.length >= poolSize ? blendWeight(teamGames) : 0;
+  if (weightCurrent > 0) baseline = blendBaselines(baseline, buildBaseline(currentPool, poolSize), weightCurrent);
+  return { baseline, pool, reference, currentSeason, currentPool, teamGames, weightCurrent };
 }
