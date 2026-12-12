@@ -1,5 +1,5 @@
 import { leagueBaseline } from "./baseline";
-import { rankingValue, weightsOf } from "./scoring";
+import { fantasyValueOf } from "./scoring";
 import { analyzeAny, type AnyAnalyzeOutput } from "./analyzeAny";
 import { draftHelp, type DraftInput } from "./draft";
 import { markStale } from "./stale";
@@ -857,12 +857,11 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
   let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
-  const weights = lb.weights; // issue #127: the one ranking value
   const sim: SimPlayer[] = pool.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
-      id: p.player_id, z, total: rankingValue(z, weights),
+      id: p.player_id, z, total: fantasyValueOf(z), // Fantasy Value (issue #127)
       shots: { fgm: a.fgm ?? a.fga * a.fg_pct, fga: a.fga, ftm: a.ftm ?? a.fta * a.ft_pct, fta: a.fta },
     };
   });
@@ -1342,7 +1341,7 @@ function estimatePlayers(snapshot: Snapshot, reference: string, currentSeason: s
     const e = estimateForm(p, { reference, current: currentSeason, horizon, recent, seasonGames });
     if (!e.averages) continue;
     const z = categoryZ(e.averages, baseline);
-    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: rankingValue(z, weightsOf(baseline)), confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) });
+    out.set(p.id, { id: p.id, name: p.name, averages: e.averages, team: p.team, value: fantasyValueOf(z), confidence: e.confidence, effectiveGames: e.effectiveGames, ...(e.basis ? { basis: e.basis } : {}) });
   }
   return out;
 }

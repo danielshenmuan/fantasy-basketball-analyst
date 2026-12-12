@@ -52,21 +52,6 @@ export interface LeagueBaselines {
     /** Std of (pct - league mean pct) x attempts: the denominator for the shooting-percentage "impact" z. */
     s_fg_imp: number; s_ft_imp: number;
   };
-  /**
-   * The measured category weights of the same pool (scoring.ts, issue #127), set by leagueBaseline. Absent on a bare
-   * baseline row (buildBaseline, the API's): scoring then uses FALLBACK_WEIGHTS.
-   */
-  weights?: Record<Category, number>;
-}
-
-/** Category weights. 1 = counts fully, 0 = not scored / punted. Omitted categories use the default. */
-export type CategoryWeights = Partial<Record<Category, number>>;
-
-export interface FantasyValueOptions {
-  /** Per-category weights, e.g. a league that does not score TO, or a user punting FT%. */
-  weights?: CategoryWeights;
-  /** Shorthand for weights.TO. Ignored if weights.TO is given. */
-  toWeight?: number;
 }
 
 export interface CategoryValue {

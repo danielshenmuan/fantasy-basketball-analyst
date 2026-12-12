@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { analyzeLeague } from "../src";
-import { draftHelp, draftValues, measuredWeights, snakeTeam, type DraftHelpOutput } from "../src/draft";
+import { draftHelp, draftValues, snakeTeam, type DraftHelpOutput } from "../src/draft";
+import { FV_WEIGHTS } from "../src/scoring";
 import type { Snapshot } from "../src/snapshot";
 
 /**
- * ANA-11 (issue #11): draft help. Shortlist by measured value, per-candidate simulated finish of the draft with common random
+ * ANA-11 (issue #11): draft help. Shortlist by Fantasy Value, per-candidate simulated finish of the draft with common random
  * numbers, score = season-long week win chance (expected categories in each-category leagues).
  */
 const snap = JSON.parse(readFileSync(new URL("../../skills/team-check/data/snapshot.json", import.meta.url), "utf8")) as Snapshot;
@@ -19,27 +20,25 @@ describe("ANA-11 draft help", () => {
     expect([0, 11, 12, 23, 24].map((k) => snakeTeam(k, 12))).toEqual([0, 11, 11, 0, 0]);
   });
 
-  test("measured weights: strongest category is 1, every weight in (0, 1], steals count less than points", () => {
-    const v = draftValues({ league }, snap);
-    const w = v.weights!;
-    expect(Math.max(...Object.values(w))).toBeCloseTo(1, 10);
-    for (const x of Object.values(w)) { expect(x).toBeGreaterThan(0); expect(x).toBeLessThanOrEqual(1); }
-    expect(w.STL!).toBeLessThan(w.PTS!);
-    expect(w["FG%"]!).toBeLessThan(w.PTS!);
+  test("weights are the Fantasy Value table (issue #127)", () => {
+    expect(draftValues({ league }, snap).weights).toEqual({ ...FV_WEIGHTS });
   });
 
-  test("measuredWeights works for a custom category list with double-doubles and a ratio", () => {
+  test("a custom category list: the table for the nine, 1 for the rest", () => {
     const v = draftValues({ league: { ...league, categories: ["Points", "Rebounds", "Assists", "Double-doubles", "A/T"] } }, snap);
-    expect(Object.keys(v.weights!)).toEqual(["PTS", "REB", "AST", "DD", "A/T"]);
-    for (const x of Object.values(v.weights!)) expect(Number.isFinite(x)).toBe(true);
-    expect(typeof measuredWeights).toBe("function");
+    expect(v.weights).toEqual({ PTS: 1, REB: 1, AST: 1, DD: 1, "A/T": 1 });
   }, 30000);
 
-  test("shortlist is the best available by measured value; drafted players are never candidates", () => {
+  test("Fantasy Ranking is Fantasy Value minus the worst weighted category", () => {
+    const v = draftValues({ league }, snap);
+    expect(v.players.some((p) => Math.abs(p.fv - p.fr) > 1e-9)).toBe(true);
+  }, 30000);
+
+  test("shortlist is the best available by Fantasy Value; drafted players are never candidates", () => {
     const o = run({});
     const v = draftValues({ league }, snap);
     const taken = new Set(FIRST4.map((n) => n.toLowerCase()));
-    const best = v.players.filter((p) => !taken.has(p.name.toLowerCase())).sort((a, b) => b.measured - a.measured).slice(0, 6).map((p) => p.name).sort();
+    const best = v.players.filter((p) => !taken.has(p.name.toLowerCase())).sort((a, b) => b.fv - a.fv).slice(0, 6).map((p) => p.name).sort();
     expect(o.candidates.map((c) => c.name).sort()).toEqual(best);
     for (const c of o.candidates) expect(taken.has(c.name.toLowerCase())).toBe(false);
   }, 30000);
@@ -73,7 +72,7 @@ describe("ANA-11 draft help", () => {
 
   test("the available list limits the candidates and its positions fill your slots", () => {
     const v = draftValues({ league }, snap);
-    const names = v.players.sort((a, b) => b.measured - a.measured).filter((p) => !FIRST4.includes(p.name)).slice(0, 200).map((p) => p.name);
+    const names = v.players.sort((a, b) => b.fv - a.fv).filter((p) => !FIRST4.includes(p.name)).slice(0, 200).map((p) => p.name);
     const available = names.map((name, i) => ({ name, positions: ["PG", "SG", "SF", "PF", "C"][i % 5] }));
     const lg = { ...league, slots: ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "UTIL", "UTIL"] };
     const o = run({ available: available.slice(3), my_positions: {} }, lg);
@@ -95,7 +94,7 @@ describe("ANA-11 draft help", () => {
     const p = run({}, { teams: 12, roster_spots: 13, scoring: { Points: 1, Rebounds: 1.2, Assists: 1.5, Steals: 3, Blocks: 3, Turnovers: -1 } });
     expect(p.scored_by).toBe("week_win_pct_points");
     expect(p.weights).toBeUndefined();
-    for (const c of p.candidates) expect(c.measured_value).toBe(c.plain_value);
+    for (const c of p.candidates) expect(c.fantasy_value).toBe(c.fantasy_ranking);
   }, 60000);
 
   test("analyzeLeague routes a request with `draft` to draft help, with no roster", () => {

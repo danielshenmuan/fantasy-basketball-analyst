@@ -102,18 +102,18 @@ describe("waivers in a daily-lock league (#40)", () => {
 
 describe("weekly-lock leagues are unchanged (#40)", () => {
   // Numbers produced by the engine before #40 (same inputs, same seed); re-pinned for issue #127 (measured weights move the
-  // ranking value, so the simulated typical opponents and the candidate order). Custom and points leagues did not move.
+  // Fantasy Value, so the simulated typical opponents and the candidate order). Custom and points leagues did not move.
   const give = [ref(starters[9]!), ref(earlyBench[0]!)], get = [ref(lateBench[3]!), ref(lateBench[4]!)];
   for (const lock of ["weekly", undefined] as const) {
     const league = { teams: 14, roster_spots: 13, ...(lock ? { lineup_lock: lock } : {}) };
     test(`lineup_lock ${lock ?? "omitted"}: trade and waiver numbers are exactly as before`, () => {
       const tr = analyze({ league, roster: mine.map(ref), trade: { weeks: W, lineup_slots: 10, give, get, other_roster: other.map(ref) } }, snapshot).trade!;
-      expect([tr.you.before_week_win_pct, tr.you.after_week_win_pct, tr.you.delta_points]).toEqual([32, 33, 1.1]);
+      expect([tr.you.before_week_win_pct, tr.you.after_week_win_pct, tr.you.delta_points]).toEqual([32, 36, 4]);
       expect([tr.other_team!.before_week_win_pct, tr.other_team!.after_week_win_pct, tr.other_team!.delta_points]).toEqual([88, 88, 0]);
       const wv = analyze({ league, roster: mine.map(ref), waiver: { weeks: W, lineup_slots: 10, candidates: free.map(ref), adds_left: 2 } }, snapshot).waiver!;
       expect(wv.baseline_week_win_pct).toBe(32);
-      expect(wv.moves.map((m) => m.delta_points)).toEqual([2.8, 1.4, 1.4, 0.9, 0.2]);
-      expect([wv.best_use_of_adds!.week_win_pct, wv.best_use_of_adds!.delta_points]).toEqual([37, 4.7]);
+      expect(wv.moves.map((m) => m.delta_points)).toEqual([2.2, 1.8, 1.2, 1.1, 0.7, 0.1, 0.1]);
+      expect([wv.best_use_of_adds!.week_win_pct, wv.best_use_of_adds!.delta_points]).toEqual([37, 4.9]);
       const one = { weeks: W, lineup_slots: 10, give: [ref(starters[9]!)], get: [ref(lateBench[3]!)], other_roster: other.map(ref) };
       const cu = (analyzeLeague({ league: { ...league, categories: CUSTOM }, roster: mine.map(ref), trade: one }, snapshot) as any).trade;
       expect([cu.you.delta_points, cu.other_team.delta_points]).toEqual([0, 0]);

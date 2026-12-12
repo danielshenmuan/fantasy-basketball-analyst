@@ -3,13 +3,12 @@ import { resolvePlayer } from "./snapshot";
 import { estimateForm, seasonGamesOf, splitsFor } from "./recent";
 import { seasonLabel, startYear } from "./history";
 import { DEFAULT_WEEK_GAMES, LUCK_REFERENCE_SLOTS, type EachCategory } from "./matchup";
-export { measuredWeights } from "./scoring";
 import {
   anyTotals, baseOf, buildAnyBaseline, categoryDefinition, isLowerCategory, neededStats, parseCategories, parseWeights, pointsOf,
   simulateAny, simulatePoints, STANDARD_NINE, untrackedScoring, type AnyPlayer, type AnyTotals, type Baseline, type BaseKey,
   type PlayerBase, type Weights,
 } from "./anycat";
-import { measuredWeights } from "./scoring";
+import { fvWeight, minusOne } from "./scoring";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
 import { formatOf } from "./eachcat";
@@ -18,12 +17,11 @@ import { formatOf } from "./eachcat";
  * Draft help (ANA-11, ADR 0005): at your pick in a live snake draft, which of the best available players raises your
  * season-long week win chance most.
  *
- * 1. Shortlist: the best `candidates` available players by measured value. Category leagues: each category's score is
- *    weighted by how much of a weekly gap in it is skill rather than luck (weight = spread between players / sqrt(spread^2 +
- *    weekly luck^2), the luck from the engine's measured base-stat luck). Points leagues: fantasy points per game.
+ * 1. Shortlist: the best `candidates` available players by Fantasy Value (category z x the fixed FV weights, scoring.ts;
+ *    issue #127). Points leagues: fantasy points per game.
  * 2. For each candidate, put him on your roster and finish the draft `leagues` times. Leaguemates take one of the best few
- *    left by plain value (equal category weights, the nightly rankings table's method; points: points per game); your own
- *    later picks take one of the best few by measured value. Every candidate sees the same random draws (common random
+ *    left by Fantasy Ranking (FV minus the worst category: what a ranking list shows; points: points per game); your own
+ *    later picks take one of the best few by Fantasy Value. Every candidate sees the same random draws (common random
  *    numbers), so a difference comes from the player.
  * 3. Score each finished league: your lineup (by the league's slots when every player's positions are known, else the best N)
  *    against the other teams, `weeks` simulated weeks at a flat games-per-week, with the measured weekly luck.
@@ -61,8 +59,9 @@ export interface DraftInput {
 
 export interface DraftCandidate {
   rank: number; name: string; positions?: string[];
-  /** Measured value (shortlist order) and plain value (equal weights), in z units; points leagues: fantasy points per game. */
-  measured_value: number; plain_value: number;
+  /** Fantasy Value (shortlist order) and Fantasy Ranking score (FV minus the worst category, leaguemates' order), in z
+   *  units; points leagues: fantasy points per game in both. */
+  fantasy_value: number; fantasy_ranking: number;
   /** One-win and points leagues: season-long week win chance in percent. Each-category leagues: expected categories won a week. */
   score: number;
   /** score minus the best candidate's score (0 for the best), and the simulation noise of that gap (one standard error). */
@@ -77,7 +76,7 @@ export interface DraftHelpOutput {
   pick: { overall: number; round: number; your_next: number | null; picks_until_next: number | null };
   scored_by: "week_win_pct" | "expected_categories" | "week_win_pct_points";
   categories_used?: string[];
-  /** Category leagues: each category's measured weight (the strongest = 1). */
+  /** Category leagues: each category's Fantasy Value weight (scoring.ts; 1 outside the standard nine). */
   weights?: Record<string, number>;
   candidates: DraftCandidate[];
   /** The best candidate and everyone tied with him (names). */
@@ -92,7 +91,7 @@ export interface DraftHelpOutput {
 }
 
 interface Pl {
-  id: number; name: string; base: PlayerBase; plain: number; measured: number; positions?: string[];
+  id: number; name: string; base: PlayerBase; fr: number; fv: number; positions?: string[];
 }
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -117,7 +116,7 @@ export interface DraftValues {
   players: Pl[]; codes: string[]; points?: Weights; weights?: Record<string, number>; each?: EachCategory; formatNote?: string; untracked: string[];
 }
 
-/** Everyone in the data valued on rest-of-season form, plain and measured, for this league. */
+/** Everyone in the data valued on rest-of-season form, Fantasy Value and Fantasy Ranking, for this league. */
 export function draftValues(input: Pick<DraftInput, "league" | "reference">, snapshot: Snapshot): DraftValues {
   const { league } = input;
   const points = league.scoring ? parseWeights(league.scoring) : undefined;
@@ -140,15 +139,13 @@ export function draftValues(input: Pick<DraftInput, "league" | "reference">, sna
   let players: Pl[];
   let weights: Record<string, number> | undefined;
   if (points) {
-    players = est.map((x) => { const v = pointsOf(points, x.base); return { id: x.id, name: x.name, base: x.base, plain: v, measured: v }; });
+    players = est.map((x) => { const v = pointsOf(points, x.base); return { id: x.id, name: x.name, base: x.base, fr: v, fv: v }; });
   } else {
     const bl = buildAnyBaseline(est, codes, poolSize);
-    const top = [...est].sort((a, b) => b.gp * b.mpg - a.gp * a.mpg).slice(0, poolSize).map((x) => x.base);
-    weights = measuredWeights(codes, top, bl);
+    weights = Object.fromEntries(codes.map((c) => [c, fvWeight(c)]));
     players = est.map((x) => {
-      let plain = 0, measured = 0;
-      for (const c of codes) { const z = zOf(x.base, c, bl); plain += z; measured += weights![c]! * z; }
-      return { id: x.id, name: x.name, base: x.base, plain, measured };
+      const k = codes.map((c) => weights![c]! * zOf(x.base, c, bl));
+      return { id: x.id, name: x.name, base: x.base, fv: k.reduce((s, v) => s + v, 0), fr: minusOne(k) };
     });
   }
   return {
@@ -218,18 +215,18 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
   // Undrafted pool, in both orders; the replacement level (the last player a league this size drafts) stands in for a
   // pick that is not in the data.
   const free = V.players.filter((p) => !taken.has(p.id) && (!availableIds || availableIds.has(p.id)));
-  const byPlain = [...V.players].sort((a, b) => b.plain - a.plain);
-  const repl = byPlain[Math.min(byPlain.length - 1, total - 1)]!;
+  const byFr = [...V.players].sort((a, b) => b.fr - a.fr);
+  const repl = byFr[Math.min(byFr.length - 1, total - 1)]!;
   const stand = (p: Pl | null): Pl => p ?? { ...repl, id: -1, name: "replacement level" };
   const nCand = Math.max(1, Math.min(draft.candidates ?? 10, free.length));
-  const cands = [...free].sort((a, b) => b.measured - a.measured).slice(0, nCand);
+  const cands = [...free].sort((a, b) => b.fv - a.fv).slice(0, nCand);
   if (cands.length === 0) throw new Error("no available player is in the data");
   // Positions for your lineup: only when the league has slots and every player you could field has positions.
   const remainingPicks = total - now;
   const keep = Math.min(free.length, remainingPicks + 3 * teams);
-  const poolPlain = [...free].sort((a, b) => b.plain - a.plain).slice(0, keep);
-  const poolMeas = [...free].sort((a, b) => b.measured - a.measured).slice(0, keep);
-  const simPool = [...new Set([...poolPlain, ...poolMeas, ...cands])];
+  const poolFr = [...free].sort((a, b) => b.fr - a.fr).slice(0, keep);
+  const poolFv = [...free].sort((a, b) => b.fv - a.fv).slice(0, keep);
+  const simPool = [...new Set([...poolFr, ...poolFv, ...cands])];
   const useSlots = Boolean(slotList) && rosters[me]!.every((p) => p !== null && pos.has(p.id)) && simPool.every((p) => pos.has(p.id));
   const mySlots: Slots = useSlots ? slotList! : nSlots;
   if (slotList && !useSlots) assumptions.push(`Your lineup is the best ${nSlots} players, positions not checked: positions were not given for every player (give the draft room's available list with positions to use the league's slots).`);
@@ -239,7 +236,7 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
   const weeks = Math.max(10, Math.min(draft.weeks ?? 150, 5000));
   const seed = draft.seed ?? 1;
   const g = DEFAULT_WEEK_GAMES;
-  const asAny = (p: Pl, mine: boolean): AnyPlayer => ({ base: p.base, games: g, value: p.plain, ...(mine && useSlots && pos.has(p.id) ? { positions: pos.get(p.id) } : {}) });
+  const asAny = (p: Pl, mine: boolean): AnyPlayer => ({ base: p.base, games: g, value: p.fv, ...(mine && useSlots && pos.has(p.id) ? { positions: pos.get(p.id) } : {}) });
   const nextMine = (() => { let k = now + 1; while (k < total && snakeTeam(k, teams) !== me) k++; return k < total ? k : null; })();
 
   const score = (myList: Pl[], opps: Pl[][], s: number): number => {
@@ -250,8 +247,8 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
     return V.each ? r.each!.score : 100 * r.weekWin;
   };
 
-  const plainOrder = [...simPool].sort((a, b) => b.plain - a.plain);
-  const measOrder = [...simPool].sort((a, b) => b.measured - a.measured);
+  const frOrder = [...simPool].sort((a, b) => b.fr - a.fr);
+  const fvOrder = [...simPool].sort((a, b) => b.fv - a.fv);
   const results: number[][] = cands.map(() => []);
   const thereNext: number[] = cands.map(() => 0);
   for (let l = 0; l < leagues; l++) {
@@ -271,7 +268,7 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
       };
       for (let k = now + 1; k < total; k++) {
         const t = snakeTeam(k, teams);
-        team[t]!.push(pickFrom(t === me ? measOrder : plainOrder));
+        team[t]!.push(pickFrom(t === me ? fvOrder : frOrder));
       }
       results[ci]!.push(score(team[me]!, team.filter((_, i) => i !== me), seed * 7 + l));
     }
@@ -284,7 +281,7 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
       const gone = new Set<number>([cands[0]!.id]);
       for (let k = now + 1; k < nextMine; k++) {
         const top: Pl[] = [];
-        for (let i = 0; i < plainOrder.length && top.length < DEFAULT_PICK_WEIGHTS.length; i++) if (!gone.has(plainOrder[i]!.id)) top.push(plainOrder[i]!);
+        for (let i = 0; i < frOrder.length && top.length < DEFAULT_PICK_WEIGHTS.length; i++) if (!gone.has(frOrder[i]!.id)) top.push(frOrder[i]!);
         gone.add(top[pickIndex(top.length, DEFAULT_PICK_WEIGHTS, rand)]!.id);
       }
       cands.forEach((c, ci) => { if (ci > 0 && !gone.has(c.id)) thereNext[ci]!++; });
@@ -302,7 +299,7 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
   const round = (x: number) => (V.each ? r2(x) : r1(x));
   const out: DraftCandidate[] = cands.map((c, i) => ({
     rank: 0, name: c.name, ...(pos.has(c.id) ? { positions: pos.get(c.id) } : {}),
-    measured_value: r2(c.measured), plain_value: r2(c.plain),
+    fantasy_value: r2(c.fv), fantasy_ranking: r2(c.fr),
     score: round(means[i]!), gap: round(means[i]! - means[best]!), gap_noise: V.each ? r3(se[i]!) : r1(se[i]!),
     tied_with_best: i === best || means[best]! - means[i]! <= 2 * se[i]!,
     ...(nextMine !== null && i > 0 ? { there_next_pick: Math.round((100 * thereNext[i]!) / leagues) / 100 } : {}),
@@ -315,8 +312,8 @@ export function draftHelp(input: DraftInput, snapshot: Snapshot): DraftHelpOutpu
   assumptions.push(
     V.points
       ? "Shortlist: the best available by fantasy points per game in your league's scoring."
-      : "Shortlist: the best available by measured value: each category counts by how much of a weekly gap in it is skill rather than luck (`weights`). A backtest on past seasons found this drafts better head-to-head teams than equal weights.",
-    `Each candidate: the rest of the draft finished ${leagues} times with him on your roster. Leaguemates take one of the best few left by ${V.points ? "points per game" : "plain value (equal category weights, the nightly rankings' method)"}; your later picks one of the best few by ${V.points ? "points per game" : "measured value"}. Every candidate sees the same random draws.`,
+      : "Shortlist: the best available by Fantasy Value (category scores times fixed weights, `weights`: points, rebounds and assists count fully; steals, shooting percentages and turnovers least, because their weekly gaps are mostly luck).",
+    `Each candidate: the rest of the draft finished ${leagues} times with him on your roster. Leaguemates take one of the best few left by ${V.points ? "points per game" : "Fantasy Ranking (Fantasy Value without each player's worst category, as a ranking list shows them)"}; your later picks one of the best few by ${V.points ? "points per game" : "Fantasy Value"}. Every candidate sees the same random draws.`,
     `Each finished league: your team against the others over ${weeks} simulated weeks at ${g} games per player, with the measured weekly luck. Values are rest-of-season form (before opening night: last season).`,
     "Not modelled: real drafters follow host rankings and ADP, not our values; future injuries; trades and role changes after the draft. Rookies have no NBA line and are not valued.",
   );

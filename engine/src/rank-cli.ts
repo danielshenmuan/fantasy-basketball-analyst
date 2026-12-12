@@ -5,8 +5,8 @@ import type { Snapshot } from "./snapshot";
 
 /**
  * rank.mjs --snapshot <snapshot.json> [--input <rank-input.json>] [--out <out.json>]
- * Run nightly by nba_api's snapshot export (issue #127). Input: {"reference"?, "windows"?: {last7|last14|last30: {id: line}},
- * "games"?: [GameLine]}. Output: rankings for every window, the baseline, the weights and each game's fantasy score.
+ * Run nightly by nba_api's snapshot export (issue #127). Input: {"reference"?, "windows"?: {last1|last7|last14|last30: {id: line}},
+ * "games"?: [GameLine], "min_games"?: {window: n}}. Output: rankings for every window, the baseline, the weights and each game's fantasy score.
  */
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);

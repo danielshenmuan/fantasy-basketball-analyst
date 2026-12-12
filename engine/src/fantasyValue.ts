@@ -3,12 +3,11 @@ import {
   type Category,
   type CategoryValue,
   type FantasyValue,
-  type FantasyValueOptions,
   type LeagueBaselines,
   type SeasonAverages,
 } from "./types";
 import { shootingPct } from "./shooting";
-import { weightsOf } from "./scoring";
+import { FV_WEIGHTS } from "./scoring";
 
 export const ENGINE_VERSION = "0.4.0"; // 0.4.0: one scoring formula, measured weights (issue #127); 0.3.0: weighted history, simulated benchmark, assessTeam; 0.2.0: TO sign, M2 baseline
 
@@ -42,26 +41,16 @@ export function categoryZ(a: SeasonAverages, b: LeagueBaselines): Record<Categor
 }
 
 /**
- * Fantasy Value: the weighted sum of category z-scores (turnovers already negated, so they subtract).
- *
- * With no options the weights are the baseline's measured weights (scoring.ts, issue #127; FALLBACK_WEIGHTS on a bare
- * baseline row): the same number as the ranking value, the nba_api rankings table and, on one game's line, the nightly
- * fantasy score.
- * `weights` / `toWeight` override single categories (a league that does not score TO, a punt).
- * With every weight 1 it reproduces the API's `z_total_season` (to its 3-decimal rounding).
+ * Fantasy Value (issue #127, ADR 0006): the sum of weight x category z with the fixed FV_WEIGHTS (scoring.ts), with the
+ * per-category breakdown. The same number every analysis uses and, on one game's line, the per-game fantasy score.
+ * There is no other "headline" value: the old league-agnostic TO 0.2 default is gone.
  */
-export function fantasyValue(
-  a: SeasonAverages,
-  b: LeagueBaselines,
-  opts: FantasyValueOptions = {},
-): FantasyValue {
+export function fantasyValue(a: SeasonAverages, b: LeagueBaselines): FantasyValue {
   const z = categoryZ(a, b);
-  const base = weightsOf(b);
-  const toWeight = opts.weights?.TO ?? opts.toWeight ?? base.TO;
   const categories = {} as Record<Category, CategoryValue>;
   let total = 0;
   for (const c of CATEGORIES) {
-    const weight = c === "TO" ? toWeight : (opts.weights?.[c] ?? base[c]);
+    const weight = FV_WEIGHTS[c];
     const contribution = weight * z[c] + 0; // `+ 0` turns -0 into 0
     categories[c] = { z: z[c], weight, contribution };
     total += contribution;
