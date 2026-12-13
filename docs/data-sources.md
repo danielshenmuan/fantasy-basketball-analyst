@@ -14,7 +14,7 @@ The engine never sees where a roster came from: every route produces the same re
 
 ## Yahoo-linked mode
 
-The plugin ships an MCP server, `skills/analyst/scripts/yahoo-connector.mjs` (source `engine/src/yahoo/`, built by `bun run build`), declared in `.claude-plugin/plugin.json` as the `yahoo` server. Design: [ADR 0006](adr/0006-yahoo-linked-mode.md).
+The plugin ships an MCP server, `skills/analyst/scripts/yahoo-connector.mjs` (source `engine/src/yahoo/`, built by `bun run build`), declared in `.claude-plugin/plugin.json` as the `yahoo-league-reader` server. Design: [ADR 0006](adr/0006-yahoo-linked-mode.md).
 
 - **Reader.** `engine/src/yahoo/vendor/` is a pinned copy of the shared reader from fantasy-league-history (`lib/yahoo/client.ts` and `reader.ts`; commit in `vendor/VENDOR.md`). `engine/src/yahoo/map.ts` turns its output into request shapes; `tools.ts` holds the tools; `server.ts` speaks MCP over stdio.
 - **Sign-in through the site (default).** Our approved app's secret stays on the League History site. `yahoo_sign_in` links to the site's `/api/plugin/yahoo/start`, which sends the user to Yahoo (scope `fspt-r`, read) and then shows a code; `yahoo_finish_sign_in` posts the code to the site's `/api/plugin/yahoo/token`, and later refreshes go to `/api/plugin/yahoo/refresh`. The site stores and logs nothing (Daniel's decision, 2026-12-13). `FANTASY_ANALYST_YAHOO_BROKER` moves the site or turns it off (`off`). Source: `engine/src/yahoo/broker.ts`.

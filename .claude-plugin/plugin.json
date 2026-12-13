@@ -8,7 +8,7 @@
   "homepage": "https://github.com/danielshenmuan/fantasy-basketball-analyst",
   "license": "MIT",
   "mcpServers": {
-    "yahoo": {
+    "yahoo-league-reader": {
       "command": "node",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/skills/analyst/scripts/yahoo-connector.mjs"

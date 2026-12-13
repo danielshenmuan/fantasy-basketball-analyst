@@ -6,7 +6,8 @@
 import { createInterface } from "node:readline";
 import { NotSignedIn, runTool, TOOLS } from "./tools";
 
-const SERVER = { name: "fantasy-analyst-yahoo", version: "0.1.0" };
+// Not named as a Yahoo product: it is Fantasy Analyst's reader of the user's own Yahoo leagues.
+const SERVER = { name: "fantasy-analyst-yahoo-league-reader", title: "Yahoo league reader for Fantasy Analyst", version: "0.1.0" };
 const PROTOCOL = "2025-06-18";
 
 type Msg = { jsonrpc: "2.0"; id?: string | number | null; method?: string; params?: Record<string, unknown> };

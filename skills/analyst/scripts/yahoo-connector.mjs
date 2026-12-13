@@ -5053,7 +5053,7 @@ async function runTool(name, args, getter) {
 }
 
 // src/yahoo/server.ts
-var SERVER = { name: "fantasy-analyst-yahoo", version: "0.1.0" };
+var SERVER = { name: "fantasy-analyst-yahoo-league-reader", title: "Yahoo league reader for Fantasy Analyst", version: "0.1.0" };
 var PROTOCOL = "2025-06-18";
 var send = (m) => {
   process.stdout.write(JSON.stringify(m) + `
