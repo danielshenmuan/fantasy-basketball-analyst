@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league><league_key>466.l.1001</league_key>
+  <standings><teams count="2">
+   <team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name>
+    <managers><manager><nickname>Tester</nickname><email>tester@example.com</email></manager></managers>
+    <team_standings><rank>1</rank><outcome_totals><wins>40</wins><losses>20</losses><ties>3</ties><percentage>.659</percentage></outcome_totals><games_back>-</games_back></team_standings></team>
+   <team><team_key>466.l.1001.t.4</team_key><name>Test Team B</name>
+    <team_standings><rank>2</rank><outcome_totals><wins>35</wins><losses>25</losses><ties>3</ties></outcome_totals><games_back>5.0</games_back></team_standings></team>
+  </teams></standings>
+  <scoreboard><week>8</week><matchups count="1">
+   <matchup><week>8</week><status>midevent</status>
+    <stat_winners><stat_winner><stat_id>12</stat_id><winner_team_key>466.l.1001.t.3</winner_team_key></stat_winner><stat_winner><stat_id>19</stat_id><is_tied>1</is_tied></stat_winner></stat_winners>
+    <teams count="2">
+     <team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name><team_stats><stats><stat><stat_id>12</stat_id><value>512</value></stat><stat><stat_id>19</stat_id><value>40</value></stat><stat><stat_id>5</stat_id><value>.471</value></stat></stats></team_stats></team>
+     <team><team_key>466.l.1001.t.4</team_key><name>Test Team B</name><team_stats><stats><stat><stat_id>12</stat_id><value>480</value></stat><stat><stat_id>19</stat_id><value>40</value></stat><stat><stat_id>5</stat_id><value>-</value></stat></stats></team_stats></team>
+    </teams></matchup>
+  </matchups></scoreboard>
+  <transactions count="1">
+   <transaction><transaction_key>466.l.1001.tr.99</transaction_key><type>add/drop</type><status>successful</status><timestamp>1765500000</timestamp>
+    <players count="2">
+     <player><player_key>466.p.10</player_key><name><full>Delta Player</full></name><transaction_data><type>add</type><source_type>freeagents</source_type><destination_type>team</destination_type><destination_team_key>466.l.1001.t.3</destination_team_key></transaction_data></player>
+     <player><player_key>466.p.2</player_key><name><full>Beta Player</full></name><transaction_data><type>drop</type><source_type>team</source_type><source_team_key>466.l.1001.t.3</source_team_key><destination_type>waivers</destination_type></transaction_data></player>
+    </players></transaction>
+  </transactions>
+  <draft_results count="2">
+   <draft_result><pick>1</pick><round>1</round><team_key>466.l.1001.t.4</team_key><player_key>466.p.1</player_key></draft_result>
+   <draft_result><pick>2</pick><round>1</round><team_key>466.l.1001.t.3</team_key><player_key>466.p.2</player_key></draft_result>
+  </draft_results>
+ </league>
+</fantasy_content>

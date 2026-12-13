@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up points league (no real Yahoo data). -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league>
+  <league_key>466.l.1003</league_key><name>Test Points League</name><num_teams>10</num_teams><scoring_type>headpoint</scoring_type>
+  <weekly_deadline>1</weekly_deadline><end_date>2027-03-28</end_date><season>2026</season>
+  <settings>
+   <uses_playoff>0</uses_playoff><trade_ratify_type>commish</trade_ratify_type>
+   <roster_positions>
+    <roster_position><position>G</position><count>2</count></roster_position>
+    <roster_position><position>F</position><count>2</count></roster_position>
+    <roster_position><position>C</position><count>1</count></roster_position>
+    <roster_position><position>BN</position><count>5</count></roster_position>
+   </roster_positions>
+   <stat_categories><stats>
+    <stat><stat_id>12</stat_id><enabled>1</enabled><display_name>PTS</display_name></stat>
+    <stat><stat_id>15</stat_id><enabled>1</enabled><display_name>REB</display_name></stat>
+    <stat><stat_id>16</stat_id><enabled>1</enabled><display_name>AST</display_name></stat>
+    <stat><stat_id>19</stat_id><enabled>1</enabled><display_name>TO</display_name></stat>
+   </stats></stat_categories>
+   <stat_modifiers><stats>
+    <stat><stat_id>12</stat_id><value>1</value></stat>
+    <stat><stat_id>15</stat_id><value>1.2</value></stat>
+    <stat><stat_id>16</stat_id><value>1.5</value></stat>
+    <stat><stat_id>19</stat_id><value>-1</value></stat>
+   </stats></stat_modifiers>
+  </settings>
+ </league>
+</fantasy_content>

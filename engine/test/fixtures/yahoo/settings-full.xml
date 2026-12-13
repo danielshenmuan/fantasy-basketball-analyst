@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up league in Yahoo's settings shape (no real Yahoo data). -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league>
+  <league_key>466.l.1001</league_key><league_id>1001</league_id><name>Test League One</name><num_teams>12</num_teams>
+  <weekly_deadline></weekly_deadline><scoring_type>head</scoring_type><current_week>8</current_week><start_week>1</start_week>
+  <start_date>2026-10-20</start_date><end_week>22</end_week><end_date>2027-03-28</end_date><season>2026</season>
+  <managers><manager><nickname>Tester</nickname><email>tester@example.com</email></manager></managers>
+  <settings>
+   <uses_playoff>1</uses_playoff><playoff_start_week>20</playoff_start_week><num_playoff_teams>6</num_playoff_teams>
+   <waiver_type>R</waiver_type><uses_faab>0</uses_faab><trade_end_date>2027-02-20</trade_end_date><trade_ratify_type>vote</trade_ratify_type>
+   <max_weekly_adds>4</max_weekly_adds>
+   <roster_positions>
+    <roster_position><position>PG</position><count>1</count></roster_position>
+    <roster_position><position>SG</position><count>1</count></roster_position>
+    <roster_position><position>G</position><count>1</count></roster_position>
+    <roster_position><position>SF</position><count>1</count></roster_position>
+    <roster_position><position>PF</position><count>1</count></roster_position>
+    <roster_position><position>F</position><count>1</count></roster_position>
+    <roster_position><position>C</position><count>2</count></roster_position>
+    <roster_position><position>Util</position><count>2</count></roster_position>
+    <roster_position><position>BN</position><count>3</count></roster_position>
+    <roster_position><position>IL</position><count>2</count></roster_position>
+    <roster_position><position>IL+</position><count>1</count></roster_position>
+   </roster_positions>
+   <stat_categories><stats>
+    <stat><stat_id>9004003</stat_id><enabled>1</enabled><display_name>FGM/A</display_name><is_only_display_stat>1</is_only_display_stat></stat>
+    <stat><stat_id>5</stat_id><enabled>1</enabled><display_name>FG%</display_name></stat>
+    <stat><stat_id>9007006</stat_id><enabled>1</enabled><display_name>FTM/A</display_name><is_only_display_stat>1</is_only_display_stat></stat>
+    <stat><stat_id>8</stat_id><enabled>1</enabled><display_name>FT%</display_name></stat>
+    <stat><stat_id>10</stat_id><enabled>1</enabled><display_name>3PTM</display_name></stat>
+    <stat><stat_id>12</stat_id><enabled>1</enabled><display_name>PTS</display_name></stat>
+    <stat><stat_id>15</stat_id><enabled>1</enabled><display_name>REB</display_name></stat>
+    <stat><stat_id>16</stat_id><enabled>1</enabled><display_name>AST</display_name></stat>
+    <stat><stat_id>17</stat_id><enabled>1</enabled><display_name>ST</display_name></stat>
+    <stat><stat_id>18</stat_id><enabled>1</enabled><display_name>BLK</display_name></stat>
+    <stat><stat_id>19</stat_id><enabled>1</enabled><display_name>TO</display_name><sort_order>0</sort_order></stat>
+   </stats></stat_categories>
+  </settings>
+ </league>
+</fantasy_content>

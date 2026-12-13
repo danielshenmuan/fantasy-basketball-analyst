@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league><league_key>466.l.1001</league_key>
+  <players count="2">
+   <player>
+    <player_key>466.p.10</player_key><name><full>Delta Player</full></name><editorial_team_abbr>MIA</editorial_team_abbr>
+    <eligible_positions><position>PF</position><position>C</position></eligible_positions>
+    <player_ranks>
+     <player_rank><rank_type>OR</rank_type><rank_value>140</rank_value></player_rank>
+     <player_rank><rank_type>S</rank_type><rank_season>2026</rank_season><rank_value>88</rank_value></player_rank>
+     <player_rank><rank_type>AR</rank_type><rank_value>-</rank_value></player_rank>
+    </player_ranks>
+    <percent_owned><coverage_type>week</coverage_type><week>8</week><value>20</value><delta>-1</delta></percent_owned>
+    <ownership><ownership_type>freeagents</ownership_type></ownership>
+   </player>
+   <player>
+    <player_key>466.p.11</player_key><name><full>Epsilon Player</full></name><status>Q</status><editorial_team_abbr>DEN</editorial_team_abbr>
+    <eligible_positions><position>SG</position></eligible_positions>
+    <percent_owned><value>7</value><delta>3</delta></percent_owned>
+    <ownership><ownership_type>waivers</ownership_type></ownership>
+   </player>
+  </players>
+ </league>
+</fantasy_content>

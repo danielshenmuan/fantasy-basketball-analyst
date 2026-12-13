@@ -9,7 +9,7 @@ Plays the rest of the season out many times: each remaining week's win chance co
 
 ## What you need
 
-Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order); ask the user only for what cannot be read:
+Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order); ask the user only for what cannot be read. On Yahoo with the plugin's Yahoo connector, `yahoo_outlook` returns items 1 and 3 to 5 in one call (record, standings, remaining matchups with each opponent's roster, playoffs) and `yahoo_matchup` the live score:
 
 1. **League settings** (the league card or the `setup` skill): teams, roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`), slots, categories or scoring, **playoff teams, the first playoff week, tiebreaker** and the lineup lock. Send the card's `season_end` and `playoffs` as `league.season_end` and `league.playoffs` too: a week in `remaining` after `season_end` is left out, and `league.playoffs` fills `outlook.playoffs` where it leaves `first_week` or `teams` out.
    **Two-week matchup periods** (NBA Cup knockout week, All-Star week): send the league card's `matchup_periods` as `league.matchup_periods`. Each such period then counts as one matchup with all its games and luck scaled for its length. List each period once in `remaining`, by its first Monday (a second week inside it is left out, and the assumptions say so).

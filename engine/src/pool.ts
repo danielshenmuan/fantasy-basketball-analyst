@@ -90,7 +90,7 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
   const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
-  const sorts = order.map((k) => `${k.fallback ? "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
+  const sorts = order.map((k) => `${k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, simulated: candidates.length } };
 }
 

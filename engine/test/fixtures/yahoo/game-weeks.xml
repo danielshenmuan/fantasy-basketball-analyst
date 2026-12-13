@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <game><game_key>466</game_key><game_weeks count="2">
+  <game_week><week>1</week><display_name>1</display_name><start>2026-10-20</start><end>2026-10-26</end></game_week>
+  <game_week><week>17</week><display_name>17</display_name><start>2027-02-09</start><end>2027-02-22</end></game_week>
+ </game_weeks></game>
+</fantasy_content>

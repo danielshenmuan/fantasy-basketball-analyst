@@ -8,7 +8,7 @@ Say in **one line** which route you are using. If a route fails, say why in a fe
 
 ## Fallback ladder (same order for every item)
 
-1. A connected league tool (an MCP connector or plugin for that host), if this session has one.
+1. A connected league tool (an MCP connector or plugin for that host), if this session has one. For Yahoo this is the plugin's own **Yahoo connector** (the `yahoo_*` tools; see "Yahoo-linked mode" below).
 2. **Claude in Chrome** (the user's own signed-in browser). Load its tools in one ToolSearch call first, open a new tab, and read with `get_page_text` or `javascript_tool`.
 3. **The built-in browser** (the in-app pane, or computer use). Same recipes; `get_page_text` reads a page without screenshots.
 4. Text the user pastes (ask them to open the page, select all, copy, paste).
@@ -30,7 +30,54 @@ Read what you need **in parallel where you can** (settings, roster, matchup, fre
 
 A saved league card replaces the settings read. Re-read settings only in `setup`, or if the user says the league changed.
 
+## Yahoo-linked mode (the Yahoo connector, first route for Yahoo)
+
+The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read the user's leagues live through the Yahoo Fantasy API with the user's own Yahoo sign-in. When those tools are in the session, use them **before** any Yahoo page. Everything they return is already in the shapes the requests below take.
+
+**Start:** call `yahoo_connection`. It says which sign-in route the connector uses and whether the user is signed in.
+- Route `none`: go straight to the Yahoo pages below; do not mention keys unless the user asks.
+- Not signed in: call `yahoo_sign_in` and give the user its link and `tell_user` line in one sentence, then `yahoo_finish_sign_in` with the code they paste. Without the user's own Yahoo app (the usual case) the link goes through the League History site, which swaps the code for the user's sign-in and keeps nothing. This is once per computer; the sign-in stays in `~/.fantasy-analyst`, private to the user. Never ask for a Yahoo password.
+- Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear. Read every `notes` line the tools return and pass on the ones that change an answer. Yahoo gives every league a new key each season: when the card's `league_key` is not in `yahoo_my_teams` (or a call on it fails), match the league by name there, use its new keys and update the card.
+
+**What to call for each item** (about 1 call a second; a team check is 3 to 4 calls, a matchup 2):
+
+| Item | Tool | Goes into the request as |
+|---|---|---|
+| League settings | `yahoo_league` with the league key and your `team_key` (two-week periods then come from this league's own schedule) | `league` (as returned: teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock), plus the card fields in `card` |
+| Your roster (today, or a date) | `yahoo_roster` with your `team_key` | `roster` (positions, IL slot as `"status":"IL"`, injury tag, Yahoo status words, news flag) |
+| Every other team's roster | `yahoo_league_rosters` | `league_rosters` (team check rank), and its `teams` list for a trade partner's `team_key` |
+| A trade partner's roster with rank and % rostered | `yahoo_roster` with `with_ranks: true`, for both teams | `trade.other_roster` and `roster` (`rank`, `pct_rostered` already on each player) |
+| This week's opponent and the live score | `yahoo_matchup` | `matchup.opponent`, `opponent_name`, `week_start`, `period_end`, and `so_far.you` / `so_far.opponent`. Add `games_left` from `skills/matchup/scripts/games-left.mjs` as usual |
+| Free-agent lists by category | `yahoo_free_agents` with `sorts` (the in-play and swing categories by the league's names, plus `"yahoo_rank"` as the fallback list) and `window` (`last7`, `last30` or `season`); `free_agents_only: true` for streaming | `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`, as returned |
+| One player: status, rank, % rostered, who has him | `yahoo_players` | answer text, or `rank` / `pct_rostered` |
+| Standings (and roto totals) | `yahoo_standings` | outlook `standings` and `record`; roto `league.standings` from `roto_totals` (add each team's roster and mark yours `me: true`) |
+| Everything the outlook needs | `yahoo_outlook` | `league`, and `outlook` (record, standings, remaining matchups with opponent rosters, playoffs); add `outlook.so_far` from `yahoo_matchup` |
+| Status alerts for your players | `yahoo_status_changes` | answer text (see below) |
+
+What the API does **not** give, and where it still comes from:
+- **Expected return dates and news text.** Yahoo's API has only a news flag (`news_flag: true`) and the status. For a player tagged OUT, read the return date from his Yahoo player page in the browser (the route below) or ask the user, as before; without one the engine assumes him back next week and also scores him out a month.
+- **League-specific % rostered.** `pct_rostered` is Yahoo-wide. Who is free in *this* league is exact (the free-agent tools list only available players; `on_waivers` marks players on waivers).
+- **Lower-is-better categories (TO, PF)** get no free-agent list: sorted by fewest, Yahoo's list is players who have not played (checked live). The other category lists and the `yahoo_rank` list cover them; the tool says so in `notes`.
+- **IL+ rules** were not read: ask which statuses IL+ takes if it matters.
+- **A/T leagues:** Yahoo's live score has the ratio, not turnovers; the connector works turnovers out from assists and A/T (off by 1 at most) and says so in `notes`.
+- **An empty roster** (a league not drafted yet, or inactive) comes back with a note: say so and stop for that league.
+- **Yahoo's injury status beats the IL slot.** A player in an IL slot whom Yahoo lists healthy is sent as active, marked `il_slot_but_healthy`: tell the user he counts as active and that the IL spot may not be allowed.
+- **Status codes:** O is OUT, INJ is the injured list; Q, GTD, DTD and any code Yahoo adds later count as questionable (a game-time decision).
+
+If any `yahoo_*` call fails (Yahoo down, sign-in expired, access ended), say so in a few words and continue with the Yahoo pages below for that item. Do not retry more than once.
+
+**Status alerts.** When the user asks "any news on my players?", "who's hurt?" or wants a check-in, call `yahoo_status_changes` with their `team_key`. It returns what changed since the last check (a new status such as O or GTD, back to healthy, a new Yahoo news flag, players added or gone); the first call only records. Report changes in one line each, then offer the matchup or waiver check that the change calls for. It keeps only the user's own players' status codes on their computer, for at most 30 days.
+
+**Yahoo data rules (Yahoo's API agreement).** These apply to every answer that uses the connector:
+- Show Yahoo data only in this chat, to this user. Never put Yahoo numbers in social posts or public files.
+- Do not save Yahoo data: no rosters, lists or answers written to files, memory or the league card (the card keeps only the league key, team key and the user's stated choices; settings are read live with `yahoo_league`). An answer that quotes Yahoo data is not kept past 30 days.
+- No full-league stat dumps: show the user's own team, their matchup and short lists, never every player's stat line in a league.
+- Never use Yahoo data to tune or test rankings, weights or backtests.
+- End every answer that used the connector with one line: "Fantasy data provided by Yahoo Fantasy." (the tools return it as `attribution`).
+
 ## Yahoo (basketball.fantasysports.yahoo.com/nba/<league-id>/...)
+
+The page route: use it when the Yahoo connector is not in the session, is not set up, or a call fails.
 
 Ask for the league name or URL only if the card does not give the id. With the user signed in, open these in Chrome or the built-in browser and read the page text:
 
