@@ -24,6 +24,9 @@ const REDIRECT = "oob";
 
 export class NotSignedIn extends Error {}
 
+const NOT_STARTED = "Every team is 0-0 with no rank: the league may not have drafted yet, or it is inactive this season. Do not run the outlook here.";
+const notStarted = (rows: { wins: number; losses: number; ties: number; rank: number | null }[]) =>
+  rows.length > 0 && rows.every((t) => t.wins + t.losses + t.ties === 0 && t.rank === null);
 const EMPTY_ROSTER = "No players on this roster: the league may not have drafted yet, or it is inactive this season.";
 
 /** Engine category code -> Yahoo NBA stat id, for sorting the free-agent list by a category. */
@@ -280,6 +283,7 @@ export const TOOLS: Tool[] = [
       const parsed = await y.get<AnyObj>(`/league/${leagueKey}/standings`);
       const scoring = String(parsed?.fantasy_content?.league?.scoring_type ?? "");
       const out: AnyObj = { standings: linkedStandings(parsed) };
+      if (notStarted(out.standings)) out.notes = [NOT_STARTED];
       if (formatOf(scoring) === "roto") {
         const settings = await y.get<AnyObj>(`/league/${leagueKey}/settings`);
         out.roto_totals = rotoTotals(parsed, scoredCategories(settings));
@@ -301,6 +305,7 @@ export const TOOLS: Tool[] = [
       const remaining = remainingMatchups(sched, teamKey, linked.card.playoffs.start_week);
       const rosters = new Map(parseAllRosters(await y.get<AnyObj>(`/league/${leagueKey}/teams/roster`)).map((t) => [t.team_key, t]));
       const me = standings.find((t) => t.team_key === teamKey);
+      if (notStarted(standings)) linked.notes.unshift(NOT_STARTED);
       return {
         league: linked.league,
         outlook: {
@@ -324,10 +329,15 @@ export const TOOLS: Tool[] = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const r = await roster(y, teamKey);
-      const prev = readStatus<StatusState>();
-      const { changes, state, first_check } = statusChanges(prev, teamKey, r.players, new Date().toISOString());
-      writePrivate(statusPath(), state);
-      return { first_check, changes, checked: state.checked };
+      // One state per team, so checking several leagues keeps each one's last check (bug found Dec 13).
+      const now = new Date().toISOString();
+      const file = readStatus<{ teams?: Record<string, StatusState> }>();
+      const teams: Record<string, StatusState> = {};
+      for (const [k, v] of Object.entries(file?.teams ?? {})) if (Date.parse(now) - Date.parse(v.checked) < 30 * 86400000) teams[k] = v;
+      const { changes, state, first_check } = statusChanges(teams[teamKey] ?? null, teamKey, r.players, now);
+      teams[teamKey] = state;
+      writePrivate(statusPath(), { teams });
+      return { first_check, changes, checked: state.checked, ...(r.players.length ? {} : { notes: [EMPTY_ROSTER] }) };
     },
   },
 ];

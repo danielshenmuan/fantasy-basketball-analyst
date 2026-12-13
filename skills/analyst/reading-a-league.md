@@ -37,7 +37,7 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 **Start:** call `yahoo_connection`. It says whether the connector is set up and signed in.
 - `app_keys` missing: the plugin was installed without Yahoo app keys. Go straight to the Yahoo pages below; do not mention keys unless the user asks.
 - Not signed in: call `yahoo_sign_in`, give the user its link in one line ("Open this, sign in to Yahoo, approve read-only access, and paste the code here"), then `yahoo_finish_sign_in` with the code they paste. This is once per computer; the sign-in stays in `~/.fantasy-analyst`, private to the user. Never ask for a Yahoo password.
-- Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear. Read every `notes` line the tools return and pass on the ones that change an answer.
+- Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear. Read every `notes` line the tools return and pass on the ones that change an answer. Yahoo gives every league a new key each season: when the card's `league_key` is not in `yahoo_my_teams` (or a call on it fails), match the league by name there, use its new keys and update the card.
 
 **What to call for each item** (about 1 call a second; a team check is 3 to 4 calls, a matchup 2):
 

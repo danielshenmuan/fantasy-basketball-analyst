@@ -306,6 +306,7 @@ function teamStats(t: AnyObj): Record<string, number> {
   if (out.tov === undefined && out.ast !== undefined) {
     const at = num(arr<AnyObj>(t?.team_stats?.stats?.stat).find((x) => num(x?.stat_id) === 20)?.value);
     if (at !== null && at > 0) { out.tov = Math.round(out.ast / at); out.tov_from_ratio = 1; }
+    else if (arr<AnyObj>(t?.team_stats?.stats?.stat).some((x) => num(x?.stat_id) === 20)) out.tov_unknown = 1;
   }
   return out;
 }
@@ -328,6 +329,10 @@ export function linkedMatchup(parsed: AnyObj, myTeamKey: string, week?: number):
   if (you.tov_from_ratio || them.tov_from_ratio) {
     notes.push("Yahoo sends A/T but not turnovers for this league: turnovers so far are worked out from assists and A/T (off by 1 at most).");
     delete you.tov_from_ratio; delete them.tov_from_ratio;
+  }
+  if (you.tov_unknown || them.tov_unknown) {
+    notes.push("Yahoo sends A/T but not turnovers, and A/T is blank or 0: turnovers so far could not be worked out and count from 0.");
+    delete you.tov_unknown; delete them.tov_unknown;
   }
   const blank = (x: Record<string, number>) => Object.values(x).every((v) => v === 0);
   return {

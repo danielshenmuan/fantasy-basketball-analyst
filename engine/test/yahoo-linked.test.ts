@@ -103,6 +103,16 @@ describe("matchup", () => {
     expect(m.so_far!.you.tov_from_ratio).toBeUndefined();
     expect(m.notes.join(" ")).toContain("A/T");
   });
+  test("A/T blank: turnovers left out, with a note", () => {
+    const zero = fx("scoreboard-at.xml");
+    for (const t of zero.fantasy_content.league.scoreboard.matchups.matchup.teams.team) {
+      for (const st of t.team_stats.stats.stat) if (st.stat_id === 20) st.value = "-";
+    }
+    const m = linkedMatchup(zero, "466.l.1005.t.1")!;
+    expect(m.so_far!.you.tov).toBeUndefined();
+    expect(m.so_far!.you.tov_unknown).toBeUndefined();
+    expect(m.notes.join(" ")).toContain("could not be worked out");
+  });
   test("an undrafted league's all-zero matchup is not a live score", () => {
     expect(linkedMatchup(fx("scoreboard-empty.xml"), "466.l.1006.t.1")!.so_far).toBeNull();
   });
@@ -241,7 +251,21 @@ describe("tools", () => {
     expect(out.first_check).toBe(true);
     const path = join(home, "yahoo-status.json");
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")).players)).toEqual(["466.p.1", "466.p.2", "466.p.3"]);
+    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")).teams["466.l.1001.t.3"].players)).toEqual(["466.p.1", "466.p.2", "466.p.3"]);
+    // A second league's check keeps the first league's state (bug found Dec 13: one team only).
+    const other = (await runTool("yahoo_status_changes", { team_key: "466.l.1001.t.4" }, yahoo())) as { first_check: boolean };
+    expect(other.first_check).toBe(true);
+    const again = (await runTool("yahoo_status_changes", { team_key: "466.l.1001.t.3" }, yahoo())) as { first_check: boolean };
+    expect(again.first_check).toBe(false);
+    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")).teams).sort()).toEqual(["466.l.1001.t.3", "466.l.1001.t.4"]);
+  });
+
+  test("standings and outlook in a league that has not started say so", async () => {
+    const y = fakeYahoo([[/standings$/, "standings-empty.xml"]]);
+    const out = (await runTool("yahoo_standings", { league_key: "466.l.1006" }, y)) as { notes?: string[] };
+    expect(out.notes?.join(" ")).toContain("Do not run the outlook");
+    const started = (await runTool("yahoo_standings", { league_key: "466.l.1001" }, yahoo())) as { notes?: string[] };
+    expect(started.notes).toBeUndefined();
   });
 
   test("not set up: says so and points to page reading", async () => {

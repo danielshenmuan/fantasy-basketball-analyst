@@ -4429,7 +4429,8 @@ function teamStats(t) {
     if (at !== null && at > 0) {
       out.tov = Math.round(out.ast / at);
       out.tov_from_ratio = 1;
-    }
+    } else if (arr(t?.team_stats?.stats?.stat).some((x) => num2(x?.stat_id) === 20))
+      out.tov_unknown = 1;
   }
   return out;
 }
@@ -4452,6 +4453,11 @@ function linkedMatchup(parsed, myTeamKey, week) {
     notes.push("Yahoo sends A/T but not turnovers for this league: turnovers so far are worked out from assists and A/T (off by 1 at most).");
     delete you.tov_from_ratio;
     delete them.tov_from_ratio;
+  }
+  if (you.tov_unknown || them.tov_unknown) {
+    notes.push("Yahoo sends A/T but not turnovers, and A/T is blank or 0: turnovers so far could not be worked out and count from 0.");
+    delete you.tov_unknown;
+    delete them.tov_unknown;
   }
   const blank = (x) => Object.values(x).every((v) => v === 0);
   return {
@@ -4624,6 +4630,8 @@ var REDIRECT = "oob";
 
 class NotSignedIn extends Error {
 }
+var NOT_STARTED = "Every team is 0-0 with no rank: the league may not have drafted yet, or it is inactive this season. Do not run the outlook here.";
+var notStarted = (rows) => rows.length > 0 && rows.every((t) => t.wins + t.losses + t.ties === 0 && t.rank === null);
 var EMPTY_ROSTER = "No players on this roster: the league may not have drafted yet, or it is inactive this season.";
 var SORT_STAT = {
   MIN: 2,
@@ -4905,6 +4913,8 @@ var TOOLS = [
       const parsed = await y.get(`/league/${leagueKey}/standings`);
       const scoring = String(parsed?.fantasy_content?.league?.scoring_type ?? "");
       const out = { standings: linkedStandings(parsed) };
+      if (notStarted(out.standings))
+        out.notes = [NOT_STARTED];
       if (formatOf(scoring) === "roto") {
         const settings = await y.get(`/league/${leagueKey}/settings`);
         out.roto_totals = rotoTotals(parsed, scoredCategories(settings));
@@ -4926,6 +4936,8 @@ var TOOLS = [
       const remaining = remainingMatchups(sched, teamKey, linked.card.playoffs.start_week);
       const rosters = new Map(parseAllRosters(await y.get(`/league/${leagueKey}/teams/roster`)).map((t) => [t.team_key, t]));
       const me = standings.find((t) => t.team_key === teamKey);
+      if (notStarted(standings))
+        linked.notes.unshift(NOT_STARTED);
       return {
         league: linked.league,
         outlook: {
@@ -4949,10 +4961,16 @@ var TOOLS = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const r = await roster(y, teamKey);
-      const prev = readStatus();
-      const { changes, state, first_check } = statusChanges(prev, teamKey, r.players, new Date().toISOString());
-      writePrivate(statusPath(), state);
-      return { first_check, changes, checked: state.checked };
+      const now = new Date().toISOString();
+      const file = readStatus();
+      const teams = {};
+      for (const [k, v] of Object.entries(file?.teams ?? {}))
+        if (Date.parse(now) - Date.parse(v.checked) < 30 * 86400000)
+          teams[k] = v;
+      const { changes, state, first_check } = statusChanges(teams[teamKey] ?? null, teamKey, r.players, now);
+      teams[teamKey] = state;
+      writePrivate(statusPath(), { teams });
+      return { first_check, changes, checked: state.checked, ...r.players.length ? {} : { notes: [EMPTY_ROSTER] } };
     }
   }
 ];
