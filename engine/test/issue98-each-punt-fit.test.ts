@@ -44,10 +44,11 @@ describe("issue #98: each-category punt fit", () => {
     expect(Math.abs(y.each_punt_fit!.delta_categories - kept(y.categories_delta!))).toBeLessThanOrEqual(0.02);
     expect(y.each_punt_fit!.after_expected_categories).toBeLessThanOrEqual(6);
     expect(t0.you!.each_punt_fit).toBeUndefined();
-    // The card names both numbers.
-    const line = t.card!.notes.find((n) => n.startsWith("Overall "))!;
-    expect(line).toContain("with your stated punt (REB, BLK, FG%)");
-    expect(line).toMatch(/of 6\.$/);
+    // The card leads with the kept categories (issue #120) and keeps overall beside it.
+    const line = t.card!.notes.find((n) => n.startsWith("With your stated punt"))!;
+    expect(line).toContain("With your stated punt (REB, BLK, FG%), the numbers count your 6 kept categories");
+    expect(t.card!.headline!.delta_points).toBe(y.each_punt_fit!.delta_categories);
+    expect(t.card!.headline!.overall!.delta_points).toBe(y.delta_categories!);
   }, 60000);
   test("waiver: every move and the baseline carry the kept-category numbers; ranking unchanged", () => {
     const w = analyze({ league: EACH, roster, waiver: { weeks: 300, lineup_slots: 10, horizon_weeks: 1, candidates, top: 5, adds_left: 2, punt: PUNT } }, snapshot).waiver!;

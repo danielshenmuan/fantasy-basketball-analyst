@@ -581,7 +581,9 @@ export interface TradeCard {
    * Evaluate: the change in the user's week win chance over the headline horizon, with before and after. Each-category leagues
    * (issue #67): also `category_wins`, the change a week times `matchups` (a two-week period is one matchup), which leads.
    */
-  headline?: { label: string; delta_points: number; before_pct: number; after_pct: number; category_wins?: number; matchups?: number };
+  headline?: { label: string; delta_points: number; before_pct: number; after_pct: number; category_wins?: number; matchups?: number;
+    /** Issue #120: with a stated punt the headline counts the kept categories only (`basis` "punt"); `overall` is every category. */
+    basis?: "punt"; overall?: { delta_points: number; category_wins?: number } };
   /** Evaluate, rest-of-season headline: the same change over the next weeks. */
   next?: { label: string; delta_points: number; before_pct: number; after_pct: number; category_wins?: number; matchups?: number };
   /** Evaluate, when the user stated a punt: the change with the punted categories counted as lost every week. */
@@ -602,9 +604,13 @@ export interface TradeCard {
     /** Each-category leagues (issue #67): the same three as category wins over their horizons. */
     category_wins?: number; next_category_wins?: number; out_month_category_wins?: number;
     /** Issue #106: the offer lowers the other team's (by less than it raises yours): their change over the headline horizon, a week. */
-    other_delta_points?: number }[];
+    other_delta_points?: number;
+    /** Issue #120: with a stated punt the offer's numbers count the kept categories; this is every category. */
+    overall_delta_points?: number; overall_category_wins?: number }[];
   /** Labels for the offers' two columns. */
   offer_labels?: { headline: string; next?: string };
+  /** Issue #120: the numbers count the kept categories of the user's stated punt (these), not every category. */
+  punt_basis?: { punted: string[]; kept?: number };
   /**
    * Evaluate (issue #113): one question per give or get name that matched no single player. The trade is not scored, so the
    * card then has no headline, bars, roster line or give / get lines: only these questions.
@@ -664,17 +670,17 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   // Issue #113: a name that matches no single player: no number at all, only the question.
   if (o.unresolved?.length) return { kind: "trade", mode: "evaluate", header: { format }, unresolved: o.unresolved.map(unresolvedQuestion), notes: [] };
   const notes = [...(c.leftOut ?? [])];
-  if (c.each && c.eachPunt?.length) {
-    // Issue #98: beside the overall change, the change over the kept categories.
-    const f = o.you?.each_punt_fit;
-    if (f && o.mode === "evaluate") notes.push(eachPuntLine(c.eachPunt, { overall: o.you!.delta_categories ?? 0, delta: f.delta_categories, kept: f.kept }));
-    else {
-      const offs = (o.offers ?? []).slice(0, 5).filter((x) => x.you.each_punt_fit);
-      notes.push(offs.length
-        ? `With your stated punt (${c.eachPunt.join(", ")}), over the ${offs[0]!.you.each_punt_fit!.kept} kept categories a week: ${offs.map((x) => `${x.give} → ${x.get} ${signed2(x.you.each_punt_fit!.delta_categories)}`).join(", ")}.`
-        : eachPuntLine(c.eachPunt));
-    }
-  }
+  // Issue #120: with a stated punt, every number on the card counts the kept categories (your punt fit); overall sits beside it.
+  const puntSide = (x: TradeSide): { d: number; b: number; a: number } | undefined => c.each
+    ? (x.each_punt_fit ? { d: x.each_punt_fit.delta_categories, b: x.each_punt_fit.before_expected_categories, a: x.each_punt_fit.after_expected_categories } : undefined)
+    : (x.punt_fit ? { d: x.punt_fit.delta_points, b: x.punt_fit.before_week_win_pct, a: x.punt_fit.after_week_win_pct } : undefined);
+  const fitOf = (x: TradeSide) => x.each_punt_fit ?? x.punt_fit;
+  const anyFit = o.you ? fitOf(o.you) : (o.offers ?? []).map((x) => fitOf(x.you)).find(Boolean);
+  const byPunt = Boolean(anyFit);
+  if (anyFit) {
+    const kept = o.you?.each_punt_fit?.kept ?? (o.offers ?? []).map((x) => x.you.each_punt_fit?.kept).find((k) => k !== undefined);
+    notes.push(`With your stated punt (${anyFit.punted.join(", ")}), the numbers count ${kept !== undefined ? `your ${kept} kept categories` : "the categories you kept"}; "overall" counts every category.`);
+  } else if (c.each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
@@ -684,9 +690,11 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const nearLabel = c.each ? matchupsLabel(nearN) : weeksLabel(nearN);
   const W = (d: number, n: number) => Math.round(d * n * 100) / 100;
   // Each-category leagues (issue #51): the same fields, in expected categories won.
-  const D = (x: TradeSide) => (c.each ? x.delta_categories ?? 0 : x.delta_points);
-  const B = (x: TradeSide) => (c.each ? x.before_expected_categories ?? 0 : x.before_week_win_pct);
-  const A = (x: TradeSide) => (c.each ? x.after_expected_categories ?? 0 : x.after_week_win_pct);
+  const OD = (x: TradeSide) => (c.each ? x.delta_categories ?? 0 : x.delta_points);
+  // The user's side counts the stated punt when there is one (issue #120); the other team's never does.
+  const D = (x: TradeSide) => (byPunt ? puntSide(x)?.d : undefined) ?? OD(x);
+  const B = (x: TradeSide) => (byPunt ? puntSide(x)?.b : undefined) ?? (c.each ? x.before_expected_categories ?? 0 : x.before_week_win_pct);
+  const A = (x: TradeSide) => (byPunt ? puntSide(x)?.a : undefined) ?? (c.each ? x.after_expected_categories ?? 0 : x.after_week_win_pct);
   const unit = c.each ? { unit: "categories" as const } : {};
   if (o.mode === "search") {
     const offers = (o.offers ?? []).slice(0, 5).map((x) => ({
@@ -698,12 +706,13 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
         ...(x.next_weeks ? { next_category_wins: W(D(x.next_weeks.you), nearN) } : {}),
         ...(x.if_out_a_month ? { out_month_category_wins: W(D(x.if_out_a_month.you), headN) } : {}),
       } : {}),
-      ...(D(x.other_team) < 0 ? { other_delta_points: D(x.other_team) } : {}),
+      ...(OD(x.other_team) < 0 ? { other_delta_points: OD(x.other_team) } : {}),
+      ...(byPunt ? { overall_delta_points: OD(x.you), ...(c.each ? { overall_category_wins: W(OD(x.you), headN) } : {}) } : {}),
     }));
     // Issue #106: a short list says why, in one line; the near-misses (cost them as much or more than they gain you) follow it.
     const per = (d: number) => (c.each ? `${signed2(d)} a week` : `${signed(d)} points`);
     if (o.explain && (o.offers ?? []).length < (c.top ?? 5)) notes.push(o.explain.split(/(?<=\.) /).filter((x) => !x.includes("`near_misses`")).join(" "));
-    for (const x of (o.near_misses ?? []).filter((n) => !n.reason)) notes.push(`Near-miss, not offered: ${x.give} → ${x.get} (you ${per(D(x.you))}, them ${per(D(x.other_team))}).`);
+    for (const x of (o.near_misses ?? []).filter((n) => !n.reason)) notes.push(`Near-miss, not offered: ${x.give} → ${x.get} (you ${per(D(x.you))}, them ${per(OD(x.other_team))}).`);
     const od = o.out_no_date;
     if (od && offers.some((x) => x.out_month_delta_points !== undefined)) notes.push(`${od.players.join(", ")}: OUT with no return date. Offers assume back ${short(od.back_next_week)}; "out a month" is back ${short(od.out_a_month)}.`);
     const hasNext = offers.some((x) => x.next_delta_points !== undefined);
@@ -718,6 +727,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     return {
       kind: "trade", mode: "search", ...unit, header: { format }, offers,
       offer_labels: { headline: headLabel, ...(hasNext ? { next: nearLabel } : {}) },
+      ...(anyFit ? { punt_basis: { punted: anyFit.punted, ...((o.offers ?? [])[0]?.you.each_punt_fit ? { kept: o.offers![0]!.you.each_punt_fit!.kept } : {}) } } : {}),
       notes,
     };
   }
@@ -726,7 +736,9 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const card: TradeCard = {
     kind: "trade", mode: "evaluate", ...unit,
     header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}) },
-    headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you), ...(c.each ? { category_wins: W(D(you), headN), matchups: headN } : {}) },
+    headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you), ...(c.each ? { category_wins: W(D(you), headN), matchups: headN } : {}),
+      ...(byPunt && puntSide(you) ? { basis: "punt" as const, overall: { delta_points: OD(you), ...(c.each ? { category_wins: W(OD(you), headN) } : {}) } } : {}) },
+    ...(anyFit ? { punt_basis: { punted: anyFit.punted, ...(you.each_punt_fit ? { kept: you.each_punt_fit.kept } : {}) } } : {}),
     notes,
   };
   const ny = o.next_weeks?.you;
@@ -736,8 +748,8 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     const a = od.if_out_a_month.you;
     card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: D(a), before_pct: B(a), after_pct: A(a), ...(c.each ? { category_wins: W(D(a), headN) } : {}) };
   }
-  if (you.punt_fit) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
-  if (o.other_team) card.other_team = { delta_points: D(o.other_team), ...(c.each ? { category_wins: W(D(o.other_team), headN) } : {}) };
+  if (you.punt_fit && !byPunt) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
+  if (o.other_team) card.other_team = { delta_points: OD(o.other_team), ...(c.each ? { category_wins: W(OD(o.other_team), headN) } : {}) };
   // Issue #72: the side left with an open roster spot.
   if (you.roster_rule?.filled) notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled) notes.push("Their open roster spot: valued as a streaming spot.");
@@ -750,10 +762,11 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   if (c.points) {
     if (you.expected_week_points_delta !== undefined) card.expected_points = { you_delta: you.expected_week_points_delta, margin_delta: you.expected_week_points_delta };
   } else if (c.each && you.categories_delta) {
-    const d = wholePoints(Object.fromEntries(c.categoryOrder.filter((k) => k in you.categories_delta!).map((k) => [k, you.categories_delta![k]!])), D(you));
+    const skip = byPunt ? new Set(you.each_punt_fit?.punted ?? []) : new Set<string>();
+    const d = wholePoints(Object.fromEntries(c.categoryOrder.filter((k) => k in you.categories_delta! && !skip.has(k)).map((k) => [k, you.categories_delta![k]!])), D(you));
     card.categories = c.categoryOrder.filter((k) => k in d).map((k) => ({ name: k, delta_points: d[k]!, tone: toneOfDelta(d[k]!) }));
   } else if (you.categories_delta_points) {
-    const d = you.categories_delta_points;
+    const d = byPunt && you.punt_fit ? you.punt_fit.categories_delta_points : you.categories_delta_points;
     card.categories = c.categoryOrder.filter((k) => k in d).map((k) => ({ name: k, delta_points: d[k]!, tone: toneOfDelta(d[k]!) }));
   }
   return card;
@@ -799,9 +812,11 @@ export function renderTradeCard(card: TradeCard): string {
       `<div><div class="fa-mid ${dirClass(dw(x))}">${pts(x.delta_points, x.category_wins)}</div><div class="fa-label">${esc(cap(label))}${cats ? "" : `: ${lvl(x.before_pct)} → ${lvl(x.after_pct)}`}</div></div>`;
     const oa = card.out_a_month;
     const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
-    const headText = cats ? `${cap(hl.label)}${back}` : `Week win chance, ${hl.label}${back}: ${lvl(hl.before_pct)} → ${lvl(hl.after_pct)}`;
+    const puntTag = card.punt_basis ? `, your punt (${card.punt_basis.kept !== undefined ? `${card.punt_basis.kept} kept categories` : `no ${card.punt_basis.punted.join(", ")}`})` : "";
+    const headText = cats ? `${cap(hl.label)}${back}${puntTag}` : `Week win chance${puntTag}, ${hl.label}${back}: ${lvl(hl.before_pct)} → ${lvl(hl.after_pct)}`;
     // Each-category leagues: the next matchups go on the line under the headline (issue #67), beside the levels a week.
-    const besides = [...(oa ? [side(`${hl.label}, out a month (back ${short(oa.return_date)})`, oa)] : []), ...(card.next && !cats ? [side(card.next.label, card.next)] : []), ...(card.punt ? [side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt)] : [])];
+    const besides = [...(oa ? [side(`${hl.label}, out a month (back ${short(oa.return_date)})`, oa)] : []), ...(card.next && !cats ? [side(card.next.label, card.next)] : []), ...(card.punt ? [side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt)] : []),
+      ...(hl.overall ? [`<div><div class="fa-mid ${dirClass(dw(hl.overall))}">${pts(hl.overall.delta_points, hl.overall.category_wins)}</div><div class="fa-label">Overall, every category</div></div>`] : [])];
     html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(dw(hl))}">${pts(hl.delta_points, hl.category_wins)}</div><div class="fa-label">${esc(headText)}</div></div>` +
       (besides.length ? `<div class="fa-besides">${besides.join("")}</div>` : "") + `</div>`;
     const sub: string[] = [];
@@ -825,9 +840,9 @@ export function renderTradeCard(card: TradeCard): string {
     const l = card.offer_labels!;
     html += `<div class="fa-sub"></div>`;
     html += card.offers.length
-      ? `<div class="fa-rowlabel">${cats ? "Category wins added" : "Change in your week win chance (points)"}</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
-        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${sgn(x.out_month_delta_points, x.out_month_category_wins)}</span>` : ""}${x.other_delta_points !== undefined ? `<span class="fa-label"> · costs them ${cats ? `${signed2(x.other_delta_points)} a week` : `${signed(x.other_delta_points)} points`}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${sgn(x.delta_points, x.category_wins)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : sgn(x.next_delta_points, x.next_category_wins)}</span>` : ""}`).join("")}</div>`
-      : `<div class="fa-label">No one-for-one swap found that clearly helps you and is fair to them.</div>`;
+      ? `<div class="fa-rowlabel">${cats ? "Category wins added" : "Change in your week win chance (points)"}${card.punt_basis ? ` over your kept categories (punting ${esc(card.punt_basis.punted.join(", "))})` : ""}</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) =>
+        `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${sgn(x.out_month_delta_points, x.out_month_category_wins)}</span>` : ""}${x.overall_delta_points !== undefined ? `<span class="fa-label"> · overall ${sgn(x.overall_delta_points, x.overall_category_wins)}</span>` : ""}${x.other_delta_points !== undefined ? `<span class="fa-label"> · costs them ${cats ? `${signed2(x.other_delta_points)} a week` : `${signed(x.other_delta_points)} points`}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${sgn(x.delta_points, x.category_wins)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : sgn(x.next_delta_points, x.next_category_wins)}</span>` : ""}`).join("")}</div>`
+      : `<div class="fa-label">No swap found that clearly helps you and is fair to them.</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;

@@ -47,14 +47,19 @@ describe("issue #73: each-category punt", () => {
   test("the results are the same", () => {
     expect(withPunt.moves.map((m) => [m.add, m.delta_categories])).toEqual(without.moves.map((m) => [m.add, m.delta_categories]));
   });
-  test("trade: the same line, the per-category changes kept (punted ones included)", () => {
+  // Issue #120 supersedes the old line: with a stated punt the card counts the kept categories, overall beside it.
+  test("trade: the punt line; the per-category bars are the kept categories (issue #120)", () => {
     const t = analyze({ league: EACH, roster, trade: { weeks: 300, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, give: [roster[0]!], get: [opponent[0]!], punt: ["AST", "A/T"] } }, snapshot).trade!;
-    expect(t.card!.notes.join(" ")).toMatch(/^Overall .+ categories a week; with your stated punt \(AST, A\/T\): .+ of 9\.$/m);
+    expect(t.card!.notes.join(" ")).toContain("With your stated punt (AST, A/T), the numbers count your 9 kept categories");
     const html = renderTradeCard(t.card!);
-    expect(html).toContain("with your stated punt (AST, A/T)");
+    expect(html).toContain("With your stated punt (AST, A/T)");
+    expect(html).toContain("Overall, every category");
     const t0 = analyze({ league: EACH, roster, trade: { weeks: 300, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, give: [roster[0]!], get: [opponent[0]!] } }, snapshot).trade!;
     expect(t0.card!.notes.join(" ")).not.toContain("punt");
-    expect(t.card!.categories).toEqual(t0.card!.categories);
-    expect(t.card!.categories!.map((c) => c.name)).toContain("AST");
+    expect(t.card!.categories!.map((c) => c.name)).not.toContain("AST");
+    expect(t0.card!.categories!.map((c) => c.name)).toContain("AST");
+    expect(t.card!.headline!.basis).toBe("punt");
+    expect(t.card!.headline!.delta_points).toBe(t.you!.each_punt_fit!.delta_categories);
+    expect(t.card!.headline!.overall!.delta_points).toBe(t0.card!.headline!.delta_points);
   }, 60000);
 });
