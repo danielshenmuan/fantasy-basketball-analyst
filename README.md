@@ -15,7 +15,7 @@ It turns your league's rosters into plain answers: where your team is strong and
 ## What each skill does
 
 - **`analyst`**: the single entry point. Reads your saved league card, asks at most one question, and runs the right skill below.
-- **`setup`**: reads your league (Yahoo, ESPN, or pasted text), confirms the settings and roster with you, runs a first team check and saves a league card.
+- **`setup`**: reads your league (Yahoo, live through the optional Yahoo connector or from its pages; ESPN; or pasted text), confirms the settings and roster with you, runs a first team check and saves a league card.
 - **`team-check`**: where your team is strong or weak. Each category gets a percentile against simulated leagues of your size, with a win chance for each category and the week. In a points league: where your expected week points sit. In roto: expected final points and finishing chances.
 - **`matchup`**: this week against your real opponent, counting each player's real games from the NBA schedule. Win, tie and loss chances for the week and each category. Handles a week already under way, lineup slots, injury scenarios, and daily lineups and streaming in daily-lock leagues.
 - **`waiver`**: ranks each pickup (with its best drop) by how much it changes your weekly win chance, or in roto your expected final points. Respects your add limit and IL slots.
@@ -40,11 +40,16 @@ Every number is measured: a move's value is the difference between two simulatio
 
 - `engine/`: TypeScript engine with tests. `bun test` runs them; `bun run build` writes the single-file script `skills/team-check/scripts/analyze.mjs` (dependency-free, runs on Node). It holds league baselines, the simulated-league benchmark, the weekly matchup simulation for any category list and points, the roto projection, move scoring and the season outlook.
 - `skills/`: the agent skills, packaged as one Claude plugin (`.claude-plugin/`). `analyst/reading-a-league.md` is the shared guide for reading a league automatically (Yahoo pages, ESPN data endpoints, and the fallback ladder down to pasted text).
+- `engine/src/yahoo/`: the Yahoo connector (Yahoo-linked mode), an MCP server bundled as `skills/analyst/scripts/yahoo-connector.mjs`. It reads your Yahoo leagues live with your own Yahoo sign-in. Where every input comes from, and Yahoo's rules: [docs/data-sources.md](docs/data-sources.md).
 - `docs/`: how it works and how well. [matchup-simulation.md](docs/matchup-simulation.md) (the weekly model, any category list, points, live score, daily vs weekly), [calibration.md](docs/calibration.md), [daily-vs-weekly.md](docs/daily-vs-weekly.md), [team-check-bands.md](docs/team-check-bands.md), [roto-method.md](docs/roto-method.md), and design decisions in `docs/adr/`.
 
 ## Data
 
 Player numbers are computed from public box-score statistics and published nightly as one small file of per-season averages, each player's team and a four-week NBA schedule: `https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json`. League baselines are computed from it at run time because they depend on your league size. Raw game logs are not redistributed. A copy is bundled in `skills/team-check/data/snapshot.json` as an offline fallback; refresh it with `curl -o skills/team-check/data/snapshot.json <the URL above>`.
+
+## Yahoo-linked mode (optional)
+
+With a Yahoo developer app approved for the Fantasy Sports API, enter its Client ID and Secret in the plugin's options; the first time, the analyst gives you a Yahoo link to approve read-only access and asks for the code Yahoo shows. After that every skill reads your Yahoo leagues through the API (exact live scores, status codes, Yahoo ranks and % rostered, free agents in your league) and falls back to reading Yahoo pages when it can't. Nothing from Yahoo is stored. Fantasy data provided by Yahoo Fantasy. Details: [docs/data-sources.md](docs/data-sources.md).
 
 ## License
 

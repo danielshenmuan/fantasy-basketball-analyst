@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up roto standings (no real Yahoo data). -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league><league_key>466.l.1004</league_key><scoring_type>roto</scoring_type>
+  <standings><teams count="2">
+   <team><team_key>466.l.1004.t.1</team_key><name>Roto One</name>
+    <team_stats><stats><stat><stat_id>9004003</stat_id><value>1200/2500</value></stat><stat><stat_id>5</stat_id><value>.480</value></stat><stat><stat_id>12</stat_id><value>3200</value></stat><stat><stat_id>17</stat_id><value>210</value></stat></stats></team_stats>
+    <team_standings><rank>1</rank><points_for>40</points_for><outcome_totals><wins>0</wins><losses>0</losses><ties>0</ties></outcome_totals></team_standings></team>
+   <team><team_key>466.l.1004.t.2</team_key><name>Roto Two</name>
+    <team_stats><stats><stat><stat_id>9004003</stat_id><value>1100/2400</value></stat><stat><stat_id>5</stat_id><value>.458</value></stat><stat><stat_id>12</stat_id><value>3000</value></stat><stat><stat_id>17</stat_id><value>230</value></stat></stats></team_stats>
+    <team_standings><rank>2</rank><points_for>35</points_for></team_standings></team>
+  </teams></standings>
+ </league>
+</fantasy_content>

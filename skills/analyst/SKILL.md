@@ -32,6 +32,7 @@ Show the league in one line (name, host, categories or points scoring, teams) so
 | "What if X is out / back Thursday", "who do I start/bench today", "stream a spot for the rest of the week" | `matchup` (scenarios and daily options) |
 | A live snake draft: "I'm on the clock", "who should I pick", "best available for my team" (head-to-head categories or points) | `draft` |
 | Setting up or changing the league | `setup` |
+| "Any news on my players?", "who's hurt?", a status check-in (Yahoo, with the Yahoo connector) | `yahoo_status_changes` (see "Status alerts" in `reading-a-league.md`), then offer `matchup` or `waiver` |
 
 Send the card's `format` as `league.format` with every request. In a head-to-head category league it is `h2h_each_category` (every category counts in the standings) or `h2h_one_win` (the week is one win); the engine ranks moves by expected categories won in the first and by the week win chance in the second. A card without it gets one win and a warning: pass the warning on and offer to run setup again.
 

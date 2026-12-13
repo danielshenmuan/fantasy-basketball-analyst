@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <team>
+  <team_key>466.l.1001.t.3</team_key><name>Test Team A</name>
+  <managers><manager><nickname>Tester</nickname><email>tester@example.com</email></manager></managers>
+  <roster><coverage_type>date</coverage_type><date>2026-12-12</date>
+   <players count="3">
+    <player>
+     <player_key>466.p.1</player_key><player_id>1</player_id>
+     <name><full>Alpha Player</full><first>Alpha</first><last>Player</last></name>
+     <editorial_team_abbr>Bos</editorial_team_abbr><display_position>PG,SG</display_position>
+     <eligible_positions><position>PG</position><position>SG</position><position>G</position><position>Util</position></eligible_positions>
+     <is_undroppable>1</is_undroppable>
+     <selected_position><coverage_type>date</coverage_type><date>2026-12-12</date><position>PG</position></selected_position>
+    </player>
+    <player>
+     <player_key>466.p.2</player_key><player_id>2</player_id>
+     <name><full>Beta Player</full></name>
+     <status>O</status><status_full>Out (short-term injury)</status_full><injury_note>Wrist</injury_note>
+     <editorial_team_abbr>LAL</editorial_team_abbr>
+     <eligible_positions><position>C</position></eligible_positions>
+     <selected_position><position>IL</position></selected_position>
+    </player>
+    <player>
+     <player_key>466.p.3</player_key><player_id>3</player_id>
+     <name><full>Gamma Player</full></name>
+     <status>GTD</status><status_full>Game Time Decision</status_full><injury_note>Ankle</injury_note>
+     <editorial_team_abbr>NYK</editorial_team_abbr>
+     <eligible_positions><position>SF</position></eligible_positions>
+     <selected_position><position>BN</position></selected_position>
+     <has_recent_player_notes>1</has_recent_player_notes>
+    </player>
+   </players>
+  </roster>
+ </team>
+</fantasy_content>

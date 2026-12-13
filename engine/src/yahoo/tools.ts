@@ -1,0 +1,337 @@
+/**
+ * Yahoo-linked mode: the connector's tools. Each one reads Yahoo live (through the vendored reader and client: 1 call a second,
+ * backoff on HTTP 999 / 429 / 5xx, manager emails stripped) and answers in the shapes the skills already send to analyze.mjs.
+ * Nothing is cached; only the sign-in and the user's own players' status codes (for status alerts, 30 days at most) are kept.
+ */
+import { categoryCode } from "../anycat";
+import { buildAuthorizeUrl, exchangeCode, YahooClient } from "./vendor/client";
+import {
+  assertLeagueKey, assertTeamKey, leagueKeyOf, parseAllRosters, parseGameWeeks, parseLeaguePlayers, parseMyLeagues, parseMyTeams,
+  parseRoster, type YahooPlayer,
+} from "./vendor/reader";
+import {
+  formatOf, linkedLeague, linkedMatchup, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
+  toPlayerRef, type StatusState,
+} from "./map";
+import { appKeys, loadSignIn, readStatus, saveSignIn, signOut, statusPath, writePrivate } from "./session";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyObj = Record<string, any>;
+export interface Getter { get<T = unknown>(path: string): Promise<T> }
+
+export const ATTRIBUTION = "Fantasy data provided by Yahoo Fantasy (https://sports.yahoo.com/fantasy/)";
+const REDIRECT = "oob";
+
+export class NotSignedIn extends Error {}
+
+/** Engine category code -> Yahoo NBA stat id, for sorting the free-agent list by a category. */
+const SORT_STAT: Record<string, number> = {
+  MIN: 2, FGA: 3, FGM: 4, "FG%": 5, FTA: 6, FTM: 7, "FT%": 8, "3PA": 9, "3PM": 10, "3P%": 11, PTS: 12, OREB: 13, DREB: 14, REB: 15,
+  AST: 16, STL: 17, BLK: 18, TO: 19, "A/T": 20, PF: 21, DD: 27, TD: 28,
+};
+const WINDOWS = { last7: "lastweek", last30: "lastmonth", season: "season" } as const;
+type Window = keyof typeof WINDOWS;
+
+interface Tool {
+  name: string;
+  description: string;
+  inputSchema: AnyObj;
+  /** Reads Yahoo (needs a sign-in). */
+  yahoo: boolean;
+  run(args: AnyObj, y: Getter): Promise<unknown>;
+}
+
+const s = (type: string, description: string, extra: AnyObj = {}) => ({ type, description, ...extra });
+const obj = (properties: AnyObj, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
+const LEAGUE = s("string", "Yahoo league key, e.g. 466.l.12345 (from yahoo_my_teams).");
+const TEAM = s("string", "Yahoo team key, e.g. 466.l.12345.t.3 (from yahoo_my_teams).");
+
+const ymd = (d: unknown) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : undefined);
+
+async function myTeams(y: Getter) {
+  const teams = parseMyTeams(await y.get<AnyObj>("/users;use_login=1/games;game_keys=nba/teams"));
+  const leagues = parseMyLeagues(await y.get<AnyObj>("/users;use_login=1/games;game_keys=nba/leagues"));
+  const byKey = new Map(leagues.map((l) => [l.league_key, l]));
+  return teams.map((t) => {
+    const l = byKey.get(t.league_key);
+    return { league_key: t.league_key, league_name: l?.name ?? t.league_key, team_key: t.team_key, team_name: t.team_name,
+      teams: l?.num_teams ?? null, format: formatOf(l?.scoring_type ?? "") ?? l?.scoring_type ?? null, season: l?.season ?? null };
+  });
+}
+
+async function leagueOf(y: Getter, leagueKey: string) {
+  const settings = await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/settings`);
+  const weeks = parseGameWeeks(await y.get<AnyObj>("/game/nba/game_weeks"));
+  return { settings, weeks, linked: linkedLeague(settings, weeks) };
+}
+
+async function roster(y: Getter, teamKey: string, date?: string) {
+  const d = ymd(date) ? `;date=${date}` : "";
+  return parseRoster(await y.get<AnyObj>(`/team/${assertTeamKey(teamKey)}/roster${d}`));
+}
+
+/** Ranks and % rostered for players, 25 keys a call, in the league's context. */
+async function withRanks(y: Getter, leagueKey: string, players: YahooPlayer[]): Promise<YahooPlayer[]> {
+  const extra = new Map<string, YahooPlayer>();
+  for (let i = 0; i < players.length; i += 25) {
+    const keys = players.slice(i, i + 25).map((p) => p.player_key).filter((k) => /^\d+\.p\.\d+$/.test(k));
+    if (!keys.length) continue;
+    const got = parseLeaguePlayers(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/players;player_keys=${keys.join(",")};out=percent_owned,ranks`));
+    for (const p of got) extra.set(p.player_key, p);
+  }
+  return players.map((p) => {
+    const e = extra.get(p.player_key);
+    return e ? { ...p, ranks: e.ranks, percent_owned: e.percent_owned, percent_owned_delta: e.percent_owned_delta } : p;
+  });
+}
+
+export const TOOLS: Tool[] = [
+  {
+    name: "yahoo_connection",
+    description: "Whether the Yahoo connector is set up and signed in. No Yahoo call. Start here.",
+    inputSchema: obj({}),
+    yahoo: false,
+    async run() {
+      const keys = appKeys();
+      const sign = loadSignIn();
+      return {
+        app_keys: keys ? `found (${keys.source})` : "missing: set YAHOO_CLIENT_ID and YAHOO_CLIENT_SECRET, or ~/.fantasy-analyst/yahoo-app.json",
+        signed_in: Boolean(sign),
+        next: !keys ? "Fall back to reading Yahoo pages (reading-a-league.md)." : !sign ? "Call yahoo_sign_in." : "Call yahoo_my_teams.",
+      };
+    },
+  },
+  {
+    name: "yahoo_sign_in",
+    description: "Step 1 of a one-time Yahoo sign-in: returns a link. The user opens it, signs in to Yahoo, approves read-only Fantasy Sports access and pastes back the code Yahoo shows. Then call yahoo_finish_sign_in.",
+    inputSchema: obj({}),
+    yahoo: false,
+    async run() {
+      const keys = appKeys();
+      if (!keys) throw new Error("No Yahoo app keys: set YAHOO_CLIENT_ID and YAHOO_CLIENT_SECRET (or ~/.fantasy-analyst/yahoo-app.json), or read Yahoo pages instead.");
+      return {
+        url: buildAuthorizeUrl({ clientId: keys.clientId, redirectUri: REDIRECT, state: "fantasy-analyst" }),
+        tell_user: "Open this link, sign in to Yahoo, approve read-only Fantasy Sports access, and paste the code Yahoo shows here.",
+      };
+    },
+  },
+  {
+    name: "yahoo_finish_sign_in",
+    description: "Step 2 of the Yahoo sign-in: exchanges the code the user pasted for a sign-in kept on this computer only (~/.fantasy-analyst, private to the user), then lists the user's NBA teams.",
+    inputSchema: obj({ code: s("string", "The code Yahoo showed after approval.") }, ["code"]),
+    yahoo: false,
+    async run(args) {
+      const keys = appKeys();
+      if (!keys) throw new Error("No Yahoo app keys.");
+      const code = String(args.code ?? "").trim();
+      if (!/^[A-Za-z0-9._~-]{4,200}$/.test(code)) throw new Error("That does not look like a Yahoo code: paste exactly what Yahoo showed.");
+      const tokens = await exchangeCode({ clientId: keys.clientId, clientSecret: keys.clientSecret, redirectUri: REDIRECT, code });
+      saveSignIn(tokens);
+      const client = new YahooClient({ tokens, clientId: keys.clientId, clientSecret: keys.clientSecret });
+      return { signed_in: true, teams: await myTeams(client) };
+    },
+  },
+  {
+    name: "yahoo_sign_out",
+    description: "Deletes the Yahoo sign-in and the saved status-alert state from this computer.",
+    inputSchema: obj({}),
+    yahoo: false,
+    async run() {
+      return { removed: signOut().length > 0 };
+    },
+  },
+  {
+    name: "yahoo_my_teams",
+    description: "The signed-in user's Yahoo NBA teams this season: league key, league name, team key, team name, number of teams, format. 2 Yahoo calls.",
+    inputSchema: obj({}),
+    yahoo: true,
+    async run(_a, y) {
+      return { teams: await myTeams(y) };
+    },
+  },
+  {
+    name: "yahoo_league",
+    description: "A league's settings, ready for every analyze.mjs request's `league` (teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock) plus the rest of the league card. Read it live each session instead of saving it. 2 Yahoo calls.",
+    inputSchema: obj({ league_key: LEAGUE }, ["league_key"]),
+    yahoo: true,
+    async run(a, y) {
+      return (await leagueOf(y, String(a.league_key))).linked;
+    },
+  },
+  {
+    name: "yahoo_roster",
+    description: "One team's roster for a date (default today): each player with positions, IL slot as status \"IL\", the injury tag (Yahoo O -> OUT; Q, GTD, DTD and unknown codes are questionable), Yahoo's own status words and body part, and a news flag. with_ranks adds Yahoo's season rank and % rostered (for trades; 1 more call per 25 players). Use for the user's team, a trade partner or an opponent.",
+    inputSchema: obj({ team_key: TEAM, date: s("string", "YYYY-MM-DD; default today."), with_ranks: s("boolean", "Add rank and pct_rostered (trades).") }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = String(a.team_key);
+      const r = await roster(y, teamKey, a.date);
+      const players = a.with_ranks ? await withRanks(y, leagueKeyOf(teamKey), r.players) : r.players;
+      return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })) };
+    },
+  },
+  {
+    name: "yahoo_league_rosters",
+    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names, IL, injury tag; no stats). Also lists the team keys, for reading one team with yahoo_roster.",
+    inputSchema: obj({ league_key: LEAGUE, my_team_key: TEAM }, ["league_key", "my_team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const all = parseAllRosters(await y.get<AnyObj>(`/league/${assertLeagueKey(String(a.league_key))}/teams/roster`));
+      return { league_rosters: toLeagueRosters(all, String(a.my_team_key)), teams: all.map((t) => ({ team_key: t.team_key, team: t.team_name, players: t.players.length })) };
+    },
+  },
+  {
+    name: "yahoo_matchup",
+    description: "The user's matchup for a week (default the current one): opponent name and roster, week_start, period_end (two-week periods), and the live score banked so far for both sides as `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them). games_left still comes from skills/matchup/scripts/games-left.mjs. 2 Yahoo calls.",
+    inputSchema: obj({ team_key: TEAM, week: s("integer", "Matchup week number; default the current week.") }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const week = Number.isInteger(a.week) && a.week > 0 ? Number(a.week) : undefined;
+      const path = week ? `/league/${leagueKeyOf(teamKey)}/scoreboard;week=${week}` : `/league/${leagueKeyOf(teamKey)}/scoreboard`;
+      const m = linkedMatchup(await y.get<AnyObj>(path), teamKey, week);
+      if (!m) return { found: false, note: "No matchup for this team that week (a bye, or the playoffs are over)." };
+      const opp = m.opponent_team_key ? await roster(y, m.opponent_team_key) : null;
+      const notes: string[] = [];
+      if (m.so_far && m.so_far.you.fgm === undefined && m.so_far.you.fg_pct !== undefined) notes.push("Yahoo sent shooting percentages only: the live score is estimated.");
+      if (!m.so_far && m.status !== "preevent") notes.push("Yahoo sent no live stats for this matchup.");
+      return {
+        found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status,
+        opponent_name: m.opponent_name, opponent: opp ? opp.players.map((p) => toPlayerRef(p)) : null,
+        so_far: m.so_far, notes,
+      };
+    },
+  },
+  {
+    name: "yahoo_free_agents",
+    description: "Available players in the user's league, one list per sort, ready for `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`. `sorts`: category names as the league names them (each list sorted by that stat over the window) and/or \"yahoo_rank\" (Yahoo's actual rank over the window, the fallback list). 25 players per list, 1 Yahoo call per list. Each player has positions, injury tag, rank, pct_rostered and whether he is on waivers.",
+    inputSchema: obj({
+      league_key: LEAGUE,
+      sorts: s("array", "Category names and/or \"yahoo_rank\".", { items: { type: "string" }, maxItems: 10 }),
+      window: s("string", "last7 (default), last30 or season.", { enum: ["last7", "last30", "season"] }),
+      free_agents_only: s("boolean", "true: free agents only, no players on waivers (streaming)."),
+    }, ["league_key", "sorts"]),
+    yahoo: true,
+    async run(a, y) {
+      const leagueKey = assertLeagueKey(String(a.league_key));
+      const window: Window = a.window in WINDOWS ? a.window : "last7";
+      const status = a.free_agents_only ? "FA" : "A";
+      const lists: AnyObj[] = [];
+      const notes: string[] = [];
+      for (const by of (Array.isArray(a.sorts) ? a.sorts : []).slice(0, 10).map(String)) {
+        let sort: string;
+        if (by === "yahoo_rank" || by === "pct_rostered") sort = "AR";
+        else {
+          const code = categoryCode(by);
+          const id = code ? SORT_STAT[code] : undefined;
+          if (id === undefined) { notes.push(`"${by}" is not a category Yahoo can sort by: skipped.`); continue; }
+          sort = String(id);
+          if (code === "TO") notes.push("Yahoo's sort direction for turnovers was not verified: check that the list starts with the fewest.");
+        }
+        const players = parseLeaguePlayers(await y.get<AnyObj>(
+          `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
+        ));
+        lists.push({
+          by: sort === "AR" ? "yahoo_rank" : by,
+          window,
+          players: players.map((p) => ({ ...toPlayerRef(p, { ranks: true }), ...(p.ownership === "waivers" ? { on_waivers: true } : {}) })),
+        });
+      }
+      return { candidate_lists: lists, notes };
+    },
+  },
+  {
+    name: "yahoo_players",
+    description: "Look up players by name in the league's context: Yahoo status and body part, news flag, season rank, % rostered and who has him (free agent, waivers, or which team). Up to 10 names, 1 Yahoo call each.",
+    inputSchema: obj({ league_key: LEAGUE, names: s("array", "Player names.", { items: { type: "string" }, maxItems: 10 }) }, ["league_key", "names"]),
+    yahoo: true,
+    async run(a, y) {
+      const leagueKey = assertLeagueKey(String(a.league_key));
+      const out: AnyObj[] = [];
+      for (const name of (Array.isArray(a.names) ? a.names : []).slice(0, 10).map(String)) {
+        const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
+        if (!q) continue;
+        const found = parseLeaguePlayers(await y.get<AnyObj>(`/league/${leagueKey}/players;search=${encodeURIComponent(q)};out=percent_owned,ranks,ownership`));
+        out.push({ query: name, matches: found.slice(0, 5).map((p) => ({ ...toPlayerRef(p, { ranks: true }), owner: p.ownership === "team" ? p.owner_team_key : p.ownership })) });
+      }
+      return { players: out };
+    },
+  },
+  {
+    name: "yahoo_standings",
+    description: "League standings: each team's rank and record (outlook `standings`, `record`). In a roto league also each team's season totals by category, ready for `league.standings` (add rosters from yahoo_league_rosters and mark your team me: true). 1 Yahoo call (2 in roto).",
+    inputSchema: obj({ league_key: LEAGUE }, ["league_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const leagueKey = assertLeagueKey(String(a.league_key));
+      const parsed = await y.get<AnyObj>(`/league/${leagueKey}/standings`);
+      const scoring = String(parsed?.fantasy_content?.league?.scoring_type ?? "");
+      const out: AnyObj = { standings: linkedStandings(parsed) };
+      if (formatOf(scoring) === "roto") {
+        const settings = await y.get<AnyObj>(`/league/${leagueKey}/settings`);
+        out.roto_totals = rotoTotals(parsed, scoredCategories(settings));
+      }
+      return out;
+    },
+  },
+  {
+    name: "yahoo_outlook",
+    description: "Everything the outlook skill reads, in one go: the user's record, every other team's record, the remaining regular-season matchups with each opponent's name and roster, and the playoffs (teams, first week). Send the live score of the current week from yahoo_matchup as outlook.so_far. 5 Yahoo calls.",
+    inputSchema: obj({ team_key: TEAM }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const leagueKey = leagueKeyOf(teamKey);
+      const { linked } = await leagueOf(y, leagueKey);
+      const standings = linkedStandings(await y.get<AnyObj>(`/league/${leagueKey}/standings`));
+      const remaining = remainingMatchups(await y.get<AnyObj>(`/team/${teamKey}/matchups`), teamKey, linked.card.playoffs.start_week);
+      const rosters = new Map(parseAllRosters(await y.get<AnyObj>(`/league/${leagueKey}/teams/roster`)).map((t) => [t.team_key, t]));
+      const me = standings.find((t) => t.team_key === teamKey);
+      return {
+        league: linked.league,
+        outlook: {
+          record: me ? { wins: me.wins, losses: me.losses, ties: me.ties } : null,
+          standings: standings.filter((t) => t.team_key !== teamKey).map((t) => ({ team: t.team, wins: t.wins, losses: t.losses, ties: t.ties })),
+          remaining: remaining.map((m) => {
+            const r = m.opponent_team_key ? rosters.get(m.opponent_team_key) : undefined;
+            return { week_start: m.week_start, ...(m.opponent_name ? { opponent_name: m.opponent_name } : {}), ...(r ? { opponent: r.players.map((p) => toPlayerRef(p)) } : {}) };
+          }),
+          playoffs: { teams: linked.card.playoffs.teams, first_week: linked.card.playoffs.first_week },
+        },
+        notes: linked.notes,
+      };
+    },
+  },
+  {
+    name: "yahoo_status_changes",
+    description: "Status alerts for the user's own players: what changed since the last check (a new status such as O or GTD, a player back to healthy, a new Yahoo news flag, players added or dropped). The first check only records. Keeps the user's own players' status codes on this computer for at most 30 days. 1 Yahoo call.",
+    inputSchema: obj({ team_key: TEAM }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const r = await roster(y, teamKey);
+      const prev = readStatus<StatusState>();
+      const { changes, state, first_check } = statusChanges(prev, teamKey, r.players, new Date().toISOString());
+      writePrivate(statusPath(), state);
+      return { first_check, changes, checked: state.checked };
+    },
+  },
+];
+
+/** Runs a tool: signs in from the saved sign-in when it reads Yahoo, and keeps a refreshed sign-in. */
+export async function runTool(name: string, args: AnyObj, getter?: Getter): Promise<unknown> {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) throw new Error(`Unknown tool ${name}`);
+  if (!tool.yahoo) return tool.run(args ?? {}, getter as Getter);
+  if (getter) return { ...(await tool.run(args ?? {}, getter) as AnyObj), attribution: ATTRIBUTION };
+  const keys = appKeys();
+  const sign = loadSignIn();
+  if (!keys || !sign) throw new NotSignedIn(!keys ? "Yahoo app keys are not set up: read Yahoo pages instead (reading-a-league.md)." : "Not signed in to Yahoo: call yahoo_sign_in.");
+  const client = new YahooClient({ tokens: sign.tokens, clientId: keys.clientId, clientSecret: keys.clientSecret });
+  try {
+    return { ...(await tool.run(args ?? {}, client) as AnyObj), attribution: ATTRIBUTION };
+  } finally {
+    const t = client.getTokens();
+    if (t.access_token !== sign.tokens.access_token || t.refresh_token !== sign.tokens.refresh_token) saveSignIn(t);
+  }
+}

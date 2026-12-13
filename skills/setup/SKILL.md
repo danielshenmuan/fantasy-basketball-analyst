@@ -23,7 +23,7 @@ Ask which site hosts it (Yahoo, ESPN, Sleeper, CBS, or other) and ask them to na
 
 Read everything in one pass without asking the user to paste: follow `../analyst/reading-a-league.md` for the per-host recipes (Yahoo pages, ESPN data endpoints, how ESPN scoring items map to `league.categories` or `league.scoring`). Ask for pasted text only when those fail. In short, move to the next route only when the one before is unavailable or fails.
 
-1. **A connected league tool** (an MCP connector or plugin for that site), if one is available in this session.
+1. **A connected league tool** (an MCP connector or plugin for that site), if one is available in this session. For Yahoo this is the plugin's Yahoo connector: `yahoo_connection`, the one-time sign-in if needed, `yahoo_my_teams` to pick the league, then `yahoo_league` (every setting below except the tie rule, tiebreakers and the trade review when Yahoo does not send it) and `yahoo_roster`. See "Yahoo-linked mode" in `../analyst/reading-a-league.md`.
 2. **Claude in Chrome**, which works in the user's own signed-in browser. If its tools are not loaded, load them first. Open the league in a new tab, and read the settings page and the roster page.
 3. **The built-in browser or computer use**, if the session has one. If the site needs a login, ask the user to sign in in that window, then continue.
 4. **Pasted text.** Ask the user to open the league's settings page and roster page, select all, copy, and paste.
@@ -84,6 +84,8 @@ So at this step:
 - Do not store a punt in the profile unless the user states one themselves, and then save it as their stated choice, not as a finding. Save it as the categories exactly as the league names them: on the card `Stated strategy: punt FT%, TO`, and in the JSON `"strategy": {"punt": ["FT%", "TO"]}`. The `trade`, `waiver` and `team-check` skills pass it as `punt` (team check: top-level `punt`) and report punt fit beside the overall numbers, each naming the punt in one line ("Using your stated punt of FT% and TO from your league card"); a punt stated in chat overrides the card for that request. A points league has no categories to punt: do not save one there.
 
 ## 8. Save the league card
+
+**Yahoo-linked mode** (the league was read with the Yahoo connector): save only `"host": "yahoo"`, `league_name`, `team_name`, `league_key`, `team_key`, `tie_rule`, `tie_value`, `strategy` and `updated_at`, and on the printed card the same plus "Settings: read live from Yahoo". Every other setting is read again with `yahoo_league` at the start of each session (2 calls), because Yahoo's agreement does not allow keeping its data. If the connector later fails, read the settings from the Yahoo pages as below.
 
 Print the **league card**: a short block of plain text the user can save and paste back later. This is the portable form and it works in any chat app:
 

@@ -1,0 +1,36 @@
+# Data sources
+
+Where every input to the analyst comes from, and the rules each source comes with. As of 2026-12-13.
+
+| Source | What it gives | How it is read | Kept? |
+|---|---|---|---|
+| Nightly snapshot (nba_api pipeline, public NBA box scores) | Player per-game averages, NBA teams, the four-week NBA schedule | `snapshot.json` from `gs://fantasy-survivors-analyst-data` (bundled copy in `skills/team-check/data/` as a fallback) | Public file; no Yahoo data in it |
+| Yahoo Fantasy API (Yahoo-linked mode) | The user's leagues, settings, rosters, status codes, Yahoo ranks, % rostered, free agents, the live matchup score, standings, schedule | The plugin's Yahoo connector (`yahoo_*` tools), live, with the user's own Yahoo sign-in | No: see the rules below |
+| Yahoo pages in the user's browser | The same items, plus expected return dates and news on player pages | Claude in Chrome or the built-in browser, read-only (`skills/analyst/reading-a-league.md`) | No |
+| ESPN fantasy endpoints | ESPN leagues: settings, rosters, matchup, free agents | The user's signed-in ESPN tab (`reading-a-league.md`) | No |
+| The user | Pasted pages, screenshots, return dates from the news, stated punts | Chat | The league card keeps only settings and stated choices |
+
+The engine never sees where a roster came from: every route produces the same request (`engine/src/analyze.ts`). Rankings, weights and backtests use the nightly snapshot only, never Yahoo data.
+
+## Yahoo-linked mode
+
+The plugin ships an MCP server, `skills/analyst/scripts/yahoo-connector.mjs` (source `engine/src/yahoo/`, built by `bun run build`), declared in `.claude-plugin/plugin.json` as the `yahoo` server. Design: [ADR 0006](adr/0006-yahoo-linked-mode.md).
+
+- **Reader.** `engine/src/yahoo/vendor/` is a pinned copy of the shared reader from fantasy-league-history (`lib/yahoo/client.ts` and `reader.ts`; commit in `vendor/VENDOR.md`). `engine/src/yahoo/map.ts` turns its output into request shapes; `tools.ts` holds the tools; `server.ts` speaks MCP over stdio.
+- **App keys.** A Yahoo developer app approved for the Fantasy Sports API. Set in the plugin's options (`yahoo_client_id`, and `yahoo_client_secret`, which Claude Code keeps in its credential store), or `YAHOO_CLIENT_ID` / `YAHOO_CLIENT_SECRET` in the environment, or `~/.fantasy-analyst/yahoo-app.json`. Never committed.
+- **Sign-in.** OAuth with scope `fspt-r` (read) and the out-of-band redirect: `yahoo_sign_in` gives the link, `yahoo_finish_sign_in` takes the code. The token is saved to `~/.fantasy-analyst/yahoo-token.json` (mode 600) on the user's computer. `YAHOO_OAUTH2_FILE` may point at an existing token file instead (read only, never written). `yahoo_sign_out` deletes it.
+- **Calls.** At most 1 a second; HTTP 999, 429 and 5xx back off 2 s, 4 s, 8 s (or `Retry-After`) and retry. A team check is 3 to 4 calls, a matchup 2, a waiver read 1 per category list, the outlook 5.
+- **Statuses.** O is OUT; INJ the injured list; SUSP and NA as they are; Q, GTD, DTD and any new code are questionable (a game-time decision). The IL slot comes from the roster's selected position.
+- **Not in the API:** expected return dates, news text (only a "recent notes" flag), projections, league-specific % rostered (Yahoo-wide only). Return dates still come from Yahoo player pages or the user.
+
+### Rules (Yahoo API agreement, with Daniel's decisions of 2026-12-12)
+
+- **Shown only to the user, in their chat.** No Yahoo numbers in social posts or public files; social posts show no ownership numbers.
+- **Not stored.** The connector caches nothing. The league card in Yahoo-linked mode keeps the league and team keys and the user's own choices; settings are read live each session. AI answers that contain Yahoo data are not kept past 30 days. The only Yahoo-derived file is the status-alert state: the user's own players' status codes from the last check, replaced after 30 days.
+- **No full-league stat dumps.** Other teams' rosters carry names, IL and injury tags only. Stats appear only for the two sides of the user's own matchup and, in roto, each team's season totals the roto analysis needs.
+- **Never train or tune on Yahoo data.** Rankings, weights and backtests use the nightly snapshot.
+- **Personal data.** Managers' email addresses are removed the moment a response is parsed and never logged; errors never echo tokens.
+- **Attribution.** Every tool result carries "Fantasy data provided by Yahoo Fantasy", and the skills end each answer that used it with that line.
+- **Yahoo can end access at any time.** Every skill falls back to the page route, then pasted text.
+
+The nightly Yahoo ownership job (Yahoo-wide % rostered stored next to ESPN) lives in nba_api and is documented there (`docs/DATA-SOURCES.md`); the analyst does not read it.

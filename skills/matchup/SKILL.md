@@ -22,7 +22,7 @@ This skill is read-only. Never ask for a password and never send adds, drops, tr
 
 Read both rosters, the opponent and the live score **in one pass without asking for pasted text**: follow `../analyst/reading-a-league.md` (Yahoo matchup and team pages; ESPN `view=mMatchup` for the opponent and banked stats, and `view=mRoster` for both rosters). Ask the user to paste only when those routes fail. Move on only when the one before fails, and say why in a few words.
 
-1. A connected league tool for that site.
+1. A connected league tool for that site. On Yahoo, the plugin's Yahoo connector: `yahoo_roster` for your roster and `yahoo_matchup` for the opponent, his roster, the period dates and the live score with made and attempted shots (exact, not estimated); `yahoo_free_agents` with `free_agents_only: true` for streaming lists. See "Yahoo-linked mode" in `../analyst/reading-a-league.md`.
 2. Claude in Chrome, in the user's own signed-in browser (open the pages in a new tab).
 3. The built-in browser or computer use; if a login is needed, ask the user to sign in themselves.
 4. Text the user pastes from the roster and matchup pages.

@@ -1,10 +1,37 @@
 {
   "name": "fantasy-basketball-analyst",
-  "version": "0.5.0",
-  "description": "A free fantasy basketball analyst for head-to-head category, head-to-head points and roto leagues: league setup, team health check, weekly matchup, pickups, trades and snake-draft help. Reads your league from Yahoo, ESPN or a pasted roster.",
+  "version": "0.6.0",
+  "description": "A free fantasy basketball analyst for head-to-head category, head-to-head points and roto leagues: league setup, team health check, weekly matchup, pickups, trades and snake-draft help. Reads your league live from Yahoo (optional Yahoo sign-in), ESPN or a pasted roster.",
   "author": {
     "name": "Daniel Shen"
   },
   "homepage": "https://github.com/danielshenmuan/fantasy-basketball-analyst",
-  "license": "MIT"
+  "license": "MIT",
+  "mcpServers": {
+    "yahoo": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/skills/analyst/scripts/yahoo-connector.mjs"
+      ],
+      "env": {
+        "YAHOO_CLIENT_ID": "${user_config.yahoo_client_id}",
+        "YAHOO_CLIENT_SECRET": "${user_config.yahoo_client_secret}"
+      }
+    }
+  },
+  "userConfig": {
+    "yahoo_client_id": {
+      "type": "string",
+      "title": "Yahoo app Client ID (optional)",
+      "description": "Client ID of a Yahoo developer app approved for the Fantasy Sports API. Leave empty to read Yahoo pages in your browser instead.",
+      "default": ""
+    },
+    "yahoo_client_secret": {
+      "type": "string",
+      "title": "Yahoo app Client Secret (optional)",
+      "description": "Client Secret of that Yahoo app. Stored in Claude Code's credential store, never in the plugin.",
+      "sensitive": true,
+      "default": ""
+    }
+  }
 }
