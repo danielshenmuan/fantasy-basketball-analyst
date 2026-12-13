@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up team stats for a day with nothing played yet (no real Yahoo data). -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <team><team_key>466.l.1001.t.7</team_key><name>Test Team G</name>
+  <team_stats><coverage_type>date</coverage_type><date>2026-12-12</date><stats>
+   <stat><stat_id>9004003</stat_id><value>-/-</value></stat><stat><stat_id>5</stat_id><value>-</value></stat>
+   <stat><stat_id>9007006</stat_id><value>-/-</value></stat><stat><stat_id>8</stat_id><value>-</value></stat>
+   <stat><stat_id>10</stat_id><value>-</value></stat><stat><stat_id>12</stat_id><value>-</value></stat>
+   <stat><stat_id>15</stat_id><value>-</value></stat><stat><stat_id>16</stat_id><value>-</value></stat>
+   <stat><stat_id>17</stat_id><value>-</value></stat><stat><stat_id>18</stat_id><value>-</value></stat>
+   <stat><stat_id>19</stat_id><value>-</value></stat>
+  </stats></team_stats></team>
+</fantasy_content>

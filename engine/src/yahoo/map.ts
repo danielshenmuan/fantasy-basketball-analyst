@@ -315,6 +315,38 @@ function teamStats(t: AnyObj): Record<string, number> {
   return out;
 }
 
+/** Issue #140: `/team/{key}/stats;type=date;date=D` (raw parsed XML) -> that day's stats in the `so_far` shape (empty when nothing played yet). */
+export function dayStats(parsed: AnyObj): Record<string, number> {
+  const out = teamStats(content(parsed)?.team ?? {});
+  delete out.tov_from_ratio; delete out.tov_unknown;
+  return out;
+}
+
+const PCT: [string, string, string][] = [["fg_pct", "fgm", "fga"], ["ft_pct", "ftm", "fta"], ["fg3_pct", "fg3m", "fg3a"]];
+/**
+ * Issue #140: the live score without today's stats (`so_far` minus `today`), for when today's games are still being played:
+ * counts are subtracted; a percentage is rebuilt from made/attempted, or left out when Yahoo sent only the percentage
+ * (`lost` names it). `points` is subtracted only when today's stats carry it.
+ */
+export function withoutToday(soFar: Record<string, number>, today: Record<string, number>): { stats: Record<string, number>; lost: string[] } {
+  const stats: Record<string, number> = {}, lost: string[] = [];
+  const pctKeys = new Set(PCT.map((p) => p[0]));
+  for (const [k, v] of Object.entries(soFar)) {
+    if (pctKeys.has(k)) continue;
+    if (k === "points" && today.points === undefined) continue;
+    stats[k] = Math.round((v - (today[k] ?? 0)) * 100) / 100;
+  }
+  for (const [pk, m, a] of PCT) {
+    if (soFar[pk] === undefined) continue;
+    if (stats[m] !== undefined && stats[a] !== undefined) { if (stats[a] > 0) stats[pk] = Math.round((stats[m] / stats[a]) * 1000) / 1000; }
+    else lost.push(pk);
+  }
+  return { stats, lost };
+}
+
+/** Issue #140: true when a day's stats show anything played. */
+export const playedAny = (x: Record<string, number>): boolean => Object.entries(x).some(([k, v]) => k !== "points" && !k.endsWith("_pct") && v !== 0);
+
 /** `/team/{key}/matchups;weeks={w}` or `/league/{key}/scoreboard` (raw parsed XML) -> the user's matchup that week. */
 export function linkedMatchup(parsed: AnyObj, myTeamKey: string, week?: number): LinkedMatchup | null {
   const c = content(parsed);

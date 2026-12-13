@@ -47,6 +47,8 @@ Mid-week, read the live score from the matchup page (or ESPN's `scoreByStat`, se
 
 If the helper cannot run, use `"remaining_share"` instead of `games_left` (the page's games remaining divided by total, e.g. 34 of 43 = 0.79): rougher, because it gives every player the same share. Games in progress are in neither the banked stats nor the games left; say so.
 
+**Games being played now** (issue #140). A live score read during tonight's games already holds part of them. In Yahoo-linked mode, `yahoo_matchup` then also returns `so_far_before_today`: run the helper from today, and if its `today.state` is not `final`, send `so_far_before_today` with those games (today counted in full, once). When `today.state` is `final`, send `so_far` and count from tomorrow. On a page read during games, count from tomorrow and say tonight's unfinished games are only partly in.
+
 **What the host shows decides the route, and the result always says which one it used (`matchup.live_score`):**
 
 - **`exact`**: you gave `fgm`, `fga`, `ftm`, `fta` for both sides (ESPN's matchup page and box score usually show made/attempted; read them). Nothing is guessed.
