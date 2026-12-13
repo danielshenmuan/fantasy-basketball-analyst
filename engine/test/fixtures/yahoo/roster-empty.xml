@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <team><team_key>466.l.1006.t.2</team_key><name>E Two</name><roster><coverage_type>date</coverage_type><players></players></roster></team>
+</fantasy_content>

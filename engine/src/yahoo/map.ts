@@ -175,6 +175,19 @@ export function longPeriods(weeks: GameWeek[]): MatchupPeriod[] {
   return weeks.filter((w) => ymd(w.start) && ymd(w.end) && days(w.start, w.end) > 7).map((w) => ({ start: w.start, end: w.end }));
 }
 
+/** The league's own matchup periods longer than a week, from the user's team schedule (`/team/{key}/matchups`). */
+export function teamPeriods(parsedMatchups: AnyObj): MatchupPeriod[] {
+  const seen = new Set<string>();
+  const out: MatchupPeriod[] = [];
+  for (const m of arr<AnyObj>(content(parsedMatchups)?.team?.matchups?.matchup)) {
+    const start = ymd(m?.week_start), end = ymd(m?.week_end);
+    if (!start || !end || days(start, end) <= 7 || seen.has(start)) continue;
+    seen.add(start);
+    out.push({ start, end });
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
+
 /** `/league/{key}/settings` (raw parsed XML) + `/game/nba/game_weeks` -> the league card and the request's `league`. */
 export function linkedLeague(parsedSettings: AnyObj, weeks: GameWeek[]): LinkedLeague {
   const l = content(parsedSettings)?.league ?? {};
@@ -269,6 +282,7 @@ export interface LinkedMatchup {
   opponent_name: string | null;
   /** Ready for `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them, else percentages). */
   so_far: { you: Record<string, number>; opponent: Record<string, number> } | null;
+  notes: string[];
 }
 
 function teamStats(t: AnyObj): Record<string, number> {
@@ -288,6 +302,11 @@ function teamStats(t: AnyObj): Record<string, number> {
   }
   const pts = num(t?.team_points?.total);
   if (pts !== null) out.points = pts;
+  // A league that scores A/T but not TO: Yahoo sends the ratio, not turnovers. Turnovers = assists / ratio, rounded (estimated).
+  if (out.tov === undefined && out.ast !== undefined) {
+    const at = num(arr<AnyObj>(t?.team_stats?.stats?.stat).find((x) => num(x?.stat_id) === 20)?.value);
+    if (at !== null && at > 0) { out.tov = Math.round(out.ast / at); out.tov_from_ratio = 1; }
+  }
   return out;
 }
 
@@ -305,6 +324,12 @@ export function linkedMatchup(parsed: AnyObj, myTeamKey: string, week?: number):
   const you = me ? teamStats(me) : {};
   const them = opp ? teamStats(opp) : {};
   const started = status === "midevent" || status === "postevent";
+  const notes: string[] = [];
+  if (you.tov_from_ratio || them.tov_from_ratio) {
+    notes.push("Yahoo sends A/T but not turnovers for this league: turnovers so far are worked out from assists and A/T (off by 1 at most).");
+    delete you.tov_from_ratio; delete them.tov_from_ratio;
+  }
+  const blank = (x: Record<string, number>) => Object.values(x).every((v) => v === 0);
   return {
     week: num(m?.week),
     week_start: ymd(m?.week_start),
@@ -312,7 +337,8 @@ export function linkedMatchup(parsed: AnyObj, myTeamKey: string, week?: number):
     status,
     opponent_team_key: opp ? str(opp?.team_key) : null,
     opponent_name: opp ? str(opp?.name) : null,
-    so_far: started && Object.keys(you).length && Object.keys(them).length ? { you, opponent: them } : null,
+    so_far: started && Object.keys(you).length && Object.keys(them).length && !(blank(you) && blank(them)) ? { you, opponent: them } : null,
+    notes,
   };
 }
 

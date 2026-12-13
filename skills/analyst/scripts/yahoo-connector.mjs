@@ -4292,6 +4292,18 @@ var days = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}
 function longPeriods(weeks) {
   return weeks.filter((w) => ymd(w.start) && ymd(w.end) && days(w.start, w.end) > 7).map((w) => ({ start: w.start, end: w.end }));
 }
+function teamPeriods(parsedMatchups) {
+  const seen = new Set;
+  const out = [];
+  for (const m of arr(content2(parsedMatchups)?.team?.matchups?.matchup)) {
+    const start = ymd(m?.week_start), end = ymd(m?.week_end);
+    if (!start || !end || days(start, end) <= 7 || seen.has(start))
+      continue;
+    seen.add(start);
+    out.push({ start, end });
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
 function linkedLeague(parsedSettings, weeks) {
   const l = content2(parsedSettings)?.league ?? {};
   const s = l?.settings ?? {};
@@ -4412,6 +4424,13 @@ function teamStats(t) {
   const pts = num2(t?.team_points?.total);
   if (pts !== null)
     out.points = pts;
+  if (out.tov === undefined && out.ast !== undefined) {
+    const at = num2(arr(t?.team_stats?.stats?.stat).find((x) => num2(x?.stat_id) === 20)?.value);
+    if (at !== null && at > 0) {
+      out.tov = Math.round(out.ast / at);
+      out.tov_from_ratio = 1;
+    }
+  }
   return out;
 }
 function linkedMatchup(parsed, myTeamKey, week) {
@@ -4428,6 +4447,13 @@ function linkedMatchup(parsed, myTeamKey, week) {
   const you = me ? teamStats(me) : {};
   const them = opp ? teamStats(opp) : {};
   const started = status === "midevent" || status === "postevent";
+  const notes = [];
+  if (you.tov_from_ratio || them.tov_from_ratio) {
+    notes.push("Yahoo sends A/T but not turnovers for this league: turnovers so far are worked out from assists and A/T (off by 1 at most).");
+    delete you.tov_from_ratio;
+    delete them.tov_from_ratio;
+  }
+  const blank = (x) => Object.values(x).every((v) => v === 0);
   return {
     week: num2(m?.week),
     week_start: ymd(m?.week_start),
@@ -4435,7 +4461,8 @@ function linkedMatchup(parsed, myTeamKey, week) {
     status,
     opponent_team_key: opp ? str2(opp?.team_key) : null,
     opponent_name: opp ? str2(opp?.name) : null,
-    so_far: started && Object.keys(you).length && Object.keys(them).length ? { you, opponent: them } : null
+    so_far: started && Object.keys(you).length && Object.keys(them).length && !(blank(you) && blank(them)) ? { you, opponent: them } : null,
+    notes
   };
 }
 function linkedStandings(parsed) {
@@ -4597,6 +4624,7 @@ var REDIRECT = "oob";
 
 class NotSignedIn extends Error {
 }
+var EMPTY_ROSTER = "No players on this roster: the league may not have drafted yet, or it is inactive this season.";
 var SORT_STAT = {
   MIN: 2,
   FGA: 3,
@@ -4644,10 +4672,16 @@ async function myTeams(y) {
     };
   });
 }
-async function leagueOf(y, leagueKey) {
+async function leagueOf(y, leagueKey, teamKey, matchups) {
   const settings = await y.get(`/league/${assertLeagueKey(leagueKey)}/settings`);
   const weeks = parseGameWeeks(await y.get("/game/nba/game_weeks"));
-  return { settings, weeks, linked: linkedLeague(settings, weeks) };
+  const linked = linkedLeague(settings, weeks);
+  const sched = matchups ?? (teamKey ? await y.get(`/team/${assertTeamKey(teamKey)}/matchups`) : undefined);
+  if (sched)
+    linked.league.matchup_periods = teamPeriods(sched);
+  else
+    linked.notes.push("Two-week periods are Yahoo's NBA-wide weeks: pass team_key to read this league's own schedule.");
+  return { settings, weeks, linked };
 }
 async function roster(y, teamKey, date) {
   const d = ymd2(date) ? `;date=${date}` : "";
@@ -4737,11 +4771,11 @@ var TOOLS = [
   },
   {
     name: "yahoo_league",
-    description: "A league's settings, ready for every analyze.mjs request's `league` (teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock) plus the rest of the league card. Read it live each session instead of saving it. 2 Yahoo calls.",
-    inputSchema: obj({ league_key: LEAGUE }, ["league_key"]),
+    description: "A league's settings, ready for every analyze.mjs request's `league` (teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock) plus the rest of the league card. Pass the user's team_key so two-week periods come from this league's own schedule. Read it live each session instead of saving it. 3 Yahoo calls (2 without team_key).",
+    inputSchema: obj({ league_key: LEAGUE, team_key: TEAM }, ["league_key"]),
     yahoo: true,
     async run(a, y) {
-      return (await leagueOf(y, String(a.league_key))).linked;
+      return (await leagueOf(y, String(a.league_key), a.team_key ? String(a.team_key) : undefined)).linked;
     }
   },
   {
@@ -4753,7 +4787,8 @@ var TOOLS = [
       const teamKey = String(a.team_key);
       const r = await roster(y, teamKey, a.date);
       const players = a.with_ranks ? await withRanks(y, leagueKeyOf(teamKey), r.players) : r.players;
-      return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })) };
+      const notes = players.length ? [] : [EMPTY_ROSTER];
+      return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })), notes };
     }
   },
   {
@@ -4779,10 +4814,12 @@ var TOOLS = [
       if (!m)
         return { found: false, note: "No matchup for this team that week (a bye, or the playoffs are over)." };
       const opp = m.opponent_team_key ? await roster(y, m.opponent_team_key) : null;
-      const notes = [];
+      const notes = [...m.notes];
+      if (opp && opp.players.length === 0 && !m.so_far)
+        notes.push(`${EMPTY_ROSTER} The matchup has no stats yet.`);
       if (m.so_far && m.so_far.you.fgm === undefined && m.so_far.you.fg_pct !== undefined)
         notes.push("Yahoo sent shooting percentages only: the live score is estimated.");
-      if (!m.so_far && m.status !== "preevent")
+      else if (!m.so_far && m.status !== "preevent")
         notes.push("Yahoo sent no live stats for this matchup.");
       return {
         found: true,
@@ -4825,8 +4862,10 @@ var TOOLS = [
             continue;
           }
           sort = String(id);
-          if (code === "TO")
-            notes.push("Yahoo's sort direction for turnovers was not verified: check that the list starts with the fewest.");
+          if (code === "TO" || code === "PF") {
+            notes.push(`${by} is lower-is-better: a list sorted by fewest is players who have not played, so it was skipped (the other lists cover it).`);
+            continue;
+          }
         }
         const players = parseLeaguePlayers(await y.get(`/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window2]};count=25;out=percent_owned,ranks,ownership`));
         lists.push({
@@ -4881,9 +4920,10 @@ var TOOLS = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const leagueKey = leagueKeyOf(teamKey);
-      const { linked } = await leagueOf(y, leagueKey);
+      const sched = await y.get(`/team/${teamKey}/matchups`);
+      const { linked } = await leagueOf(y, leagueKey, teamKey, sched);
       const standings = linkedStandings(await y.get(`/league/${leagueKey}/standings`));
-      const remaining = remainingMatchups(await y.get(`/team/${teamKey}/matchups`), teamKey, linked.card.playoffs.start_week);
+      const remaining = remainingMatchups(sched, teamKey, linked.card.playoffs.start_week);
       const rosters = new Map(parseAllRosters(await y.get(`/league/${leagueKey}/teams/roster`)).map((t) => [t.team_key, t]));
       const me = standings.find((t) => t.team_key === teamKey);
       return {

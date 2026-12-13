@@ -22,4 +22,4 @@ Every skill read Yahoo by opening league pages in the user's signed-in browser a
 - Each session reads settings live (2 calls) instead of trusting a saved card.
 - The connector needs Yahoo app keys. Our approved app's keys stay private; other users either bring their own approved app or use the page route.
 - When the site's reader changes, re-copy it into `engine/src/yahoo/vendor/` and update `VENDOR.md`.
-- Not verified against live Yahoo in tests (fixtures are made up in Yahoo's shape): the TO sort direction, IL+ rules, the 3PTM/A stat id and the weekly-deadline values. The tools say so in `notes`.
+- Fixtures are made up in Yahoo's shape. The live run on Daniel's 8 leagues (2026-12-13) found and fixed: A/T leagues get no turnovers in the live score (now worked out from assists and A/T), an undrafted league returns empty rosters (now a note), a turnovers-sorted free-agent list is players who have not played (now skipped), and two-week periods are read from the league's own schedule. Still not seen live: IL+ rules, the 3PTM/A stat id, weekly lineup deadlines, GTD/DTD codes.

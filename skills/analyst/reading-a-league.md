@@ -37,13 +37,13 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 **Start:** call `yahoo_connection`. It says whether the connector is set up and signed in.
 - `app_keys` missing: the plugin was installed without Yahoo app keys. Go straight to the Yahoo pages below; do not mention keys unless the user asks.
 - Not signed in: call `yahoo_sign_in`, give the user its link in one line ("Open this, sign in to Yahoo, approve read-only access, and paste the code here"), then `yahoo_finish_sign_in` with the code they paste. This is once per computer; the sign-in stays in `~/.fantasy-analyst`, private to the user. Never ask for a Yahoo password.
-- Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear.
+- Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear. Read every `notes` line the tools return and pass on the ones that change an answer.
 
 **What to call for each item** (about 1 call a second; a team check is 3 to 4 calls, a matchup 2):
 
 | Item | Tool | Goes into the request as |
 |---|---|---|
-| League settings | `yahoo_league` | `league` (as returned: teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock), plus the card fields in `card` |
+| League settings | `yahoo_league` with the league key and your `team_key` (two-week periods then come from this league's own schedule) | `league` (as returned: teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock), plus the card fields in `card` |
 | Your roster (today, or a date) | `yahoo_roster` with your `team_key` | `roster` (positions, IL slot as `"status":"IL"`, injury tag, Yahoo status words, news flag) |
 | Every other team's roster | `yahoo_league_rosters` | `league_rosters` (team check rank), and its `teams` list for a trade partner's `team_key` |
 | A trade partner's roster with rank and % rostered | `yahoo_roster` with `with_ranks: true`, for both teams | `trade.other_roster` and `roster` (`rank`, `pct_rostered` already on each player) |
@@ -57,7 +57,10 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 What the API does **not** give, and where it still comes from:
 - **Expected return dates and news text.** Yahoo's API has only a news flag (`news_flag: true`) and the status. For a player tagged OUT, read the return date from his Yahoo player page in the browser (the route below) or ask the user, as before; without one the engine assumes him back next week and also scores him out a month.
 - **League-specific % rostered.** `pct_rostered` is Yahoo-wide. Who is free in *this* league is exact (the free-agent tools list only available players; `on_waivers` marks players on waivers).
-- **Turnovers sort direction** and **IL+ rules** were not verified: the tools say so in `notes`; check the first names of a turnovers list, and ask which statuses IL+ takes if it matters.
+- **Lower-is-better categories (TO, PF)** get no free-agent list: sorted by fewest, Yahoo's list is players who have not played (checked live). The other category lists and the `yahoo_rank` list cover them; the tool says so in `notes`.
+- **IL+ rules** were not read: ask which statuses IL+ takes if it matters.
+- **A/T leagues:** Yahoo's live score has the ratio, not turnovers; the connector works turnovers out from assists and A/T (off by 1 at most) and says so in `notes`.
+- **An empty roster** (a league not drafted yet, or inactive) comes back with a note: say so and stop for that league.
 - **Status codes:** O is OUT, INJ is the injured list; Q, GTD, DTD and any code Yahoo adds later count as questionable (a game-time decision).
 
 If any `yahoo_*` call fails (Yahoo down, sign-in expired, access ended), say so in a few words and continue with the Yahoo pages below for that item. Do not retry more than once.

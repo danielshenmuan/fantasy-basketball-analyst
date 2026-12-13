@@ -10,7 +10,7 @@ import {
   parseRoster, type YahooPlayer,
 } from "./vendor/reader";
 import {
-  formatOf, linkedLeague, linkedMatchup, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
+  formatOf, linkedLeague, linkedMatchup, teamPeriods, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
 import { appKeys, loadSignIn, readStatus, saveSignIn, signOut, statusPath, writePrivate } from "./session";
@@ -23,6 +23,8 @@ export const ATTRIBUTION = "Fantasy data provided by Yahoo Fantasy (https://spor
 const REDIRECT = "oob";
 
 export class NotSignedIn extends Error {}
+
+const EMPTY_ROSTER = "No players on this roster: the league may not have drafted yet, or it is inactive this season.";
 
 /** Engine category code -> Yahoo NBA stat id, for sorting the free-agent list by a category. */
 const SORT_STAT: Record<string, number> = {
@@ -59,10 +61,15 @@ async function myTeams(y: Getter) {
   });
 }
 
-async function leagueOf(y: Getter, leagueKey: string) {
+/** Settings and weeks; with the user's team, two-week periods come from that league's own schedule (1 more call). */
+async function leagueOf(y: Getter, leagueKey: string, teamKey?: string, matchups?: AnyObj) {
   const settings = await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/settings`);
   const weeks = parseGameWeeks(await y.get<AnyObj>("/game/nba/game_weeks"));
-  return { settings, weeks, linked: linkedLeague(settings, weeks) };
+  const linked = linkedLeague(settings, weeks);
+  const sched = matchups ?? (teamKey ? await y.get<AnyObj>(`/team/${assertTeamKey(teamKey)}/matchups`) : undefined);
+  if (sched) linked.league.matchup_periods = teamPeriods(sched);
+  else linked.notes.push("Two-week periods are Yahoo's NBA-wide weeks: pass team_key to read this league's own schedule.");
+  return { settings, weeks, linked };
 }
 
 async function roster(y: Getter, teamKey: string, date?: string) {
@@ -151,11 +158,11 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_league",
-    description: "A league's settings, ready for every analyze.mjs request's `league` (teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock) plus the rest of the league card. Read it live each session instead of saving it. 2 Yahoo calls.",
-    inputSchema: obj({ league_key: LEAGUE }, ["league_key"]),
+    description: "A league's settings, ready for every analyze.mjs request's `league` (teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock) plus the rest of the league card. Pass the user's team_key so two-week periods come from this league's own schedule. Read it live each session instead of saving it. 3 Yahoo calls (2 without team_key).",
+    inputSchema: obj({ league_key: LEAGUE, team_key: TEAM }, ["league_key"]),
     yahoo: true,
     async run(a, y) {
-      return (await leagueOf(y, String(a.league_key))).linked;
+      return (await leagueOf(y, String(a.league_key), a.team_key ? String(a.team_key) : undefined)).linked;
     },
   },
   {
@@ -167,7 +174,8 @@ export const TOOLS: Tool[] = [
       const teamKey = String(a.team_key);
       const r = await roster(y, teamKey, a.date);
       const players = a.with_ranks ? await withRanks(y, leagueKeyOf(teamKey), r.players) : r.players;
-      return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })) };
+      const notes = players.length ? [] : [EMPTY_ROSTER];
+      return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })), notes };
     },
   },
   {
@@ -192,9 +200,10 @@ export const TOOLS: Tool[] = [
       const m = linkedMatchup(await y.get<AnyObj>(path), teamKey, week);
       if (!m) return { found: false, note: "No matchup for this team that week (a bye, or the playoffs are over)." };
       const opp = m.opponent_team_key ? await roster(y, m.opponent_team_key) : null;
-      const notes: string[] = [];
+      const notes: string[] = [...m.notes];
+      if (opp && opp.players.length === 0 && !m.so_far) notes.push(`${EMPTY_ROSTER} The matchup has no stats yet.`);
       if (m.so_far && m.so_far.you.fgm === undefined && m.so_far.you.fg_pct !== undefined) notes.push("Yahoo sent shooting percentages only: the live score is estimated.");
-      if (!m.so_far && m.status !== "preevent") notes.push("Yahoo sent no live stats for this matchup.");
+      else if (!m.so_far && m.status !== "preevent") notes.push("Yahoo sent no live stats for this matchup.");
       return {
         found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status,
         opponent_name: m.opponent_name, opponent: opp ? opp.players.map((p) => toPlayerRef(p)) : null,
@@ -226,7 +235,11 @@ export const TOOLS: Tool[] = [
           const id = code ? SORT_STAT[code] : undefined;
           if (id === undefined) { notes.push(`"${by}" is not a category Yahoo can sort by: skipped.`); continue; }
           sort = String(id);
-          if (code === "TO") notes.push("Yahoo's sort direction for turnovers was not verified: check that the list starts with the fewest.");
+          if (code === "TO" || code === "PF") {
+            // Checked live (Dec 13): sorted by fewest, the list is players who have not played. Not a pickup list.
+            notes.push(`${by} is lower-is-better: a list sorted by fewest is players who have not played, so it was skipped (the other lists cover it).`);
+            continue;
+          }
         }
         const players = parseLeaguePlayers(await y.get<AnyObj>(
           `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
@@ -282,9 +295,10 @@ export const TOOLS: Tool[] = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const leagueKey = leagueKeyOf(teamKey);
-      const { linked } = await leagueOf(y, leagueKey);
+      const sched = await y.get<AnyObj>(`/team/${teamKey}/matchups`);
+      const { linked } = await leagueOf(y, leagueKey, teamKey, sched);
       const standings = linkedStandings(await y.get<AnyObj>(`/league/${leagueKey}/standings`));
-      const remaining = remainingMatchups(await y.get<AnyObj>(`/team/${teamKey}/matchups`), teamKey, linked.card.playoffs.start_week);
+      const remaining = remainingMatchups(sched, teamKey, linked.card.playoffs.start_week);
       const rosters = new Map(parseAllRosters(await y.get<AnyObj>(`/league/${leagueKey}/teams/roster`)).map((t) => [t.team_key, t]));
       const me = standings.find((t) => t.team_key === teamKey);
       return {

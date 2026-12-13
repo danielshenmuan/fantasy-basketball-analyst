@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
 import { parseGameWeeks, parseRoster } from "../src/yahoo/vendor/reader";
-import { injuryTag, linkedLeague, linkedMatchup, madeAttempted, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toPlayerRef } from "../src/yahoo/map";
+import { injuryTag, linkedLeague, linkedMatchup, madeAttempted, remainingMatchups, rotoTotals, scoredCategories, statusChanges, teamPeriods, toPlayerRef } from "../src/yahoo/map";
 import { runTool, TOOLS, type Getter } from "../src/yahoo/tools";
 import { handle } from "../src/yahoo/server";
 
@@ -96,6 +96,19 @@ describe("matchup", () => {
     expect(m.so_far!.opponent.ftm).toBeUndefined();
     expect(JSON.stringify(m)).not.toContain("Other One");
   });
+  test("A/T league: turnovers worked out from assists and A/T, with a note (live finding Dec 13)", () => {
+    const m = linkedMatchup(fx("scoreboard-at.xml"), "466.l.1005.t.1")!;
+    expect(m.so_far!.you.tov).toBe(83);
+    expect(m.so_far!.opponent.tov).toBe(76);
+    expect(m.so_far!.you.tov_from_ratio).toBeUndefined();
+    expect(m.notes.join(" ")).toContain("A/T");
+  });
+  test("an undrafted league's all-zero matchup is not a live score", () => {
+    expect(linkedMatchup(fx("scoreboard-empty.xml"), "466.l.1006.t.1")!.so_far).toBeNull();
+  });
+  test("two-week periods from the league's own schedule", () => {
+    expect(teamPeriods(fx("team-matchups.xml"))).toEqual([{ start: "2026-11-30", end: "2026-12-13" }]);
+  });
   test("remaining regular-season matchups", () => {
     expect(remainingMatchups(fx("team-matchups.xml"), "466.l.1001.t.3", 20)).toEqual([
       { week: 7, week_start: "2026-11-30", opponent_team_key: "466.l.1001.t.7", opponent_name: "Test Team G", status: "midevent" },
@@ -174,13 +187,14 @@ describe("tools", () => {
   test("free agents: one list per sort, category ids, waivers flagged, unknown sorts skipped", async () => {
     const y = yahoo();
     const out = (await runTool("yahoo_free_agents", { league_key: "466.l.1001", sorts: ["AST", "Turnovers", "yahoo_rank", "Bogus"], window: "last30" }, y)) as { candidate_lists: { by: string; window: string; players: Record<string, unknown>[] }[]; notes: string[] };
-    expect(out.candidate_lists.map((l) => [l.by, l.window])).toEqual([["AST", "last30"], ["Turnovers", "last30"], ["yahoo_rank", "last30"]]);
+    expect(out.candidate_lists.map((l) => [l.by, l.window])).toEqual([["AST", "last30"], ["yahoo_rank", "last30"]]);
     expect(y.calls[0]).toBe("/league/466.l.1001/players;status=A;sort=16;sort_type=lastmonth;count=25;out=percent_owned,ranks,ownership");
-    expect(y.calls[2]).toContain("sort=AR");
+    expect(y.calls.length).toBe(2);
+    expect(y.calls[1]).toContain("sort=AR");
     expect(out.candidate_lists[0]!.players[0]).toMatchObject({ name: "Delta Player", positions: ["PF", "C"], rank: 88, pct_rostered: 20 });
     expect(out.candidate_lists[0]!.players[1]).toMatchObject({ name: "Epsilon Player", injury: "Q", on_waivers: true });
     expect(out.notes.join(" ")).toContain("Bogus");
-    expect(out.notes.join(" ")).toContain("turnovers");
+    expect(out.notes.join(" ")).toContain("Turnovers is lower-is-better");
   });
 
   test("streaming asks for free agents only", async () => {
@@ -196,6 +210,24 @@ describe("tools", () => {
     const rem = out.outlook.remaining as { week_start: string; opponent_name: string; opponent: unknown[] }[];
     expect(rem.map((r) => [r.week_start, r.opponent_name, r.opponent.length])).toEqual([["2026-11-30", "Test Team G", 1], ["2026-12-14", "Test Team B", 2]]);
     expect(out.outlook.playoffs).toEqual({ teams: 6, first_week: "2027-03-08" });
+  });
+
+  test("league with team_key: periods from its own schedule; without: a note", async () => {
+    const y = yahoo();
+    const withTeam = (await runTool("yahoo_league", { league_key: "466.l.1001", team_key: "466.l.1001.t.3" }, y)) as { league: { matchup_periods: unknown[] }; notes: string[] };
+    expect(withTeam.league.matchup_periods).toEqual([{ start: "2026-11-30", end: "2026-12-13" }]);
+    expect(y.calls).toContain("/team/466.l.1001.t.3/matchups");
+    const without = (await runTool("yahoo_league", { league_key: "466.l.1001" }, yahoo())) as { notes: string[] };
+    expect(without.notes.join(" ")).toContain("pass team_key");
+  });
+
+  test("an undrafted league says so", async () => {
+    const y = fakeYahoo([[/scoreboard/, "scoreboard-empty.xml"], [/roster/, "roster-empty.xml"]]);
+    const m = (await runTool("yahoo_matchup", { team_key: "466.l.1006.t.1" }, y)) as { so_far: unknown; notes: string[] };
+    expect(m.so_far).toBeNull();
+    expect(m.notes.join(" ")).toContain("may not have drafted");
+    const r = (await runTool("yahoo_roster", { team_key: "466.l.1006.t.2" }, y)) as { notes: string[] };
+    expect(r.notes.join(" ")).toContain("may not have drafted");
   });
 
   test("bad keys are refused before any call", async () => {
