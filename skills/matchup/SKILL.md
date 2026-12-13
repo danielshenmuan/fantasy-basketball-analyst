@@ -22,7 +22,7 @@ This skill is read-only. Never ask for a password and never send adds, drops, tr
 
 Read both rosters, the opponent and the live score **in one pass without asking for pasted text**: follow `../analyst/reading-a-league.md` (Yahoo matchup and team pages; ESPN `view=mMatchup` for the opponent and banked stats, and `view=mRoster` for both rosters). Ask the user to paste only when those routes fail. Move on only when the one before fails, and say why in a few words.
 
-1. A connected league tool for that site.
+1. A connected league tool for that site. On Yahoo, the plugin's Yahoo connector: `yahoo_roster` for your roster and `yahoo_matchup` for the opponent, his roster, the period dates and the live score with made and attempted shots (exact, not estimated); `yahoo_free_agents` with `free_agents_only: true` for streaming lists. See "Yahoo-linked mode" in `../analyst/reading-a-league.md`.
 2. Claude in Chrome, in the user's own signed-in browser (open the pages in a new tab).
 3. The built-in browser or computer use; if a login is needed, ask the user to sign in themselves.
 4. Text the user pastes from the roster and matchup pages.
@@ -46,6 +46,8 @@ Mid-week, read the live score from the matchup page (or ESPN's `scoreByStat`, se
 ```
 
 If the helper cannot run, use `"remaining_share"` instead of `games_left` (the page's games remaining divided by total, e.g. 34 of 43 = 0.79): rougher, because it gives every player the same share. Games in progress are in neither the banked stats nor the games left; say so.
+
+**Games being played now** (issue #140). A live score read during tonight's games already holds part of them. In Yahoo-linked mode, `yahoo_matchup` then also returns `so_far_before_today`: run the helper from today, and if its `today.state` is not `final`, send `so_far_before_today` with those games (today counted in full, once). When `today.state` is `final`, send `so_far` and count from tomorrow. On a page read during games, count from tomorrow and say tonight's unfinished games are only partly in.
 
 **What the host shows decides the route, and the result always says which one it used (`matchup.live_score`):**
 

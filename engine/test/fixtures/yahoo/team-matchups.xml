@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up team schedule in Yahoo's shape (no real Yahoo data). -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name>
+  <matchups count="4">
+   <matchup><week>6</week><week_start>2026-11-23</week_start><week_end>2026-11-29</week_end><status>postevent</status><is_playoffs>0</is_playoffs>
+    <teams><team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name></team><team><team_key>466.l.1001.t.4</team_key><name>Test Team B</name></team></teams></matchup>
+   <matchup><week>7</week><week_start>2026-11-30</week_start><week_end>2026-12-13</week_end><status>midevent</status><is_playoffs>0</is_playoffs>
+    <teams><team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name></team><team><team_key>466.l.1001.t.7</team_key><name>Test Team G</name></team></teams></matchup>
+   <matchup><week>8</week><week_start>2026-12-14</week_start><week_end>2026-12-20</week_end><status>preevent</status><is_playoffs>0</is_playoffs>
+    <teams><team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name></team><team><team_key>466.l.1001.t.4</team_key><name>Test Team B</name></team></teams></matchup>
+   <matchup><week>20</week><week_start>2027-03-08</week_start><week_end>2027-03-14</week_end><status>preevent</status><is_playoffs>1</is_playoffs>
+    <teams><team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name></team><team><team_key>466.l.1001.t.4</team_key><name>Test Team B</name></team></teams></matchup>
+  </matchups>
+ </team>
+</fantasy_content>

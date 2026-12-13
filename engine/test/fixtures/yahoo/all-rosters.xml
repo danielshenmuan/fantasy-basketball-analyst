@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up rosters (no real Yahoo data). -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league><league_key>466.l.1001</league_key>
+  <teams count="3">
+   <team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name>
+    <managers><manager><email>tester@example.com</email></manager></managers>
+    <roster><players><player><player_key>466.p.1</player_key><name><full>Alpha Player</full></name><eligible_positions><position>PG</position></eligible_positions><selected_position><position>PG</position></selected_position></player></players></roster></team>
+   <team><team_key>466.l.1001.t.4</team_key><name>Test Team B</name>
+    <roster><players>
+     <player><player_key>466.p.20</player_key><name><full>Zeta Player</full></name><status>INJ</status><eligible_positions><position>C</position></eligible_positions><selected_position><position>IL</position></selected_position></player>
+     <player><player_key>466.p.21</player_key><name><full>Eta Player</full></name><status>DTD</status><eligible_positions><position>SG</position></eligible_positions><selected_position><position>SG</position></selected_position></player>
+    </players></roster></team>
+   <team><team_key>466.l.1001.t.7</team_key><name>Test Team G</name>
+    <roster><players><player><player_key>466.p.30</player_key><name><full>Theta Player</full></name><eligible_positions><position>SF</position><position>PF</position><position>Util</position></eligible_positions><selected_position><position>BN</position></selected_position></player></players></roster></team>
+  </teams>
+ </league>
+</fantasy_content>

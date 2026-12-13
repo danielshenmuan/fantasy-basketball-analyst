@@ -96,11 +96,15 @@ describe("trade card: points league", () => {
 
 describe("trade card: a stated punt", () => {
   const o = run(league, { ...one, punt: ["FT%", "TO"] });
-  test("punt fit beside the overall number, labelled as the user's stated punt", () => {
+  // Issue #120: the stated punt leads; the overall number sits beside it.
+  test("punt fit is the headline, the overall number beside it", () => {
     const p = o.you!.punt_fit!;
-    expect(o.card!.punt).toEqual({ punted: p.punted, delta_points: p.delta_points, before_pct: p.before_week_win_pct, after_pct: p.after_week_win_pct });
-    expect(o.card!.headline!.delta_points).toBe(o.you!.delta_points);
-    expect(renderTradeCard(o.card!)).toContain("Your stated punt (FT%, TO)");
+    expect(o.card!.headline).toMatchObject({ delta_points: p.delta_points, before_pct: p.before_week_win_pct, after_pct: p.after_week_win_pct, basis: "punt", overall: { delta_points: o.you!.delta_points } });
+    expect(o.card!.punt).toBeUndefined();
+    expect(o.card!.punt_basis).toEqual({ punted: ["FT%", "TO"] });
+    const html = renderTradeCard(o.card!);
+    expect(html).toContain("Week win chance, your punt (no FT%, TO)");
+    expect(html).toContain("Overall, every category");
   });
   test("no punt on the card unless one was stated", () => {
     expect(run(league, one).card!.punt).toBeUndefined();

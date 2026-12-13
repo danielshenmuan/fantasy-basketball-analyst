@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up game weeks in Yahoo's shape. -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <game><game_key>466</game_key><game_weeks count="4">
+  <game_week><week>6</week><start>2026-11-23</start><end>2026-11-29</end></game_week>
+  <game_week><week>7</week><start>2026-11-30</start><end>2026-12-13</end></game_week>
+  <game_week><week>8</week><start>2026-12-14</start><end>2026-12-20</end></game_week>
+  <game_week><week>20</week><start>2027-03-08</start><end>2027-03-14</end></game_week>
+ </game_weeks></game>
+</fantasy_content>

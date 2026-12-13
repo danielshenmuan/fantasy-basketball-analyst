@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fantasy_content xml:lang="en-US" yahoo:uri="http://fantasysports.yahooapis.com/fantasy/v2/users;use_login=1/games;game_keys=nba/teams" time="80ms" copyright="Data provided by Yahoo! and STATS, LLC" refresh_rate="60" xmlns:yahoo="http://www.yahooapis.com/v1/base.rng" xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <users count="1">
+  <user>
+   <guid>TESTGUID</guid>
+   <games count="1">
+    <game>
+     <game_key>466</game_key>
+     <code>nba</code>
+     <season>2026</season>
+     <teams count="2">
+      <team>
+       <team_key>466.l.1001.t.3</team_key>
+       <team_id>3</team_id>
+       <name>Test Team A</name>
+       <managers><manager><manager_id>3</manager_id><nickname>Tester</nickname><guid>TESTGUID</guid><is_current_login>1</is_current_login><email>tester@example.com</email></manager></managers>
+      </team>
+      <team>
+       <team_key>466.l.1002.t.11</team_key>
+       <team_id>11</team_id>
+       <name>Test Team B</name>
+      </team>
+     </teams>
+    </game>
+   </games>
+  </user>
+ </users>
+</fantasy_content>

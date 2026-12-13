@@ -439,58 +439,107 @@ export const swapGains = (dm: number, minGain = 0): boolean => dm > 0 && dm >= m
  */
 export const swapFair = (dm: number, dt: number, minTheirs = 0, fairCost = 0): boolean => dt >= minTheirs || (minTheirs - dt <= fairCost && minTheirs - dt < dm);
 
-export interface Offer { give: Entry; get: Entry; mine: TradeResult; theirs: TradeResult }
+export interface Offer {
+  /** The first player of each side (one-for-one: the only one). */
+  give: Entry; get: Entry;
+  /** Issue #120: every player of each side (packages have up to `maxPlayers`). */
+  gives: Entry[]; gets: Entry[];
+  mine: TradeResult; theirs: TradeResult;
+}
+
+/** Issue #120: the most players a side of a searched package may have, and how many candidates per side the package pass keeps. */
+export const MAX_PACKAGE_PLAYERS = 3;
+const PACKAGE_GIVES = 4, PACKAGE_GETS = 5;
+
+/** All subsets of `xs` with 1..max members, smallest first. */
+function subsets<T>(xs: T[], max: number): T[][] {
+  const out: T[][] = [];
+  const rec = (start: number, cur: T[]) => {
+    if (cur.length) out.push(cur.slice());
+    if (cur.length === max) return;
+    for (let i = start; i < xs.length; i++) { cur.push(xs[i]!); rec(i + 1, cur); cur.pop(); }
+  };
+  rec(0, []);
+  return out.sort((a, b) => a.length - b.length);
+}
 
 /**
- * One-for-one offers between two rosters that raise the user's weekly win chance by at least `minGain` (default: any
+ * Offers between two rosters that raise the user's weekly win chance by at least `minGain` (default: any
  * amount) without lowering the other team's (by more than `minTheirDelta`, default: not at all). Issue #106: with `fairCost`,
  * a swap that costs the other team at most `fairCost` and less than it gains the user is an offer too (a near-fair swap a
  * real manager would propose); its `other_team` change says what it costs them. Best for the user first. A model of the
  * two rosters only: it knows nothing about what the other owner values.
+ *
+ * Issue #120: `score` is the user's own measure (the stated punt: kept categories only); offers are screened and ranked by its
+ * change, and the overall change stays in `mine.delta`. `give` / `get` (player ids) restrict the offers: every offer gives at
+ * least one of `give` and gets at least one of `get`. `maxPlayers` (2 or 3) adds packages of up to that many players a side,
+ * built from the best few players of each side in the one-for-one pass (and every `give` / `get` player).
  */
 export function searchTrades(
   mine: Entry[], theirs: Entry[], env: MoveEnv,
-  opts: { top?: number; minTheirDelta?: number; minGain?: number; fairCost?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean } = {},
+  opts: { top?: number; minTheirDelta?: number; minGain?: number; fairCost?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean;
+    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number } = {},
 ): Offer[] {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const minGain = opts.minGain ?? 0, fairCost = opts.fairCost ?? 0;
+  const mineScore = opts.score ?? objective;
+  const maxPlayers = Math.max(1, Math.min(MAX_PACKAGE_PLAYERS, Math.floor(opts.maxPlayers ?? 1)));
+  const giveSet = opts.give?.length ? new Set(opts.give) : undefined, getSet = opts.get?.length ? new Set(opts.get) : undefined;
   // Issue #106: an offer gains the user a real amount, and costs the other team nothing, or a little and less than the user gains.
   const gains = (dm: number) => swapGains(dm, minGain);
   const fair = (dm: number, dt: number) => swapFair(dm, dt, minTheirs, fairCost);
-  const baseMine = objective(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
-  const found: { give: Entry; get: Entry; dm: number; dt: number }[] = [];
-  const near: typeof found = [];
+  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
+  type Found = { gives: Entry[]; gets: Entry[]; dm: number; dt: number };
+  const found: Found[] = [];
+  const near: Found[] = [];
   // Issue #60: swaps for a player held out (low confidence) are never offers; the best few are listed apart.
-  const heldOut: typeof found = [];
+  const heldOut: Found[] = [];
   let pairs = 0, slotBlocked = 0, helpYou = 0, tooSmall = 0;
-  for (const give of mine)
-    for (const get of theirs) {
-      // Never offer a swap that moves no one across: the same player on both sides, or one you already have (issue #36).
-      if (get.id === give.id || mine.some((p) => p.id === get.id) || theirs.some((p) => p.id === give.id)) continue;
-      // Issue #61: players on an injured list count in their rosters' scores but are not offered in the search.
-      if (give.il || get.il) continue;
-      pairs++;
-      const nextMine = mine.filter((p) => p.id !== give.id).concat(get), nextTheirs = theirs.filter((p) => p.id !== get.id).concat(give);
-      if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; continue; }
-      const dm = objective(scoreRoster(nextMine, env, quick)) - baseMine;
-      if (dm <= 0) continue;
-      helpYou++;
-      if (!gains(dm)) { tooSmall++; continue; }
-      const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
-      if (fair(dm, dt)) {
-        // Issue #60: a player held out goes apart only when the swap helps both sides; one that costs them is not listed.
-        if (!opts.holdOut?.(get)) found.push({ give, get, dm, dt });
-        else if (dt >= minTheirs) heldOut.push({ give, get, dm, dt });
-      }
-      else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss) near.push({ give, get, dm, dt });
+  const bestGive = new Map<number, number>(), bestGet = new Map<number, number>();
+  const note = (m: Map<number, number>, id: number, v: number) => m.set(id, Math.max(m.get(id) ?? -Infinity, v));
+  const tryOne = (gives: Entry[], gets: Entry[]) => {
+    const giveIds = new Set(gives.map((p) => p.id)), getIds = new Set(gets.map((p) => p.id));
+    // Never offer a swap that moves no one across: the same player on both sides, or one you already have (issue #36).
+    if (gets.some((g) => giveIds.has(g.id) || mine.some((p) => p.id === g.id)) || gives.some((g) => theirs.some((p) => p.id === g.id))) return;
+    // Issue #61: players on an injured list count in their rosters' scores but are not offered in the search.
+    if (gives.some((p) => p.il) || gets.some((p) => p.il)) return;
+    if (giveSet && !gives.some((p) => giveSet.has(p.id))) return;
+    if (getSet && !gets.some((p) => getSet.has(p.id))) return;
+    pairs++;
+    const nextMine = mine.filter((p) => !giveIds.has(p.id)).concat(gets), nextTheirs = theirs.filter((p) => !getIds.has(p.id)).concat(gives);
+    if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; return; }
+    const dm = mineScore(scoreRoster(nextMine, env, quick)) - baseMine;
+    if (gives.length === 1 && gets.length === 1) { note(bestGive, gives[0]!.id, dm); note(bestGet, gets[0]!.id, dm); }
+    if (dm <= 0) return;
+    helpYou++;
+    if (!gains(dm)) { tooSmall++; return; }
+    const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
+    if (fair(dm, dt)) {
+      // Issue #60: a player held out goes apart only when the swap helps both sides; one that costs them is not listed.
+      if (!gets.some((g) => opts.holdOut?.(g))) found.push({ gives, gets, dm, dt });
+      else if (dt >= minTheirs) heldOut.push({ gives, gets, dm, dt });
     }
+    else if (opts.nearMiss !== undefined && dt >= minTheirs - opts.nearMiss) near.push({ gives, gets, dm, dt });
+  };
+  for (const give of mine) for (const get of theirs) tryOne([give], [get]);
+  if (maxPlayers > 1) {
+    // Issue #120: packages from the best few players of each side in the one-for-one pass, plus every player asked for.
+    const pick = (side: Entry[], best: Map<number, number>, asked: Set<number> | undefined, n: number) => {
+      const ranked = side.filter((p) => !p.il && best.has(p.id)).sort((a, b) => best.get(b.id)! - best.get(a.id)!);
+      const askedFirst = asked ? side.filter((p) => asked.has(p.id) && !p.il) : [];
+      return [...askedFirst, ...ranked.filter((p) => !asked?.has(p.id)).slice(0, n)];
+    };
+    const G = subsets(pick(mine, bestGive, giveSet, PACKAGE_GIVES), maxPlayers), T = subsets(pick(theirs, bestGet, getSet, PACKAGE_GETS), maxPlayers);
+    for (const gs of G) for (const ts of T) if (gs.length > 1 || ts.length > 1) tryOne(gs, ts);
+  }
   found.sort((a, b) => b.dm - a.dm);
   // Re-score twice as many as asked for at full length; keep only those that still gain you enough and stay fair to them, best for you first.
   const top = opts.top ?? 5;
-  const full = (list: typeof found) => list.map(({ give, get }) => ({ give, get, mine: evaluateTrade(mine, [give], [get], env), theirs: evaluateTrade(theirs, [get], [give], env) }));
-  const holds = (o: Offer) => gains(o.mine.delta) && fair(o.mine.delta, o.theirs.delta);
-  const kept = full(found.slice(0, top * 2)).filter(holds).sort((a, b) => b.mine.delta - a.mine.delta);
+  const full = (list: Found[]): Offer[] => list.map(({ gives, gets }) => ({ give: gives[0]!, get: gets[0]!, gives, gets, mine: evaluateTrade(mine, gives, gets, env), theirs: evaluateTrade(theirs, gets, gives, env) }));
+  const gainOf = (o: Offer) => mineScore(o.mine.after) - mineScore(o.mine.before);
+  const holds = (o: Offer) => gains(gainOf(o)) && fair(gainOf(o), o.theirs.delta);
+  const kept = full(found.slice(0, top * 2)).filter(holds).sort((a, b) => gainOf(b) - gainOf(a));
   const offers = kept.slice(0, top);
   if (opts.stats) {
     const st = opts.stats;
@@ -502,15 +551,16 @@ export function searchTrades(
       // The best swap for each player held out (one line per player), at most 3 players.
       heldOut.sort((a, b) => b.dm - a.dm);
       const room = Math.min(3, top);
-      const best = heldOut.filter((x, i) => heldOut.findIndex((y) => y.get.id === x.get.id) === i).slice(0, room * 2);
-      st.heldOut = full(best).filter((o) => holds(o) && o.theirs.delta >= minTheirs).sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
+      const key = (x: Found) => x.gets.map((p) => p.id).join("+");
+      const best = heldOut.filter((x, i) => heldOut.findIndex((y) => key(y) === key(x)) === i).slice(0, room * 2);
+      st.heldOut = full(best).filter((o) => holds(o) && o.theirs.delta >= minTheirs).sort((a, b) => gainOf(b) - gainOf(a)).slice(0, room);
     }
     // Issue #52: when the list is short, the best swaps that help you but cost them a little (issue #106: as much as or more than they gain you), re-scored at full length. Never offers.
     if (opts.nearMiss !== undefined && offers.length < top) {
       near.sort((a, b) => b.dm - a.dm);
       const room = Math.min(3, top - offers.length);
-      st.nearMisses = full(near.slice(0, room * 2)).filter((o) => gains(o.mine.delta) && !fair(o.mine.delta, o.theirs.delta) && o.theirs.delta >= minTheirs - opts.nearMiss!)
-        .sort((a, b) => b.mine.delta - a.mine.delta).slice(0, room);
+      st.nearMisses = full(near.slice(0, room * 2)).filter((o) => gains(gainOf(o)) && !fair(gainOf(o), o.theirs.delta) && o.theirs.delta >= minTheirs - opts.nearMiss!)
+        .sort((a, b) => gainOf(b) - gainOf(a)).slice(0, room);
     }
   }
   return offers;
