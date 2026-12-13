@@ -34,9 +34,9 @@ A saved league card replaces the settings read. Re-read settings only in `setup`
 
 The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read the user's leagues live through the Yahoo Fantasy API with the user's own Yahoo sign-in. When those tools are in the session, use them **before** any Yahoo page. Everything they return is already in the shapes the requests below take.
 
-**Start:** call `yahoo_connection`. It says whether the connector is set up and signed in.
-- `app_keys` missing: the plugin was installed without Yahoo app keys. Go straight to the Yahoo pages below; do not mention keys unless the user asks.
-- Not signed in: call `yahoo_sign_in`, give the user its link in one line ("Open this, sign in to Yahoo, approve read-only access, and paste the code here"), then `yahoo_finish_sign_in` with the code they paste. This is once per computer; the sign-in stays in `~/.fantasy-analyst`, private to the user. Never ask for a Yahoo password.
+**Start:** call `yahoo_connection`. It says which sign-in route the connector uses and whether the user is signed in.
+- Route `none`: go straight to the Yahoo pages below; do not mention keys unless the user asks.
+- Not signed in: call `yahoo_sign_in` and give the user its link and `tell_user` line in one sentence, then `yahoo_finish_sign_in` with the code they paste. Without the user's own Yahoo app (the usual case) the link goes through the League History site, which swaps the code for the user's sign-in and keeps nothing. This is once per computer; the sign-in stays in `~/.fantasy-analyst`, private to the user. Never ask for a Yahoo password.
 - Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear. Read every `notes` line the tools return and pass on the ones that change an answer. Yahoo gives every league a new key each season: when the card's `league_key` is not in `yahoo_my_teams` (or a call on it fails), match the league by name there, use its new keys and update the card.
 
 **What to call for each item** (about 1 call a second; a team check is 3 to 4 calls, a matchup 2):

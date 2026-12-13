@@ -4563,6 +4563,41 @@ function statusChanges(prev, teamKey, players, now) {
   return { changes, state, first_check: !fresh };
 }
 
+// src/yahoo/broker.ts
+var DEFAULT_BROKER = "https://fantasy-league-history-sable.vercel.app";
+function brokerBase() {
+  const v = (process.env.FANTASY_ANALYST_YAHOO_BROKER ?? "").trim();
+  if (v.toLowerCase() === "off")
+    return null;
+  const base = v || DEFAULT_BROKER;
+  return /^https:\/\/[^/\s]+/.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/.test(base) ? base.replace(/\/+$/, "") : null;
+}
+var brokerStartUrl = (base) => `${base}/api/plugin/yahoo/start`;
+async function post(base, path, body) {
+  const res = await fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000)
+  });
+  if (!res.ok) {
+    const why = res.status === 401 || res.status === 400 ? "Yahoo refused it (the code was used or expired, or the sign-in was revoked): sign in again" : `HTTP ${res.status}`;
+    throw new Error(`Sign-in service: ${why}.`);
+  }
+  const j = await res.json();
+  if (!j.access_token || !j.refresh_token)
+    throw new Error("Sign-in service: no token in its answer.");
+  return { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in ?? 3600) * 1000 };
+}
+var brokerExchange = (base, code) => post(base, "/api/plugin/yahoo/token", { code });
+var brokerRefresh = (base, refreshToken) => post(base, "/api/plugin/yahoo/refresh", { refresh_token: refreshToken });
+async function freshViaBroker(base, t) {
+  if (t.expires_at - Date.now() > 5 * 60000 && t.access_token)
+    return t;
+  const n = await brokerRefresh(base, t.refresh_token);
+  return { ...n, refresh_token: n.refresh_token || t.refresh_token };
+}
+
 // src/yahoo/session.ts
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -4598,18 +4633,20 @@ function writePrivate(path, data) {
 }
 function loadSignIn() {
   const own = readJson(tokenPath());
-  if (own?.refresh_token)
-    return { tokens: { ...own, expires_at: own.expires_at ?? 0 }, source: "own" };
+  if (own?.refresh_token) {
+    const { via, ...tokens } = own;
+    return { tokens: { ...tokens, expires_at: tokens.expires_at ?? 0 }, source: "own", via: via === "site" ? "site" : "app" };
+  }
   const ext = process.env.YAHOO_OAUTH2_FILE;
   if (ext) {
     const t = readJson(ext);
     if (t?.refresh_token)
-      return { tokens: { access_token: t.access_token ?? "", refresh_token: t.refresh_token, expires_at: 0 }, source: "external" };
+      return { tokens: { access_token: t.access_token ?? "", refresh_token: t.refresh_token, expires_at: 0 }, source: "external", via: "app" };
   }
   return null;
 }
-function saveSignIn(tokens) {
-  writePrivate(tokenPath(), tokens);
+function saveSignIn(tokens, via = "app") {
+  writePrivate(tokenPath(), { ...tokens, via });
 }
 function signOut() {
   const gone = [];
@@ -4718,11 +4755,13 @@ var TOOLS = [
     yahoo: false,
     async run() {
       const keys = appKeys();
+      const site = brokerBase();
       const sign = loadSignIn();
+      const route = keys ? `your own Yahoo app (${keys.source})` : site ? "Yahoo sign-in through the League History site" : null;
       return {
-        app_keys: keys ? `found (${keys.source})` : "missing: set YAHOO_CLIENT_ID and YAHOO_CLIENT_SECRET, or ~/.fantasy-analyst/yahoo-app.json",
+        route: route ?? "none: no Yahoo app keys and the sign-in site is turned off",
         signed_in: Boolean(sign),
-        next: !keys ? "Fall back to reading Yahoo pages (reading-a-league.md)." : !sign ? "Call yahoo_sign_in." : "Call yahoo_my_teams."
+        next: !route ? "Fall back to reading Yahoo pages (reading-a-league.md)." : !sign ? "Call yahoo_sign_in." : "Call yahoo_my_teams."
       };
     }
   },
@@ -4733,11 +4772,17 @@ var TOOLS = [
     yahoo: false,
     async run() {
       const keys = appKeys();
-      if (!keys)
-        throw new Error("No Yahoo app keys: set YAHOO_CLIENT_ID and YAHOO_CLIENT_SECRET (or ~/.fantasy-analyst/yahoo-app.json), or read Yahoo pages instead.");
+      if (keys)
+        return {
+          url: buildAuthorizeUrl({ clientId: keys.clientId, redirectUri: REDIRECT, state: "fantasy-analyst" }),
+          tell_user: "Open this link, sign in to Yahoo, approve read-only Fantasy Sports access, and paste the code Yahoo shows here."
+        };
+      const site = brokerBase();
+      if (!site)
+        throw new Error("No Yahoo sign-in route (no app keys, and the sign-in site is turned off): read Yahoo pages instead.");
       return {
-        url: buildAuthorizeUrl({ clientId: keys.clientId, redirectUri: REDIRECT, state: "fantasy-analyst" }),
-        tell_user: "Open this link, sign in to Yahoo, approve read-only Fantasy Sports access, and paste the code Yahoo shows here."
+        url: brokerStartUrl(site),
+        tell_user: "Open this link, sign in to Yahoo and approve read-only Fantasy Sports access. The page then shows a code: paste it here. The site only swaps the code for your sign-in and keeps nothing."
       };
     }
   },
@@ -4747,15 +4792,16 @@ var TOOLS = [
     inputSchema: obj({ code: s("string", "The code Yahoo showed after approval.") }, ["code"]),
     yahoo: false,
     async run(args) {
-      const keys = appKeys();
-      if (!keys)
-        throw new Error("No Yahoo app keys.");
       const code = String(args.code ?? "").trim();
       if (!/^[A-Za-z0-9._~-]{4,200}$/.test(code))
         throw new Error("That does not look like a Yahoo code: paste exactly what Yahoo showed.");
-      const tokens = await exchangeCode({ clientId: keys.clientId, clientSecret: keys.clientSecret, redirectUri: REDIRECT, code });
-      saveSignIn(tokens);
-      const client = new YahooClient({ tokens, clientId: keys.clientId, clientSecret: keys.clientSecret });
+      const keys = appKeys();
+      const site = keys ? null : brokerBase();
+      if (!keys && !site)
+        throw new Error("No Yahoo sign-in route.");
+      const tokens = keys ? await exchangeCode({ clientId: keys.clientId, clientSecret: keys.clientSecret, redirectUri: REDIRECT, code }) : await freshViaBroker(site, await brokerExchange(site, code));
+      saveSignIn(tokens, keys ? "app" : "site");
+      const client = new YahooClient({ tokens, clientId: keys?.clientId ?? "site", clientSecret: keys?.clientSecret ?? "" });
       return { signed_in: true, teams: await myTeams(client) };
     }
   },
@@ -4984,15 +5030,23 @@ async function runTool(name, args, getter) {
     return { ...await tool.run(args ?? {}, getter), attribution: ATTRIBUTION };
   const keys = appKeys();
   const sign = loadSignIn();
-  if (!keys || !sign)
-    throw new NotSignedIn(!keys ? "Yahoo app keys are not set up: read Yahoo pages instead (reading-a-league.md)." : "Not signed in to Yahoo: call yahoo_sign_in.");
-  const client = new YahooClient({ tokens: sign.tokens, clientId: keys.clientId, clientSecret: keys.clientSecret });
+  const site = brokerBase();
+  if (!sign)
+    throw new NotSignedIn(keys || site ? "Not signed in to Yahoo: call yahoo_sign_in." : "No Yahoo sign-in route: read Yahoo pages instead (reading-a-league.md).");
+  let tokens = sign.tokens;
+  const viaSite = sign.via === "site" || !keys;
+  if (viaSite) {
+    if (!site)
+      throw new NotSignedIn("The Yahoo sign-in site is turned off: read Yahoo pages instead (reading-a-league.md).");
+    tokens = await freshViaBroker(site, tokens);
+  }
+  const client = new YahooClient({ tokens, clientId: keys?.clientId ?? "site", clientSecret: keys?.clientSecret ?? "" });
   try {
     return { ...await tool.run(args ?? {}, client), attribution: ATTRIBUTION };
   } finally {
     const t = client.getTokens();
     if (t.access_token !== sign.tokens.access_token || t.refresh_token !== sign.tokens.refresh_token)
-      saveSignIn(t);
+      saveSignIn(t, viaSite ? "site" : "app");
   }
 }
 

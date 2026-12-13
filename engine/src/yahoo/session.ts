@@ -40,24 +40,28 @@ export function writePrivate(path: string, data: unknown): void {
   try { chmodSync(path, 0o600); } catch { /* Windows */ }
 }
 
-export interface StoredSignIn { tokens: YahooTokens; source: "own" | "external" }
+/** `via`: "site" when the League History site exchanged the code (no app keys on this computer), else "app". */
+export interface StoredSignIn { tokens: YahooTokens; source: "own" | "external"; via: "site" | "app" }
 
 /** The saved sign-in, or one read from YAHOO_OAUTH2_FILE. Null when the user has not signed in. */
 export function loadSignIn(): StoredSignIn | null {
-  const own = readJson<YahooTokens>(tokenPath());
-  if (own?.refresh_token) return { tokens: { ...own, expires_at: own.expires_at ?? 0 }, source: "own" };
+  const own = readJson<YahooTokens & { via?: "site" | "app" }>(tokenPath());
+  if (own?.refresh_token) {
+    const { via, ...tokens } = own;
+    return { tokens: { ...tokens, expires_at: tokens.expires_at ?? 0 }, source: "own", via: via === "site" ? "site" : "app" };
+  }
   const ext = process.env.YAHOO_OAUTH2_FILE;
   if (ext) {
     const t = readJson<{ access_token?: string; refresh_token?: string }>(ext);
     // Its access token's age is unknown: expires_at 0 makes the client refresh before its first call.
-    if (t?.refresh_token) return { tokens: { access_token: t.access_token ?? "", refresh_token: t.refresh_token, expires_at: 0 }, source: "external" };
+    if (t?.refresh_token) return { tokens: { access_token: t.access_token ?? "", refresh_token: t.refresh_token, expires_at: 0 }, source: "external", via: "app" };
   }
   return null;
 }
 
 /** Keeps the user's own sign-in (never writes over YAHOO_OAUTH2_FILE). */
-export function saveSignIn(tokens: YahooTokens): void {
-  writePrivate(tokenPath(), tokens);
+export function saveSignIn(tokens: YahooTokens, via: "site" | "app" = "app"): void {
+  writePrivate(tokenPath(), { ...tokens, via });
 }
 
 export function signOut(): string[] {

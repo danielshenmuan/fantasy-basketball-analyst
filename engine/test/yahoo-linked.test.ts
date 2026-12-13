@@ -2,7 +2,7 @@
  * Yahoo-linked mode (ANA: plugin connector). Every fixture is a made-up league in Yahoo's response shape: no real Yahoo data.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
@@ -268,11 +268,59 @@ describe("tools", () => {
     expect(started.notes).toBeUndefined();
   });
 
-  test("not set up: says so and points to page reading", async () => {
-    await expect(runTool("yahoo_my_teams", {})).rejects.toThrow("read Yahoo pages instead");
-    const c = (await runTool("yahoo_connection", {})) as { signed_in: boolean; next: string };
-    expect(c.signed_in).toBe(false);
-    expect(c.next).toContain("reading-a-league");
+  test("no route at all: says so and points to page reading", async () => {
+    process.env.FANTASY_ANALYST_YAHOO_BROKER = "off";
+    try {
+      await expect(runTool("yahoo_my_teams", {})).rejects.toThrow("read Yahoo pages instead");
+      const c = (await runTool("yahoo_connection", {})) as { signed_in: boolean; next: string };
+      expect(c.signed_in).toBe(false);
+      expect(c.next).toContain("reading-a-league");
+    } finally {
+      delete process.env.FANTASY_ANALYST_YAHOO_BROKER;
+    }
+  });
+
+  test("no app keys: sign-in goes through the site, which swaps the code and refreshes; the secret never appears", async () => {
+    process.env.FANTASY_ANALYST_YAHOO_BROKER = "https://site.example";
+    const real = globalThis.fetch;
+    const seen: { url: string; body: string }[] = [];
+    let n = 0;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      seen.push({ url: u, body: String(init?.body ?? "") });
+      if (u.startsWith("https://site.example/api/plugin/yahoo/")) {
+        n++;
+        // The first token is almost expired, so the next tool call refreshes through the site.
+        return new Response(JSON.stringify({ access_token: `at${n}`, refresh_token: "rt", expires_in: n === 1 ? 60 : 3600 }), { status: 200 });
+      }
+      if (u.includes("game_keys=nba/teams")) return new Response(raw("my-teams.xml"), { status: 200 });
+      if (u.includes("game_keys=nba/leagues")) return new Response(raw("my-leagues.xml"), { status: 200 });
+      return new Response("no", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const c = (await runTool("yahoo_connection", {})) as { route: string; next: string };
+      expect(c.route).toContain("League History site");
+      const start = (await runTool("yahoo_sign_in", {})) as { url: string };
+      expect(start.url).toBe("https://site.example/api/plugin/yahoo/start");
+      const done = (await runTool("yahoo_finish_sign_in", { code: "abc123" })) as { teams: unknown[] };
+      expect(done.teams.length).toBe(2);
+      expect(seen[0]).toEqual({ url: "https://site.example/api/plugin/yahoo/token", body: JSON.stringify({ code: "abc123" }) });
+      const saved = JSON.parse(readFileSync(join(home, "yahoo-token.json"), "utf8"));
+      expect(saved.via).toBe("site");
+      expect(statSync(join(home, "yahoo-token.json")).mode & 0o777).toBe(0o600);
+      expect(saved.access_token).toBe("at2"); // a near-expired first token is refreshed through the site at once
+      const tokenFile = join(home, "yahoo-token.json");
+      writeFileSync(tokenFile, JSON.stringify({ ...saved, expires_at: 0 }));
+      seen.length = 0;
+      await runTool("yahoo_my_teams", {});
+      expect(seen[0]).toEqual({ url: "https://site.example/api/plugin/yahoo/refresh", body: JSON.stringify({ refresh_token: "rt" }) });
+      expect(seen.some((x) => x.url.includes("api.login.yahoo.com"))).toBe(false);
+      expect(JSON.parse(readFileSync(join(home, "yahoo-token.json"), "utf8")).access_token).toBe("at3");
+    } finally {
+      globalThis.fetch = real;
+      delete process.env.FANTASY_ANALYST_YAHOO_BROKER;
+      rmSync(join(home, "yahoo-token.json"), { force: true });
+    }
   });
 });
 

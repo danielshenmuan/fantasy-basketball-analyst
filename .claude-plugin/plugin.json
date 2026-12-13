@@ -23,13 +23,13 @@
     "yahoo_client_id": {
       "type": "string",
       "title": "Yahoo app Client ID (optional)",
-      "description": "Client ID of a Yahoo developer app approved for the Fantasy Sports API. Leave empty to read Yahoo pages in your browser instead.",
+      "description": "Only if you have your own Yahoo developer app approved for the Fantasy Sports API. Leave empty to sign in to Yahoo through the League History site (it swaps the sign-in code and stores nothing).",
       "default": ""
     },
     "yahoo_client_secret": {
       "type": "string",
       "title": "Yahoo app Client Secret (optional)",
-      "description": "Client Secret of that Yahoo app. Stored in Claude Code's credential store, never in the plugin.",
+      "description": "Only with your own Yahoo app: its Client Secret, kept in Claude Code's credential store. Leave empty otherwise.",
       "sensitive": true,
       "default": ""
     }
