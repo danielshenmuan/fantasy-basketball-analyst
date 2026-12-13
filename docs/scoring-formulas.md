@@ -17,7 +17,7 @@ FV is never used to rank players, and FR is never used inside an analysis. How t
 
 z = (value - mean) / std for each of the nine categories (PTS, REB, AST, STL, BLK, 3PM, FG%, FT%, TO), so every z reads "higher is better":
 - Counting stats: (avg - mean) / std.
-- FG% and FT%: shooting impact = (made / attempted - pool mean pct) x attempts, divided by the std of that impact in the pool. A high-volume shooter moves the needle more. No attempt, no impact.
+- FG% and FT%: shooting impact = (made / attempted - pool mean pct) x attempts, where pool mean pct = the average of the pool players' percentages (custom-category leagues: the pool's total made / total attempted; to be aligned, pending Daniel's choice), divided by the std of that impact in the pool. A high-volume shooter moves the needle more. No attempt, no impact.
 - TO: -(avg - mean) / std.
 - Division by 0 gives 0.
 

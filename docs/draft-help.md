@@ -6,14 +6,16 @@ Issue #11 (ANA-11). Decision: [ADR 0005](adr/0005-draft-help.md). Code: `engine/
 
 At your pick in a snake draft:
 
-1. **Shortlist.** The best 10 available players by **measured value**. Category leagues: each category's z-score is weighted by how much of a weekly gap in it is skill rather than luck, `w = spread / sqrt(spread² + luck²)`, both per player per game, the strongest category = 1. The spread is the league baseline's (the rosterable pool); the luck is the engine's measured base-stat luck (`lucktable.ts`) for a typical 13-player team at 3.4 games, summed over a category's parts (ratios by the delta method, double- and triple-doubles binomial), spread over 13 players. On the standard nine (bundled data, Dec 2026): REB 1.00, AST 0.99, PTS 0.97, BLK 0.86, 3PM 0.85, TO 0.79, FT% 0.66, FG% 0.63, STL 0.55. Points leagues: fantasy points per game in the league's scoring.
-2. **Finish the draft** 120 times per candidate with him on your roster. Leaguemates take one of the best 5 left by **plain value** (equal weights, the nightly rankings table's method; points: points per game), the 1st 45% of the time down to the 5th 5% (`DEFAULT_PICK_WEIGHTS`, as in the team-check benchmark). Your later picks take one of the best 5 by measured value. Every candidate sees the same random draws.
+1. **Shortlist.** The best 10 available players by **Fantasy Value** (FV, [scoring-formulas.md](scoring-formulas.md) section 1): category z-scores times the fixed weights PTS/REB/AST 1.0, 3PM/BLK 0.9, STL/FG%/FT%/TO 0.7 (custom categories 1). Points leagues: fantasy points per game in the league's scoring.
+2. **Finish the draft** 120 times per candidate with him on your roster. Leaguemates take one of the best 5 left by **Fantasy Ranking** (FR, section 2: FV minus the worst weighted category, what a ranking list shows them; points: points per game), the 1st 45% of the time down to the 5th 5% (`DEFAULT_PICK_WEIGHTS`, as in the team-check benchmark). Your later picks take one of the best 5 by FV. Every candidate sees the same random draws.
 3. **Score** each finished league: your lineup (by the league's slots when every player's positions are known, else the best N) against the other teams over 150 simulated weeks at 3.4 games per player, with the measured weekly luck. One-win and points leagues: week win chance; each-category leagues: expected categories won a week.
 4. **Report** each candidate's number, its gap to the best and the gap's standard error (paired by finished draft). Candidates within two standard errors of the best form the **tie group**.
 
 Runs in about one second for 10 candidates. Rookies (no NBA line) are not valued; a drafted one counts as a replacement-level player.
 
 ## Back-test
+
+The numbers below are from 2026-12-10, before Fantasy Value and Fantasy Ranking (issue #127): there "measured" meant the then measured weights (REB 1.00 ... STL 0.55) and "plain" equal weights. FV's fixed table was rounded from those measured weights. Re-run the script for current numbers.
 
 `bun scripts/draft-backtest.ts <snapshot.json> 48 [points]`. For each season pair (Y, Y+1) in the bundled data: players valued as on opening night of Y+1 (seasons up to Y only). 48 twelve-team, 13-spot leagues per pair; eleven leaguemates take one of the best 5 by plain value; the twelfth team (a different seat each league) drafts by one of three methods with the same random draws:
 
