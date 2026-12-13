@@ -1,14 +1,14 @@
 /**
  * Yahoo-linked mode (ANA: plugin connector). Every fixture is a made-up league in Yahoo's response shape: no real Yahoo data.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
 import { parseGameWeeks, parseRoster } from "../src/yahoo/vendor/reader";
-import { injuryTag, linkedLeague, linkedMatchup, madeAttempted, remainingMatchups, rotoTotals, scoredCategories, statusChanges, teamPeriods, toPlayerRef } from "../src/yahoo/map";
-import { runTool, TOOLS, type Getter } from "../src/yahoo/tools";
+import { dayStats, injuryTag, linkedLeague, playedAny, withoutToday, linkedMatchup, madeAttempted, remainingMatchups, rotoTotals, scoredCategories, statusChanges, teamPeriods, toPlayerRef } from "../src/yahoo/map";
+import { easternToday, runTool, TOOLS, type Getter } from "../src/yahoo/tools";
 import { handle } from "../src/yahoo/server";
 
 const raw = (name: string) => readFileSync(join(import.meta.dir, "fixtures", "yahoo", name), "utf8");
@@ -159,10 +159,12 @@ describe("tools", () => {
     [/\/users;use_login=1\/games;game_keys=nba\/teams$/, "my-teams.xml"],
     [/\/users;use_login=1\/games;game_keys=nba\/leagues$/, "my-leagues.xml"],
     [/\/league\/466\.l\.1001\/settings$/, "settings-full.xml"],
-    [/\/game\/nba\/game_weeks$/, "game-weeks-full.xml"],
+    [/\/game\/466\/game_weeks$/, "game-weeks-full.xml"],
     [/\/league\/466\.l\.1001\/scoreboard/, "scoreboard.xml"],
     [/\/team\/466\.l\.1001\.t\.\d+\/roster/, "roster.xml"],
-    [/\/league\/466\.l\.1001\/teams\/roster$/, "all-rosters.xml"],
+    [/\/league\/466\.l\.1001\/teams\/roster(;date=\d{4}-\d{2}-\d{2})?$/, "all-rosters.xml"],
+    [/\/team\/466\.l\.1001\.t\.3\/stats;type=date;date=/, "day-stats.xml"],
+    [/\/team\/466\.l\.1001\.t\.7\/stats;type=date;date=/, "day-stats-none.xml"],
     [/\/league\/466\.l\.1001\/players;/, "free-agents.xml"],
     [/\/league\/466\.l\.1001\/standings$/, "league-misc.xml"],
     [/\/team\/466\.l\.1001\.t\.3\/matchups$/, "team-matchups.xml"],
@@ -192,12 +194,59 @@ describe("tools", () => {
     ]);
   });
 
-  test("matchup: opponent roster and live score in 2 calls", async () => {
+  test("matchup: opponent roster and live score in 2 calls (outside the matchup's days)", async () => {
+    setSystemTime(new Date("2026-12-20T18:00:00Z"));
+    try {
+      const y = yahoo();
+      const out = (await runTool("yahoo_matchup", { team_key: "466.l.1001.t.3" }, y)) as Record<string, unknown>;
+      expect(out).toMatchObject({ found: true, week_start: "2026-11-30", period_end: "2026-12-13", opponent_name: "Test Team G", today: "2026-12-20" });
+      expect((out.opponent as unknown[]).length).toBe(3);
+      expect(y.calls).toEqual(["/league/466.l.1001/scoreboard", "/team/466.l.1001.t.7/roster;date=2026-12-20"]);
+      expect(out.so_far_before_today).toBeUndefined();
+    } finally { setSystemTime(); }
+  });
+
+  test("#140 matchup during tonight's games: the live score without today, exact from made/attempted", async () => {
+    setSystemTime(new Date("2026-12-13T02:30:00Z")); // 9:30 PM ET on Dec 12
+    try {
+      const y = yahoo();
+      const out = (await runTool("yahoo_matchup", { team_key: "466.l.1001.t.3" }, y)) as { so_far: { you: Record<string, number>; opponent: Record<string, number> }; so_far_before_today: { you: Record<string, number>; opponent: Record<string, number> }; notes: string[]; today: string };
+      expect(out.today).toBe("2026-12-12");
+      expect(y.calls).toContain("/team/466.l.1001.t.3/stats;type=date;date=2026-12-12");
+      expect(y.calls).toContain("/team/466.l.1001.t.7/stats;type=date;date=2026-12-12");
+      const b = out.so_far_before_today.you;
+      expect(b).toMatchObject({ fgm: 360, fga: 770, ftm: 144, fta: 182, fg3m: 97, pts: 961, reb: 396, ast: 221, stl: 68, blk: 43, tov: 115 });
+      expect(b.fg_pct).toBe(Math.round((360 / 770) * 1000) / 1000);
+      expect(out.so_far_before_today.opponent).toEqual(Object.fromEntries(Object.entries(out.so_far.opponent).filter(([k]) => !k.endsWith("_pct") || k === "fg_pct")));
+      expect(out.so_far.you.pts).toBe(997);
+      expect(out.notes.join(" ")).toContain("use so_far_before_today with games_left counted from today");
+    } finally { setSystemTime(); }
+  });
+
+  test("#141 today is US Eastern: just after midnight ET is the new day, while Yahoo's Pacific day is still the old one", () => {
+    expect(easternToday(new Date("2026-12-13T06:43:00Z"))).toBe("2026-12-13");
+    expect(easternToday(new Date("2026-12-13T04:59:00Z"))).toBe("2026-12-12");
+  });
+
+  test("#141 a roster read sends today's Eastern date, and falls back to Yahoo's day when that date fails (a past season)", async () => {
+    setSystemTime(new Date("2026-12-13T06:43:00Z"));
+    try {
+      const y = yahoo();
+      await runTool("yahoo_roster", { team_key: "466.l.1001.t.3" }, y);
+      expect(y.calls).toEqual(["/team/466.l.1001.t.3/roster;date=2026-12-13"]);
+      const calls: string[] = [];
+      const past: Getter = { async get<T>(path: string): Promise<T> { calls.push(path); if (path.includes(";date=")) throw new Error("Yahoo 400"); return fx("roster.xml") as T; } };
+      const out = (await runTool("yahoo_roster", { team_key: "410.l.9.t.1" }, past)) as { roster: unknown[] };
+      expect(calls).toEqual(["/team/410.l.9.t.1/roster;date=2026-12-13", "/team/410.l.9.t.1/roster"]);
+      expect(out.roster.length).toBeGreaterThan(0);
+    } finally { setSystemTime(); }
+  });
+
+  test("#146 a league reads its own season's weeks", async () => {
     const y = yahoo();
-    const out = (await runTool("yahoo_matchup", { team_key: "466.l.1001.t.3" }, y)) as Record<string, unknown>;
-    expect(out).toMatchObject({ found: true, week_start: "2026-11-30", period_end: "2026-12-13", opponent_name: "Test Team G" });
-    expect((out.opponent as unknown[]).length).toBe(3);
-    expect(y.calls).toEqual(["/league/466.l.1001/scoreboard", "/team/466.l.1001.t.7/roster"]);
+    await runTool("yahoo_league", { league_key: "466.l.1001" }, y);
+    expect(y.calls).toContain("/game/466/game_weeks");
+    expect(y.calls.some((c) => c.includes("/game/nba/"))).toBe(false);
   });
 
   test("free agents: one list per sort, category ids, waivers flagged, unknown sorts skipped", async () => {
@@ -370,4 +419,31 @@ describe("built connector with the MCP SDK client", () => {
       await client.close();
     }
   }, 20000);
+});
+
+describe("#140 the live score without today", () => {
+  test("counts subtract; percentages rebuilt from made/attempted; a percentage alone is left out and named", () => {
+    const r = withoutToday({ fgm: 100, fga: 200, fg_pct: 0.5, ft_pct: 0.8, pts: 300, points: 5 }, { fgm: 10, fga: 20, pts: 30 });
+    expect(r.stats).toEqual({ fgm: 90, fga: 180, fg_pct: 0.5, pts: 270 });
+    expect(r.lost).toEqual(["ft_pct"]);
+  });
+  test("points (a points league's total) subtract when today's stats carry them", () => {
+    expect(withoutToday({ pts: 300, points: 610.5 }, { pts: 30, points: 61.5 }).stats).toEqual({ pts: 270, points: 549 });
+  });
+  test("a day with dashes is nothing played", () => {
+    expect(playedAny(dayStats(fx("day-stats-none.xml")))).toBe(false);
+    expect(playedAny(dayStats(fx("day-stats.xml")))).toBe(true);
+  });
+});
+
+describe("#147 a healthy player in an IL slot is named", () => {
+  test("yahoo_roster notes him; an injured player in IL gets no note", async () => {
+    const healthy = raw("roster.xml").replace("<status>O</status><status_full>Out (short-term injury)</status_full><injury_note>Wrist</injury_note>", "");
+    const y: Getter = { async get<T>(): Promise<T> { return parseYahooXml(healthy) as T; } };
+    const out = (await runTool("yahoo_roster", { team_key: "466.l.1001.t.3" }, y)) as { roster: { name: string; il_slot_but_healthy?: boolean }[]; notes: string[] };
+    expect(out.roster.find((p) => p.name === "Beta Player")!.il_slot_but_healthy).toBe(true);
+    expect(out.notes).toEqual(["Beta Player sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped."]);
+    const y2: Getter = { async get<T>(): Promise<T> { return fx("roster.xml") as T; } };
+    expect(((await runTool("yahoo_roster", { team_key: "466.l.1001.t.3" }, y2)) as { notes: string[] }).notes).toEqual([]);
+  });
 });

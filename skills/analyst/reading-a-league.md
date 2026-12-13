@@ -44,11 +44,11 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 | Item | Tool | Goes into the request as |
 |---|---|---|
 | League settings | `yahoo_league` with the league key and your `team_key` (two-week periods then come from this league's own schedule) | `league` (as returned: teams, roster_spots, slots, il_slots, format, categories or scoring, matchup_periods, season_end, playoffs, trade_review, lineup_lock), plus the card fields in `card` |
-| Your roster (today, or a date) | `yahoo_roster` with your `team_key` | `roster` (positions, IL slot as `"status":"IL"`, injury tag, Yahoo status words, news flag) |
+| Your roster (today in US Eastern time, or a date) | `yahoo_roster` with your `team_key` | `roster` (positions, IL slot as `"status":"IL"`, injury tag, Yahoo status words, news flag) |
 | Every other team's roster | `yahoo_league_rosters` | `league_rosters` (team check rank), and its `teams` list for a trade partner's `team_key` |
 | A trade partner's roster with rank and % rostered | `yahoo_roster` with `with_ranks: true`, for both teams | `trade.other_roster` and `roster` (`rank`, `pct_rostered` already on each player) |
-| This week's opponent and the live score | `yahoo_matchup` | `matchup.opponent`, `opponent_name`, `week_start`, `period_end`, and `so_far.you` / `so_far.opponent`. Add `games_left` from `skills/matchup/scripts/games-left.mjs` as usual |
-| Free-agent lists by category | `yahoo_free_agents` with `sorts` (the in-play and swing categories by the league's names, plus `"yahoo_rank"` as the fallback list) and `window` (`last7`, `last30` or `season`); `free_agents_only: true` for streaming | `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`, as returned |
+| This week's opponent and the live score | `yahoo_matchup` | `matchup.opponent`, `opponent_name`, `week_start`, `period_end`, and `so_far.you` / `so_far.opponent`. Add `games_left` from `skills/matchup/scripts/games-left.mjs` as usual. On a game day with stats already in, also `so_far_before_today`: see "Games being played now" below |
+| Free-agent lists by category | `yahoo_free_agents` with `sorts` (the in-play and swing categories by the league's names, plus `"yahoo_rank"` as the fallback list) and `window` (`last7` = the 7 days through yesterday, `last30` = the 30 days through yesterday, or `season`; checked live, issue #142); `free_agents_only: true` for streaming | `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`, as returned |
 | One player: status, rank, % rostered, who has him | `yahoo_players` | answer text, or `rank` / `pct_rostered` |
 | Standings (and roto totals) | `yahoo_standings` | outlook `standings` and `record`; roto `league.standings` from `roto_totals` (add each team's roster and mark yours `me: true`) |
 | Everything the outlook needs | `yahoo_outlook` | `league`, and `outlook` (record, standings, remaining matchups with opponent rosters, playoffs); add `outlook.so_far` from `yahoo_matchup` |
@@ -61,7 +61,9 @@ What the API does **not** give, and where it still comes from:
 - **IL+ rules** were not read: ask which statuses IL+ takes if it matters.
 - **A/T leagues:** Yahoo's live score has the ratio, not turnovers; the connector works turnovers out from assists and A/T (off by 1 at most) and says so in `notes`.
 - **An empty roster** (a league not drafted yet, or inactive) comes back with a note: say so and stop for that league.
-- **Yahoo's injury status beats the IL slot.** A player in an IL slot whom Yahoo lists healthy is sent as active, marked `il_slot_but_healthy`: tell the user he counts as active and that the IL spot may not be allowed.
+- **Yahoo's injury status beats the IL slot.** A player in an IL slot whom Yahoo lists healthy is sent as active, marked `il_slot_but_healthy`, and `yahoo_roster` adds a note naming him (issue #147). When the team check then says the roster is over ("drop 1"), give that note as the reason: he counts as active until he is moved back or someone is dropped.
+- **"Today" is US Eastern.** Yahoo's own day turns over on Pacific time, so roster reads send today's Eastern date (issue #141); a past season's league falls back to Yahoo's own day.
+- **Games being played now** (issue #140). Yahoo's live score includes games in progress. When today already has stats, `yahoo_matchup` adds `so_far_before_today`. Run games-left.mjs from today: if its `today.state` is `final`, send `so_far` and count games from tomorrow instead; otherwise send `so_far_before_today` with games counted from today. Either way no game is counted twice or missed.
 - **Status codes:** O is OUT, INJ is the injured list; Q, GTD, DTD and any code Yahoo adds later count as questionable (a game-time decision).
 
 If any `yahoo_*` call fails (Yahoo down, sign-in expired, access ended), say so in a few words and continue with the Yahoo pages below for that item. Do not retry more than once.
