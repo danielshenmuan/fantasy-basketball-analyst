@@ -92,6 +92,8 @@ export interface LinkedPlayer extends PlayerRef {
   slot?: string;
   /** Yahoo has news newer than its last update for this player (the text itself is not in the API). */
   news_flag?: true;
+  /** In an IL slot while Yahoo lists him healthy: counted as active (Yahoo's status beats the slot). Say so: the IL spot may be illegal. */
+  il_slot_but_healthy?: true;
 }
 
 /** A Yahoo player as the engine's PlayerRef (positions without Util/IL, IL slot -> status "IL", status -> injury tag). */
@@ -100,7 +102,9 @@ export function toPlayerRef(p: YahooPlayer, opts: { ranks?: boolean } = {}): Lin
   const out: LinkedPlayer = { name: p.name, player_key: p.player_key };
   if (positions.length) out.positions = positions;
   if (p.nba_team) out.nba_team = p.nba_team;
-  if (isIlSlot(p.slot)) out.status = "IL";
+  // Daniel (Dec 13): Yahoo's injury status beats the slot. A healthy player parked in an IL slot is counted as active.
+  if (isIlSlot(p.slot) && p.status !== "OK") out.status = "IL";
+  else if (isIlSlot(p.slot)) out.il_slot_but_healthy = true;
   if (p.slot) out.slot = p.slot;
   const tag = injuryTag(p);
   if (tag) out.injury = tag;
@@ -124,7 +128,7 @@ export function toLeagueRosters(rosters: { team_key: string; team_name: string; 
       team: t.team_name,
       roster: t.players.map((p) => {
         const r: LeagueRosterInput["roster"][number] = { name: p.name };
-        if (isIlSlot(p.slot)) r.status = "IL";
+        if (isIlSlot(p.slot) && p.status !== "OK") r.status = "IL";
         const tag = injuryTag(p);
         if (tag) r.injury = tag;
         return r;

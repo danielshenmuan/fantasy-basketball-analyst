@@ -4234,8 +4234,10 @@ function toPlayerRef(p, opts = {}) {
     out.positions = positions;
   if (p.nba_team)
     out.nba_team = p.nba_team;
-  if (isIlSlot(p.slot))
+  if (isIlSlot(p.slot) && p.status !== "OK")
     out.status = "IL";
+  else if (isIlSlot(p.slot))
+    out.il_slot_but_healthy = true;
   if (p.slot)
     out.slot = p.slot;
   const tag = injuryTag(p);
@@ -4263,7 +4265,7 @@ function toLeagueRosters(rosters, myTeamKey) {
     team: t.team_name,
     roster: t.players.map((p) => {
       const r = { name: p.name };
-      if (isIlSlot(p.slot))
+      if (isIlSlot(p.slot) && p.status !== "OK")
         r.status = "IL";
       const tag = injuryTag(p);
       if (tag)

@@ -47,6 +47,12 @@ describe("players", () => {
     expect(c).toMatchObject({ injury: "GTD", news_flag: true, slot: "BN" });
     expect(c!.status).toBeUndefined();
   });
+  test("Yahoo's status beats the IL slot: a healthy player in IL counts as active", () => {
+    const healthyInIl = { ...players[0]!, slot: "IL" };
+    const ref = toPlayerRef(healthyInIl);
+    expect(ref.status).toBeUndefined();
+    expect(ref.il_slot_but_healthy).toBe(true);
+  });
   test("unknown status codes are questionable", () => {
     expect(injuryTag({ status: "Q", status_code: "P" })).toBe("GTD");
     expect(injuryTag({ status: "Q", status_code: "DTD" })).toBe("DTD");

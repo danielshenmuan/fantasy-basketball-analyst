@@ -61,6 +61,7 @@ What the API does **not** give, and where it still comes from:
 - **IL+ rules** were not read: ask which statuses IL+ takes if it matters.
 - **A/T leagues:** Yahoo's live score has the ratio, not turnovers; the connector works turnovers out from assists and A/T (off by 1 at most) and says so in `notes`.
 - **An empty roster** (a league not drafted yet, or inactive) comes back with a note: say so and stop for that league.
+- **Yahoo's injury status beats the IL slot.** A player in an IL slot whom Yahoo lists healthy is sent as active, marked `il_slot_but_healthy`: tell the user he counts as active and that the IL spot may not be allowed.
 - **Status codes:** O is OUT, INJ is the injured list; Q, GTD, DTD and any code Yahoo adds later count as questionable (a game-time decision).
 
 If any `yahoo_*` call fails (Yahoo down, sign-in expired, access ended), say so in a few words and continue with the Yahoo pages below for that item. Do not retry more than once.
