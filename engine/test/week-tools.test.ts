@@ -111,7 +111,10 @@ describe("weekly add limit and injured list (#3)", () => {
   const cands = strong.map((i) => ({ name: nm(i) }));
   test("with an open roster spot an add needs no drop", () => {
     // Fewer than 5 candidates: the open spot is valued from the data's free agents (issue #72), not from six of the league's best.
-    const o = analyze({ league, roster: roster12, waiver: { candidates: cands.slice(0, 4), weeks: 1500, top: 6 } }, snapshot).waiver!;
+    // Issue #127: on Fantasy Value weights a mid player can be worth less than the free agent that fills an open spot, so
+    // dropping him beats the open spot. A roster of good players keeps the test about the open spot itself.
+    const good12 = rank.slice(6, 18).map((i) => ({ name: nm(i) }));
+    const o = analyze({ league, roster: good12, waiver: { candidates: cands.slice(0, 4), weeks: 1500, top: 6 } }, snapshot).waiver!;
     expect(o.open_spots).toBe(1);
     expect(o.moves.some((m) => m.drop === null)).toBe(true);
   });

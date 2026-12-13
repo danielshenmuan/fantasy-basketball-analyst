@@ -1,3 +1,4 @@
+import { fantasyValueOf } from "./scoring";
 import { categoryZ } from "./fantasyValue";
 import { estimateAverages, GAMES_CAP, RECENCY_WEIGHTS } from "./history";
 import { RATE_CATEGORIES, type Benchmark } from "./simulate";
@@ -89,7 +90,7 @@ export function assessTeam(
     const est: FormEstimate = r.estimate ?? estimateAverages(r.history, opts.reference, { current: opts.current });
     const z = est.averages ? categoryZ(est.averages, baseline) : null;
     const status = r.status ?? "active";
-    const value = z ? CATEGORIES.reduce((s, c) => s + z[c], 0) : CATEGORIES.reduce((s, c) => s + benchmark.poolMean[c], 0);
+    const value = fantasyValueOf(z ?? benchmark.poolMean); // Fantasy Value (issue #127)
     return { r, est, z, status, value };
   });
   const actives = rows.filter((x) => x.status === "active").sort((a, b) => b.value - a.value);

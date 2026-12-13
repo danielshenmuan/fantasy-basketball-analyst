@@ -64,7 +64,7 @@ describe("assessTeam", () => {
   test("result carries assumptions and engine version", () => {
     const a = assessTeam(top(13), baseline, bench, { reference: REF });
     expect(a.assumptions.length).toBeGreaterThanOrEqual(4);
-    expect(a.engine_version).toBe("0.3.0");
+    expect(a.engine_version).toBe("0.4.0");
   });
 });
 

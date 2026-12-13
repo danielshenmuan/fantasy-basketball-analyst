@@ -3,20 +3,13 @@ import {
   type Category,
   type CategoryValue,
   type FantasyValue,
-  type FantasyValueOptions,
   type LeagueBaselines,
   type SeasonAverages,
 } from "./types";
 import { shootingPct } from "./shooting";
+import { FV_WEIGHTS } from "./scoring";
 
-export const ENGINE_VERSION = "0.3.0"; // 0.3.0: weighted history, simulated benchmark, assessTeam; 0.2.0: TO sign, M2 baseline
-
-/**
- * Default turnover weight for the league-agnostic headline Fantasy Value.
- * Design decision: Turnovers correlate 0.82 with assists and 0.80 with shot
- * attempts, so full weight mostly re-penalises usage. League-aware calls pass the league's real weights.
- */
-export const DEFAULT_TO_WEIGHT = 0.2;
+export const ENGINE_VERSION = "0.4.0"; // 0.4.0: one scoring formula, measured weights (issue #127); 0.3.0: weighted history, simulated benchmark, assessTeam; 0.2.0: TO sign, M2 baseline
 
 /** Divide, returning 0 instead of NaN/Infinity when the denominator is 0 or missing (BigQuery SAFE_DIVIDE -> NULL -> 0). */
 function safeDivide(num: number, den: number): number {
@@ -48,22 +41,16 @@ export function categoryZ(a: SeasonAverages, b: LeagueBaselines): Record<Categor
 }
 
 /**
- * Fantasy Value: the weighted sum of category z-scores (turnovers already negated, so they subtract).
- *
- * With no options this is the league-agnostic headline value (TO at DEFAULT_TO_WEIGHT).
- * With `toWeight: 1` and default weights it reproduces the API's `z_total_season` (to its 3-decimal rounding).
+ * Fantasy Value (issue #127, ADR 0006): the sum of weight x category z with the fixed FV_WEIGHTS (scoring.ts), with the
+ * per-category breakdown. The same number every analysis uses and, on one game's line, the per-game fantasy score.
+ * There is no other "headline" value: the old league-agnostic TO 0.2 default is gone.
  */
-export function fantasyValue(
-  a: SeasonAverages,
-  b: LeagueBaselines,
-  opts: FantasyValueOptions = {},
-): FantasyValue {
+export function fantasyValue(a: SeasonAverages, b: LeagueBaselines): FantasyValue {
   const z = categoryZ(a, b);
-  const toWeight = opts.weights?.TO ?? opts.toWeight ?? DEFAULT_TO_WEIGHT;
   const categories = {} as Record<Category, CategoryValue>;
   let total = 0;
   for (const c of CATEGORIES) {
-    const weight = c === "TO" ? toWeight : (opts.weights?.[c] ?? 1);
+    const weight = FV_WEIGHTS[c];
     const contribution = weight * z[c] + 0; // `+ 0` turns -0 into 0
     categories[c] = { z: z[c], weight, contribution };
     total += contribution;
