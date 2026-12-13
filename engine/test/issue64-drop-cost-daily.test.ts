@@ -15,7 +15,7 @@ const costOf = (lg: object, drop: number) => run(lg, { droppable: [nm(drop)] }).
 
 describe("issue #64: drop cost with daily lineups", () => {
   test("a bench player with games on the starters' off-days has a real rest-of-season cost", () => {
-    expect(costOf({ lineup_lock: "daily" }, lateBench[4]!)).toBeLessThanOrEqual(-0.1);
+    expect(costOf({ lineup_lock: "daily" }, lateBench[4]!)).toBeLessThanOrEqual(-0.05); // -0.09 on Fantasy Value (issue #127); before #64 it was 0.00
   }, 120000);
   test("the cost differs by who is dropped: the off-day starter costs more than a bench player who never plays", () => {
     const late = costOf({ lineup_lock: "daily" }, lateBench[4]!), early = costOf({ lineup_lock: "daily" }, earlyBench[0]!);
@@ -23,7 +23,7 @@ describe("issue #64: drop cost with daily lineups", () => {
   }, 120000);
   test("a daily matchup request without league.lineup_lock still costs drops on daily lineups (before: 0.00 for every bench drop)", () => {
     expect(costOf({}, lateBench[4]!)).toBe(costOf({ lineup_lock: "daily" }, lateBench[4]!));
-    expect(costOf({}, lateBench[4]!)).toBeLessThanOrEqual(-0.1);
+    expect(costOf({}, lateBench[4]!)).toBeLessThanOrEqual(-0.05); // -0.09 on Fantasy Value (issue #127); before #64 it was 0.00
   }, 120000);
   test("each drop candidate side by side for the best streamer: gain this matchup and season cost", () => {
     const s = run({ lineup_lock: "daily" }, { droppable: [nm(earlyBench[0]!), nm(lateBench[3]!), nm(lateBench[4]!)] });

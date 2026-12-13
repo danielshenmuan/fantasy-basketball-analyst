@@ -62,13 +62,17 @@ const S2: Snapshot = {
 const runS = (snap: Snapshot, trade: Record<string, unknown>) =>
   (analyzeLeague({ league: { teams: 14, roster_spots: 13 }, as_of: "2026-11-23", roster: dm.mine.map(dm.ref), trade: { weeks: 600, lineup_slots: 10, search: true, top: 5, horizon: "weeks", other_roster: dm.other.map(dm.ref), ...trade } } as AnalyzeInput, snap) as { trade: TradeOutput }).trade;
 const plain = runS(S2, {});
-const G = plain.offers![0]!.get;
-const S3: Snapshot = { ...S2, players: S2.players.map((p) => (p.name === G ? { ...p, seasons: [{ ...p.seasons[0]!, gp: 1, mpg: 13 }, ...p.seasons.slice(1)] } : p)) };
+// G: the best offered player whose swap, once he has 1 game, still helps both sides (only those are listed apart when held out;
+// issue #106 offers may cost them a little). On Fantasy Value (issue #127) that is not always the first offer.
+const lowConf = (g: string): Snapshot => ({ ...S2, players: S2.players.map((p) => (p.name === g ? { ...p, seasons: [{ ...p.seasons[0]!, gp: 1, mpg: 13 }, ...p.seasons.slice(1)] } : p)) });
+const gets = [...new Set(runS(S2, { top: 30 }).offers!.map((o) => o.get))];
+const G = gets.find((g) => runS(lowConf(g), { top: 30 }).near_misses?.some((x) => x.reason === "low_confidence")) ?? gets[0]!;
+const S3: Snapshot = lowConf(G);
 
 describe("trade search holds out a low-confidence player you would get (issue #60)", () => {
-  // top 10: with measured weights (issue #127) more swaps of similar size reach the list, and his can rank below 5th.
-  const held = runS(S3, { top: 10 });
-  const incl = runS(S3, { include_low_confidence: true, top: 10 });
+  // top 30: on Fantasy Value (issue #127) each get comes with three equal gives, so his swap can rank below 10th.
+  const held = runS(S3, { top: 30 });
+  const incl = runS(S3, { include_low_confidence: true, top: 30 });
   const note = (t: TradeOutput) => t.players_basis![G]!;
   test("the season is under way and he has 1 game: low confidence, flagged", () => {
     expect(plain.near_misses?.some((x) => x.reason === "low_confidence") ?? false).toBe(false);

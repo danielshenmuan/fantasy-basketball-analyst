@@ -108,12 +108,12 @@ describe("weekly-lock leagues are unchanged (#40)", () => {
     const league = { teams: 14, roster_spots: 13, ...(lock ? { lineup_lock: lock } : {}) };
     test(`lineup_lock ${lock ?? "omitted"}: trade and waiver numbers are exactly as before`, () => {
       const tr = analyze({ league, roster: mine.map(ref), trade: { weeks: W, lineup_slots: 10, give, get, other_roster: other.map(ref) } }, snapshot).trade!;
-      expect([tr.you.before_week_win_pct, tr.you.after_week_win_pct, tr.you.delta_points]).toEqual([32, 36, 4]);
-      expect([tr.other_team!.before_week_win_pct, tr.other_team!.after_week_win_pct, tr.other_team!.delta_points]).toEqual([88, 88, 0]);
+      expect([tr.you.before_week_win_pct, tr.you.after_week_win_pct, tr.you.delta_points]).toEqual([32, 36, 3.3]);
+      expect([tr.other_team!.before_week_win_pct, tr.other_team!.after_week_win_pct, tr.other_team!.delta_points]).toEqual([89, 89, 0]);
       const wv = analyze({ league, roster: mine.map(ref), waiver: { weeks: W, lineup_slots: 10, candidates: free.map(ref), adds_left: 2 } }, snapshot).waiver!;
       expect(wv.baseline_week_win_pct).toBe(32);
-      expect(wv.moves.map((m) => m.delta_points)).toEqual([2.2, 1.8, 1.2, 1.1, 0.7, 0.1, 0.1]);
-      expect([wv.best_use_of_adds!.week_win_pct, wv.best_use_of_adds!.delta_points]).toEqual([37, 4.9]);
+      expect(wv.moves.map((m) => m.delta_points)).toEqual([3.2, 2.6, 2.1, 2.1, 1.2, 0.8, 0.9, 0.3]);
+      expect([wv.best_use_of_adds!.week_win_pct, wv.best_use_of_adds!.delta_points]).toEqual([37, 5.1]);
       const one = { weeks: W, lineup_slots: 10, give: [ref(starters[9]!)], get: [ref(lateBench[3]!)], other_roster: other.map(ref) };
       const cu = (analyzeLeague({ league: { ...league, categories: CUSTOM }, roster: mine.map(ref), trade: one }, snapshot) as any).trade;
       expect([cu.you.delta_points, cu.other_team.delta_points]).toEqual([0, 0]);

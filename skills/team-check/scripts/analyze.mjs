@@ -2769,9 +2769,17 @@ function buildBaseline(players, poolSize) {
   const pts = col((p) => p.averages.pts), reb = col((p) => p.averages.reb), ast = col((p) => p.averages.ast);
   const stl = col((p) => p.averages.stl), blk = col((p) => p.averages.blk), fg3m = col((p) => p.averages.fg3m);
   const tov = col((p) => p.averages.turnovers);
-  const pctOf = (kind) => pool.map((p) => shootingPct(p.averages, kind)).filter((x) => x !== null);
-  const fgp = pctOf("fg"), ftp = pctOf("ft");
-  const mean = (xs) => xs.length ? avg2(xs) : 0;
+  const poolPct = (kind) => {
+    let made = 0, att = 0;
+    for (const p of pool) {
+      const pct = shootingPct(p.averages, kind), a = kind === "fg" ? p.averages.fga : p.averages.fta;
+      if (pct !== null && Number.isFinite(a) && a > 0) {
+        made += pct * a;
+        att += a;
+      }
+    }
+    return att > 0 ? made / att : 0;
+  };
   const m = {
     m_pts: avg2(pts),
     m_reb: avg2(reb),
@@ -2779,8 +2787,8 @@ function buildBaseline(players, poolSize) {
     m_stl: avg2(stl),
     m_blk: avg2(blk),
     m_fg3m: avg2(fg3m),
-    m_fg_pct: mean(fgp),
-    m_ft_pct: mean(ftp),
+    m_fg_pct: poolPct("fg"),
+    m_ft_pct: poolPct("ft"),
     m_tov: avg2(tov)
   };
   const fgImpact = pool.map((p) => ((shootingPct(p.averages, "fg") ?? m.m_fg_pct) - m.m_fg_pct) * p.averages.fga);

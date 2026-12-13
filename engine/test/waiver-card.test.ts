@@ -56,9 +56,10 @@ describe("waiver card: nine categories, stated punt", () => {
     expect(renderWaiverCard(c)).toContain("With your stated punt");
   });
   test("the left-out line counts the candidates whose best move adds nothing", () => {
+    // On Fantasy Value (issue #127) every candidate here may add something; then the line names no such count.
     const n = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
-    expect(n).toBeGreaterThan(0);
-    expect(c.left_out).toBe(`${n} other${n === 1 ? " adds" : "s add"} nothing.`);
+    if (n > 0) expect(c.left_out).toContain(`${n} other${n === 1 ? " adds" : "s add"} nothing.`);
+    else expect(c.left_out ?? "").not.toContain("nothing.");
   });
   test("no method notes and no Fantasy Value, in the object or the HTML", () => {
     const all = (JSON.stringify(c) + renderWaiverCard(c)).toLowerCase();

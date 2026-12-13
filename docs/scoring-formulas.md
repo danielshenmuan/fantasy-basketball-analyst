@@ -17,7 +17,7 @@ FV is never used to rank players, and FR is never used inside an analysis. How t
 
 z = (value - mean) / std for each of the nine categories (PTS, REB, AST, STL, BLK, 3PM, FG%, FT%, TO), so every z reads "higher is better":
 - Counting stats: (avg - mean) / std.
-- FG% and FT%: shooting impact = (made / attempted - pool mean pct) x attempts, where pool mean pct = the average of the pool players' percentages (custom-category leagues: the pool's total made / total attempted; to be aligned, pending Daniel's choice), divided by the std of that impact in the pool. A high-volume shooter moves the needle more. No attempt, no impact.
+- FG% and FT%: shooting impact = (made / attempted - pool pct) x attempts, where pool pct = the pool's total made / total attempted (every league, custom categories too; Daniel, 2026-12-13), divided by the std of that impact in the pool. A high-volume shooter moves the needle more. No attempt, no impact.
 - TO: -(avg - mean) / std.
 - Division by 0 gives 0.
 
@@ -31,7 +31,7 @@ FV = 1.0 x zPTS + 1.0 x zREB + 1.0 x zAST + 0.9 x z3PM + 0.9 x zBLK + 0.7 x zSTL
    + 0.7 x [(FT% - pool FT%) x FTA] / std of that impact in the pool
 ```
 
-**FG% and FT% are weighted by attempts**, in Fantasy Value, Fantasy Ranking and the per-game `z_score` alike (one function, `categoryZ`). Example on the default yardstick (pool FG% 47.4%, impact std 0.59): a player shooting 55% on 18 attempts a game gets (0.55 - 0.474) x 18 / 0.59 = +2.3, so +1.6 after the 0.7 weight. A player shooting the same 55% on 4 attempts gets +0.5, so +0.4.
+**FG% and FT% are weighted by attempts**, in Fantasy Value, Fantasy Ranking and the per-game `z_score` alike (one function, `categoryZ`). Example on the default yardstick (pool FG% 47.2%, impact std 0.59): a player shooting 55% on 18 attempts a game gets (0.55 - 0.472) x 18 / 0.59 = +2.4, so +1.7 after the 0.7 weight. A player shooting the same 55% on 4 attempts gets +0.5, so +0.4.
 
 **The weights** are one fixed table (`FV_WEIGHTS`). They started from measured skill-vs-luck weights: for each category, the spread between players divided by the square root of (spread² + one player's share of the weekly luck), so a category whose weekly gaps are mostly luck counts less. On the 2025-26 pool that gave PTS 1.0, REB 1.0, AST 1.0, 3PM 0.9, BLK 0.9, FG% 0.6, FT% 0.6, STL 0.6, TO 0.8. Those were rounded to one decimal, and Daniel set STL, FG%, FT% and TO to 0.7. Leagues with categories outside the nine weight those at 1.
 

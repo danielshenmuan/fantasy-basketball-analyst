@@ -23,8 +23,9 @@ describe("issue #82: more active players than roster spots", () => {
     expect(w.forced_drop?.activate).toEqual([back.name]);
     // The early-team bench never gets a counted slot: one of them is the cheapest drop, and the options are cheapest first.
     const benchNames = earlyBench.map(nm);
-    expect(benchNames).toContain(w.forced_drop!.dropped[0]!);
     const cost = w.forced_drop!.options.map((o) => o.delta_categories!);
+    // A bench player is among the cheapest (on Fantasy Value a starter can tie at 0, issue #127).
+    expect(w.forced_drop!.options.some((o) => benchNames.includes(o.drop) && o.delta_categories === cost[0])).toBe(true);
     expect(cost).toEqual([...cost].sort((a, b) => b - a));
     expect(w.forced_drop!.options[0]!.drop).toBe(w.forced_drop!.dropped[0]!);
     expect(w.card!.forced?.line).toBe(line);

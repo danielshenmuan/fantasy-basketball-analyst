@@ -16,8 +16,8 @@ const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
  *
  * `poolSize` should be tied to the league: teams x roster spots (for example 14 x 13 = 182).
  * Equal weights, population std, per-game averages, exactly the method used to validate this in pandas.
- * FG% / FT% are each player's made / attempted (issue #59); a player with no attempt is left out of that mean, and his
- * "impact" is 0.
+ * FG% / FT% are each player's made / attempted (issue #59); the pool's percentage is its total made / total attempted
+ * (issue #127). A player with no attempt has an "impact" of 0.
  */
 export function buildBaseline(players: PlayerSeason[], poolSize: number): LeagueBaselines {
   const pool = [...players].sort((a, b) => b.gp * b.mpg - a.gp * a.mpg).slice(0, poolSize);
@@ -26,12 +26,18 @@ export function buildBaseline(players: PlayerSeason[], poolSize: number): League
   const pts = col((p) => p.averages.pts), reb = col((p) => p.averages.reb), ast = col((p) => p.averages.ast);
   const stl = col((p) => p.averages.stl), blk = col((p) => p.averages.blk), fg3m = col((p) => p.averages.fg3m);
   const tov = col((p) => p.averages.turnovers);
-  const pctOf = (kind: "fg" | "ft") => pool.map((p) => shootingPct(p.averages, kind)).filter((x): x is number => x !== null);
-  const fgp = pctOf("fg"), ftp = pctOf("ft");
-  const mean = (xs: number[]) => (xs.length ? avg(xs) : 0);
+  // The pool's shooting percentage: total made / total attempted (issue #127, Daniel 2026-12-13; the same as custom-category leagues).
+  const poolPct = (kind: "fg" | "ft") => {
+    let made = 0, att = 0;
+    for (const p of pool) {
+      const pct = shootingPct(p.averages, kind), a = kind === "fg" ? p.averages.fga : p.averages.fta;
+      if (pct !== null && Number.isFinite(a) && a > 0) { made += pct * a; att += a; }
+    }
+    return att > 0 ? made / att : 0;
+  };
   const m = {
     m_pts: avg(pts), m_reb: avg(reb), m_ast: avg(ast), m_stl: avg(stl), m_blk: avg(blk), m_fg3m: avg(fg3m),
-    m_fg_pct: mean(fgp), m_ft_pct: mean(ftp), m_tov: avg(tov),
+    m_fg_pct: poolPct("fg"), m_ft_pct: poolPct("ft"), m_tov: avg(tov),
   };
   const fgImpact = pool.map((p) => ((shootingPct(p.averages, "fg") ?? m.m_fg_pct) - m.m_fg_pct) * p.averages.fga);
   const ftImpact = pool.map((p) => ((shootingPct(p.averages, "ft") ?? m.m_ft_pct) - m.m_ft_pct) * p.averages.fta);

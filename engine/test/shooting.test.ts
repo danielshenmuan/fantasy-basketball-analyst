@@ -45,7 +45,8 @@ describe("player value and league baseline use made / attempted", () => {
   test("a player with no free-throw attempt is left out of the league FT% mean, and has no FT% impact", () => {
     const withNone = [...pool.slice(0, 19), { ...pool[19]!, averages: line({ fta: 0, ftm: 0, ft_pct: null as unknown as number }) }];
     const b = buildBaseline(withNone, 20);
-    const mean = pool.slice(0, 19).reduce((t, p) => t + p.averages.ftm! / p.averages.fta, 0) / 19;
+    // The pool's FT% is its total made / total attempted (issue #127).
+    const kept = pool.slice(0, 19), mean = kept.reduce((t, p) => t + p.averages.ftm!, 0) / kept.reduce((t, p) => t + p.averages.fta, 0);
     expect(b.means.m_ft_pct).toBeCloseTo(mean, 10);
     expect(categoryZ(withNone[19]!.averages, b)["FT%"]).toBe(0);
   });
