@@ -4656,32 +4656,35 @@ async function startLoopback(onCode, ttlMs = 30 * 60000) {
       res.end(page(title, body));
     };
     if (url.pathname !== "/yahoo/callback" || finished)
-      return send(404, "Nothing here", "This sign-in link is no longer waiting. Start again from Claude.");
+      return send(404, "Nothing here", "This sign-in link is no longer waiting. Start again from your AI chat.");
     const code = url.searchParams.get("code") ?? "", got = url.searchParams.get("n") ?? "";
     if (!same(got, n) || !/^[A-Za-z0-9._~-]{4,200}$/.test(code))
-      return send(400, "Sign-in not accepted", "This hand-off doesn't match the sign-in Claude started. Start again from Claude, or paste the code into Claude.");
+      return send(400, "Sign-in not accepted", "This hand-off doesn't match the sign-in your AI chat started. Start again from your AI chat, or paste the code into it.");
     finished = true;
     try {
       await onCode(code);
-      send(200, "Yahoo is connected to Claude", "You can close this tab and go back to Claude.");
+      send(200, "Yahoo is connected", "You can close this tab and go back to your AI chat.");
       settle.ok();
     } catch (e) {
-      send(502, "Yahoo sign-in didn't finish", "Start again from Claude.");
+      send(502, "Yahoo sign-in didn't finish", "Start again from your AI chat.");
       settle.fail(e instanceof Error ? e : new Error(String(e)));
     }
     close();
   });
-  const close = () => {
+  const close = (signedIn = false) => {
     clearTimeout(timer);
     server.close();
     if (current === self)
       current = null;
     if (!finished) {
       finished = true;
-      settle.fail(new Error("The sign-in link expired. Start again."));
+      if (signedIn)
+        settle.ok();
+      else
+        settle.fail(new Error("The sign-in link expired. Start again."));
     }
   };
-  const timer = setTimeout(close, ttlMs);
+  const timer = setTimeout(() => close(), ttlMs);
   timer.unref?.();
   try {
     await new Promise((ok, fail) => {
@@ -4943,7 +4946,6 @@ var TOOLS = [
         const client = new YahooClient({ tokens: saved.tokens, clientId: "site", clientSecret: "" });
         return { signed_in: true, teams: await myTeams(client) };
       }
-      pendingLoopback()?.close();
       const code = raw;
       if (!/^[A-Za-z0-9._~-]{4,200}$/.test(code))
         throw new Error("That does not look like a Yahoo code: paste exactly what Yahoo showed.");
@@ -4953,6 +4955,7 @@ var TOOLS = [
         throw new Error("No Yahoo sign-in route.");
       const tokens = keys ? await exchangeCode({ clientId: keys.clientId, clientSecret: keys.clientSecret, redirectUri: REDIRECT, code }) : await freshViaBroker(site, await brokerExchange(site, code));
       saveSignIn(tokens, keys ? "app" : "site");
+      pendingLoopback()?.close(true);
       const client = new YahooClient({ tokens, clientId: keys?.clientId ?? "site", clientSecret: keys?.clientSecret ?? "" });
       return { signed_in: true, teams: await myTeams(client) };
     }
