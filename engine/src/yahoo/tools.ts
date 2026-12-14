@@ -14,6 +14,7 @@ import {
   toPlayerRef, type StatusState,
 } from "./map";
 import { brokerBase, brokerExchange, brokerStartUrl, freshViaBroker } from "./broker";
+import { pendingLoopback, startLoopback, withHandoff } from "./loopback";
 import { appKeys, loadSignIn, readStatus, saveSignIn, signOut, statusPath, writePrivate } from "./session";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -120,6 +121,11 @@ async function withRanks(y: Getter, leagueKey: string, players: YahooPlayer[]): 
   });
 }
 
+/** ANA-152: how long yahoo_finish_sign_in waits for the hand-off. */
+let WAIT_MS = 120_000;
+export const setSignInWait = (ms: number) => { WAIT_MS = ms; };
+const finishWithSite = (_site: string, tokens: Parameters<typeof saveSignIn>[0]) => saveSignIn(tokens, "site");
+
 export const TOOLS: Tool[] = [
   {
     name: "yahoo_connection",
@@ -140,7 +146,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_sign_in",
-    description: "Step 1 of a one-time Yahoo sign-in: returns a link. The user opens it, signs in to Yahoo, approves read-only Fantasy Sports access and pastes back the code Yahoo shows. Then call yahoo_finish_sign_in.",
+    description: "Step 1 of a one-time Yahoo sign-in: returns a link. The user opens it, signs in to Yahoo and approves read-only Fantasy Sports access. With `connects_by_itself` true the sign-in then finishes on its own (the page hands it back to this computer): call yahoo_finish_sign_in with no code, which waits for it. Otherwise, or if the user pastes a code anyway, call yahoo_finish_sign_in with the code.",
     inputSchema: obj({}),
     yahoo: false,
     async run() {
@@ -151,19 +157,42 @@ export const TOOLS: Tool[] = [
       };
       const site = brokerBase();
       if (!site) throw new Error("No Yahoo sign-in route (no app keys, and the sign-in site is turned off): read Yahoo pages instead.");
+      // ANA-152: on the user's own computer the site hands the code straight back to a one-time local listener.
+      const lb = await startLoopback(async (code) => { finishWithSite(site, await freshViaBroker(site, await brokerExchange(site, code))); });
+      if (lb) return {
+        url: withHandoff(brokerStartUrl(site), lb), connects_by_itself: true,
+        tell_user: "Open this link, sign in to Yahoo and approve read-only Fantasy Sports access. It connects by itself: come back here when the page says Yahoo is connected. If it shows a code instead, paste the code here. The site only swaps the code for your sign-in and keeps nothing.",
+      };
       return {
-        url: brokerStartUrl(site),
+        url: brokerStartUrl(site), connects_by_itself: false,
         tell_user: "Open this link, sign in to Yahoo and approve read-only Fantasy Sports access. The page then shows a code: paste it here. The site only swaps the code for your sign-in and keeps nothing.",
       };
     },
   },
   {
     name: "yahoo_finish_sign_in",
-    description: "Step 2 of the Yahoo sign-in: exchanges the code the user pasted for a sign-in kept on this computer only (~/.fantasy-analyst, private to the user), then lists the user's NBA teams.",
-    inputSchema: obj({ code: s("string", "The code Yahoo showed after approval.") }, ["code"]),
+    description: "Step 2 of the Yahoo sign-in: exchanges the code the user pasted for a sign-in kept on this computer only (~/.fantasy-analyst, private to the user), then lists the user's NBA teams. With no code, waits (up to 2 minutes) for the sign-in to connect by itself after yahoo_sign_in returned connects_by_itself.",
+    inputSchema: obj({ code: s("string", "The code Yahoo showed after approval. Leave out to wait for the sign-in to connect by itself.") }),
     yahoo: false,
     async run(args) {
-      const code = String(args.code ?? "").trim();
+      const raw = args.code === undefined || args.code === null ? "" : String(args.code).trim();
+      if (!raw) {
+        // ANA-152: the hand-off from the sign-in page.
+        const lb = pendingLoopback();
+        if (!lb) throw new Error("No sign-in is waiting: call yahoo_sign_in first, or pass the code the page showed.");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const waited = await Promise.race([
+          lb.done.then(() => "done" as const),
+          new Promise<"timeout">((ok) => { timer = setTimeout(() => ok("timeout"), WAIT_MS); }),
+        ]).finally(() => clearTimeout(timer));
+        if (waited === "timeout") return { signed_in: false, waiting: true, tell_user: "Not connected yet. Finish the Yahoo page (sign in, Agree); if it shows a code, paste it here." };
+        const saved = loadSignIn();
+        if (!saved) throw new Error("The sign-in did not save. Start again.");
+        const client = new YahooClient({ tokens: saved.tokens, clientId: "site", clientSecret: "" });
+        return { signed_in: true, teams: await myTeams(client) };
+      }
+      pendingLoopback()?.close();
+      const code = raw;
       if (!/^[A-Za-z0-9._~-]{4,200}$/.test(code)) throw new Error("That does not look like a Yahoo code: paste exactly what Yahoo showed.");
       const keys = appKeys();
       const site = keys ? null : brokerBase();

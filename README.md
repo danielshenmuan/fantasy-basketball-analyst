@@ -51,7 +51,7 @@ Player numbers are computed from public box-score statistics and published night
 
 ## Yahoo-linked mode (optional)
 
-The first time, the analyst gives you a Yahoo link: sign in, approve read-only Fantasy Sports access, and paste back the code shown. The League History site swaps that code for your sign-in and keeps nothing; your sign-in stays on your computer. (With your own approved Yahoo app you can enter its keys in the plugin's options instead.) After that every skill reads your Yahoo leagues through the API (exact live scores, status codes, Yahoo ranks and % rostered, free agents in your league) and falls back to reading Yahoo pages when it can't. Nothing from Yahoo is stored. Fantasy data provided by Yahoo Fantasy. Details: [docs/data-sources.md](docs/data-sources.md).
+The first time, the analyst gives you a Yahoo link: sign in and approve read-only Fantasy Sports access. On your own computer it then connects by itself; elsewhere (or if it doesn't), paste back the code shown. The League History site swaps that code for your sign-in and keeps nothing; your sign-in stays on your computer. (With your own approved Yahoo app you can enter its keys in the plugin's options instead.) After that every skill reads your Yahoo leagues through the API (exact live scores, status codes, Yahoo ranks and % rostered, free agents in your league) and falls back to reading Yahoo pages when it can't. Nothing from Yahoo is stored. Fantasy data provided by Yahoo Fantasy. Details: [docs/data-sources.md](docs/data-sources.md).
 
 ## License
 

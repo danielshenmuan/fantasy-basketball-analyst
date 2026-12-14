@@ -14,7 +14,7 @@ Every skill read Yahoo by opening league pages in the user's signed-in browser a
 - **Tools answer in request shapes** (`league`, `roster`, `league_rosters`, `matchup.so_far`, `candidate_lists`, `outlook`), so the engine does not change and the skills only choose the route.
 - **Page reading stays as the fallback**, in the same ladder: the connector is rung 1 for Yahoo; a failed call drops to the pages, then paste.
 - **Dependency-free protocol code.** The MCP server is a small JSON-RPC loop (initialize, ping, tools/list, tools/call), tested with the official SDK client as a dev dependency only.
-- **Sign-in by pasted code:** the user approves on Yahoo once and pastes the code the site (or, with own keys, Yahoo) shows.
+- **Sign-in by pasted code:** the user approves on Yahoo once and pastes the code the site (or, with own keys, Yahoo) shows. Amended Dec 13 (ANA-152): through the site on the user's own computer, the page hands the code to a one-time 127.0.0.1 listener instead, so nothing is pasted; pasting stays the fallback.
 - **Status alerts** compare the user's own roster with the last check; that small state (status codes only) is the one thing kept, at most 30 days.
 
 ## Consequences

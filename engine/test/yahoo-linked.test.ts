@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
 import { parseGameWeeks, parseRoster } from "../src/yahoo/vendor/reader";
 import { dayStats, injuryTag, linkedLeague, playedAny, withoutToday, linkedMatchup, madeAttempted, remainingMatchups, rotoTotals, scoredCategories, statusChanges, teamPeriods, toPlayerRef } from "../src/yahoo/map";
-import { easternToday, runTool, TOOLS, type Getter } from "../src/yahoo/tools";
+import { easternToday, runTool, setSignInWait, TOOLS, type Getter } from "../src/yahoo/tools";
 import { handle } from "../src/yahoo/server";
 
 const raw = (name: string) => readFileSync(join(import.meta.dir, "fixtures", "yahoo", name), "utf8");
@@ -337,6 +337,7 @@ describe("tools", () => {
 
   test("no app keys: sign-in goes through the site, which swaps the code and refreshes; the secret never appears", async () => {
     process.env.FANTASY_ANALYST_YAHOO_BROKER = "https://site.example";
+    process.env.FANTASY_ANALYST_YAHOO_LOOPBACK = "off";
     const real = globalThis.fetch;
     const seen: { url: string; body: string }[] = [];
     let n = 0;
@@ -374,7 +375,73 @@ describe("tools", () => {
     } finally {
       globalThis.fetch = real;
       delete process.env.FANTASY_ANALYST_YAHOO_BROKER;
+      delete process.env.FANTASY_ANALYST_YAHOO_LOOPBACK;
       rmSync(join(home, "yahoo-token.json"), { force: true });
+    }
+  });
+
+  test("ANA-152: on this computer the sign-in connects by itself; a wrong check value is refused; pasting still works", async () => {
+    process.env.FANTASY_ANALYST_YAHOO_BROKER = "https://site.example";
+    const real = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith("http://127.0.0.1:")) return real(url, init);
+      seen.push(u + " " + String(init?.body ?? ""));
+      if (u.startsWith("https://site.example/api/plugin/yahoo/")) return new Response(JSON.stringify({ access_token: "atL", refresh_token: "rtL", expires_in: 3600 }), { status: 200 });
+      if (u.includes("game_keys=nba/teams")) return new Response(raw("my-teams.xml"), { status: 200 });
+      if (u.includes("game_keys=nba/leagues")) return new Response(raw("my-leagues.xml"), { status: 200 });
+      return new Response("no", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const start = (await runTool("yahoo_sign_in", {})) as { url: string; connects_by_itself: boolean };
+      expect(start.connects_by_itself).toBe(true);
+      const u = new URL(start.url);
+      expect(`${u.origin}${u.pathname}`).toBe("https://site.example/api/plugin/yahoo/start");
+      const port = u.searchParams.get("port")!, n = u.searchParams.get("n")!;
+      expect(Number(port)).toBeGreaterThanOrEqual(1024);
+      expect(n).toMatch(/^[A-Za-z0-9]{16,64}$/);
+      // A hand-off with the wrong check value is refused and changes nothing.
+      const bad = await real(`http://127.0.0.1:${port}/yahoo/callback?code=abc123&n=${"x".repeat(n.length)}`);
+      expect(bad.status).toBe(400);
+      expect(seen.length).toBe(0);
+      // The browser hands the code over while finish waits for it.
+      const waiting = runTool("yahoo_finish_sign_in", {}) as Promise<{ signed_in: boolean; teams: unknown[] }>;
+      const ok = await real(`http://127.0.0.1:${port}/yahoo/callback?code=abc123&n=${n}`);
+      expect(ok.status).toBe(200);
+      expect(await ok.text()).toContain("Yahoo is connected to Claude");
+      const done = await waiting;
+      expect(done.signed_in).toBe(true);
+      expect(done.teams.length).toBe(2);
+      expect(seen[0]).toBe(`https://site.example/api/plugin/yahoo/token ${JSON.stringify({ code: "abc123" })}`);
+      expect(JSON.parse(readFileSync(join(home, "yahoo-token.json"), "utf8")).via).toBe("site");
+      // Answered once: the listener is closed now.
+      await expect(real(`http://127.0.0.1:${port}/yahoo/callback?code=abc123&n=${n}`)).rejects.toThrow();
+      // Pasting still works, and closes a listener still waiting.
+      const again = (await runTool("yahoo_sign_in", {})) as { url: string };
+      const port2 = new URL(again.url).searchParams.get("port")!;
+      const pasted = (await runTool("yahoo_finish_sign_in", { code: "def456" })) as { signed_in: boolean };
+      expect(pasted.signed_in).toBe(true);
+      await expect(real(`http://127.0.0.1:${port2}/yahoo/callback?code=x&n=y`)).rejects.toThrow();
+      // Nothing waiting: finish with no code says so.
+      await expect(runTool("yahoo_finish_sign_in", {})).rejects.toThrow(/No sign-in is waiting/);
+    } finally {
+      globalThis.fetch = real;
+      delete process.env.FANTASY_ANALYST_YAHOO_BROKER;
+      rmSync(join(home, "yahoo-token.json"), { force: true });
+    }
+  });
+
+  test("ANA-152: finish with no code gives up politely when the hand-off never comes", async () => {
+    process.env.FANTASY_ANALYST_YAHOO_BROKER = "https://site.example";
+    setSignInWait(200);
+    try {
+      await runTool("yahoo_sign_in", {});
+      const out = (await runTool("yahoo_finish_sign_in", {})) as { signed_in: boolean; waiting: boolean };
+      expect(out).toMatchObject({ signed_in: false, waiting: true });
+    } finally {
+      setSignInWait(120_000);
+      delete process.env.FANTASY_ANALYST_YAHOO_BROKER;
     }
   });
 });
