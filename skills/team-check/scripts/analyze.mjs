@@ -927,6 +927,10 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period
 // src/sideutil.ts
 var countedGames = (x) => x.counted?.games ?? x.games;
 var countedLeft = (x) => x.counted?.left ?? x.left;
+var isOutTag = (tag) => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return t === "O" || t === "OUT" || t === "INJ";
+};
 var rampOf = (r) => r === false ? null : r ?? DEFAULT_RAMP;
 function scenarioAvailability(s, firstDay, ramp) {
   const outFrom = s.out_from ?? firstDay;
@@ -963,7 +967,11 @@ function resolveSide(list, label, side, ctx) {
     if (!e)
       continue;
     const scen = scenarioById.get(hit.player.id);
-    const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
+    const periodEnd = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
+    const outAsk = r.status !== "IL" && isOutTag(r.injury) ? r.plays === true ? "plays" : r.plays === false ? "out" : "unanswered" : undefined;
+    const host = outAsk === "plays" ? { flag: "OUT on the league page: counted as playing (your answer)" } : outAsk === "out" ? { av: { outFrom: windowStart, returnDate: addDays(periodEnd, 1) }, flag: "OUT on the league page: counted out for this matchup (your answer)" } : availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
+    if (outAsk === "unanswered" && host.flag)
+      host.flag = `${host.flag}. Not confirmed with you`;
     const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
     const teamGames = ctx.gamesFor(e.team);
@@ -988,7 +996,8 @@ function resolveSide(list, label, side, ctx) {
     }
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {} });
+    const out = outAsk && !scen ? { out: { answer: outAsk, ...r.return_date ? { return_date: r.return_date } : {} } } : {};
+    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {}, ...out });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
@@ -1090,6 +1099,23 @@ function fieldDays(active, ctx) {
   for (const [x, m] of slotDays)
     slotOf.set(x, [...m].sort((a, b) => b[1] - a[1])[0][0]);
   return { chosen, slotOf, slots: Math.max(1, chosen.length), byDay };
+}
+function outQuestion(me, opp) {
+  const players = [];
+  for (const [res, side] of [[me, "you"], [opp, "opponent"]])
+    for (const r of res?.rows ?? [])
+      if (r.out)
+        players.push({ name: r.entry.name, side, team: r.entry.team ?? null, ...r.out.return_date ? { return_date: r.out.return_date } : {}, answer: r.out.answer });
+  if (!players.length)
+    return;
+  const label = (p) => `${p.name}${p.side === "opponent" ? " (them)" : ""}`;
+  const open = players.filter((p) => p.answer === "unanswered");
+  const lines = players.map((p) => p.answer === "plays" ? `${label(p)} is tagged OUT: counted as playing, as you said.` : p.answer === "out" ? `${label(p)} is tagged OUT: counted out this matchup, as you said.` : `${label(p)} is tagged OUT${p.return_date ? ` (return ${p.return_date})` : ""}: not confirmed with you, counted with the league page's tag.`);
+  return {
+    ...open.length ? { question: `Is ${open.length === 1 ? "this player" : "any of these players"} tagged OUT (not in an IL slot) playing this matchup? ${open.map(label).join(", ")}. Tell me who to count as playing.` } : {},
+    players,
+    lines
+  };
 }
 
 // src/veto.ts
@@ -5381,6 +5407,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     const madeCount = neededStats(codes.filter((c) => c !== "FG%" && c !== "FT%")).some((k) => k === "fgm" || k === "ftm");
     assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}${madeCount ? " Points and made-shot categories in this league are counted from those estimated made shots, so they are rougher than the other banked stats." : ""}`);
   }
+  const outQ = outQuestion(me.res, opp?.res);
   const availabilityApplied = [...me.res.rows, ...opp?.res.rows ?? []].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
@@ -5485,6 +5512,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     lineup_source: m.lineup && m.lineup.length > 0 ? "user" : "recommended",
     ...recommended ? { recommended_lineup: recommended } : {},
     availability_applied: availabilityApplied,
+    ...outQ ? { out_players: outQ } : {},
     ...daily ? { daily } : {},
     week_win_prob: r.weekWin,
     week_tie_prob: r.weekTie,
@@ -5522,7 +5550,7 @@ function runAnyMatchup(input, snapshot, codes, estimated, pool, engine, wk0, thi
     categoryOrder: codes,
     ...m.week_label ? { weekLabel: m.week_label } : {},
     ...m.opponent_name ? { opponentName: m.opponent_name } : {},
-    ...gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}
+    ...gtdLines.length || soFarCard.length || outQ ? { notes: [...outQ?.question ? [outQ.question] : [], ...outQ?.lines ?? [], ...soFarCard, ...gtdLines] } : {}
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
   const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {}, ...soFarCard.length ? { notes: soFarCard } : {} }) : undefined;
@@ -8187,6 +8215,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     assumptions.push(sf.games_left ? `The ${mp.long ? "matchup period" : "week"} is under way: stats already banked are kept, and the games still to play (your lineup has ${Math.round(me.share * 100)}% of its ${mp.long ? "period" : "week"} left, theirs ${Math.round(opp.share * 100)}%) are simulated from each player's own team games left, per-game averages and luck. Games in progress or already counted by the league site must not be in the games left.` : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share * 100)}% of each team's games are simulated from per-game averages plus luck. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`);
   if (liveScore === "estimated")
     assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}`);
+  const outQ = outQuestion(me.res, opp?.res);
   const availabilityApplied = [...me.res.rows, ...opp?.res.rows ?? []].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
@@ -8291,6 +8320,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     lineup_source: m.lineup && m.lineup.length > 0 ? "user" : "recommended",
     ...recommended ? { recommended_lineup: recommended } : {},
     availability_applied: availabilityApplied,
+    ...outQ ? { out_players: outQ } : {},
     ...daily ? { daily } : {},
     week_win_prob: r.weekWin,
     week_tie_prob: 0,
@@ -8327,7 +8357,7 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
     categoryOrder: [...CATEGORIES],
     ...m.week_label ? { weekLabel: m.week_label } : {},
     ...m.opponent_name ? { opponentName: m.opponent_name } : {},
-    ...gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}
+    ...gtdLines.length || soFarCard.length || outQ ? { notes: [...outQ?.question ? [outQ.question] : [], ...outQ?.lines ?? [], ...soFarCard, ...gtdLines] } : {}
   });
   const lineup_card = daily ? buildLineupCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 }) : undefined;
   const streaming_card = daily ? buildDailyStreamingCard(daily, { ...input.team_name ? { teamName: input.team_name } : {}, ...m.week_label ? { weekLabel: m.week_label } : {}, scheduleIncomplete: tbd > 0, ...categoryStatus ? { status: categoryStatus.categories } : {}, ...soFarCard.length ? { notes: soFarCard } : {} }) : undefined;

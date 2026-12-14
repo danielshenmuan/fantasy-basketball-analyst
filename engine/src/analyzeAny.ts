@@ -20,7 +20,7 @@ import { gtdChecks, type GtdCheck } from "./gtd";
 import { liveMoveInput, thisMatchupOf } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
-import { countedGames, countedLeft, resolveSide } from "./sideutil";
+import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion } from "./sideutil";
 import { blendWeight } from "./baseline";
 import { seasonLabel, startYear } from "./history";
 import { estimateForm, formNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
@@ -75,6 +75,8 @@ export interface AnyMatchupOutput {
   lineup_source: "user" | "recommended";
   recommended_lineup?: { players: { name: string; slot?: string }[]; week_win_pct: number; expected_categories_won?: number };
   availability_applied: boolean;
+  /** Issue #164: non-IL players tagged OUT on either roster, and the one question to ask the user about them. */
+  out_players?: OutQuestion;
   daily?: import("./daily").DailyOutput;
   /** Exact win chance (0 to 1), for programs. */
   week_win_prob: number;
@@ -460,6 +462,7 @@ function runAnyMatchup(
     const madeCount = neededStats(codes.filter((c) => c !== "FG%" && c !== "FT%")).some((k) => k === "fgm" || k === "ftm");
     assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}${madeCount ? " Points and made-shot categories in this league are counted from those estimated made shots, so they are rougher than the other banked stats." : ""}`);
   }
+  const outQ = outQuestion(me.res, opp?.res);
   const availabilityApplied = [...me.res.rows, ...(opp?.res.rows ?? [])].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
@@ -529,6 +532,7 @@ function runAnyMatchup(
     lineup_source: m.lineup && m.lineup.length > 0 ? "user" : "recommended",
     ...(recommended ? { recommended_lineup: recommended } : {}),
     availability_applied: availabilityApplied,
+    ...(outQ ? { out_players: outQ } : {}),
     ...(daily ? { daily } : {}),
     week_win_prob: r.weekWin, week_tie_prob: r.weekTie,
     ...(categoryStatus ? { category_status: categoryStatus } : {}),
@@ -547,7 +551,7 @@ function runAnyMatchup(
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: Boolean(weights), categoryOrder: codes, ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
-    ...(gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}),
+    ...(gtdLines.length || soFarCard.length || outQ ? { notes: [...(outQ?.question ? [outQ.question] : []), ...(outQ?.lines ?? []), ...soFarCard, ...gtdLines] } : {}),
   });
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })

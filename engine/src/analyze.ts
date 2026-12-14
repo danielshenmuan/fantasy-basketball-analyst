@@ -38,7 +38,7 @@ import { buildOutlookCard } from "./card-outlook";
 import { normalizeMoves } from "./refs";
 import { ilEligible, ilFullNote, placeReceived } from "./ilroom";
 import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from "./outlook";
-import { countedGames, countedLeft, resolveSide, type SideResult } from "./sideutil";
+import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
 import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
@@ -59,6 +59,12 @@ export interface PlayerRef {
    * OUT without it, trades and the outlook are scored both ways: back next week and out a month (issue #52).
    */
   return_date?: string;
+  /**
+   * Issue #164, matchups: the user's answer for a player tagged OUT who is not in an IL slot. true: he plays every game of the
+   * period; false: he is out for the whole period. Absent: not asked yet; the matchup returns `out_question` and counts him with
+   * the host's tag (his return date, else out this week).
+   */
+  plays?: boolean;
   /** Trades (issue #50): the host's overall rank for him and his percent rostered (0-100), read with the rosters. Only the veto-risk note uses them. */
   rank?: number;
   pct_rostered?: number;
@@ -504,6 +510,8 @@ export interface MatchupOutput {
   recommended_lineup?: { players: { name: string; slot?: string }[]; week_win_pct: number; /** Each-category leagues: expected categories won with it. */ expected_categories_won?: number };
   /** True when a scenario (the user's assumption) or an injury status changed anyone's games. */
   availability_applied: boolean;
+  /** Issue #164: non-IL players tagged OUT on either roster, and the one question to ask the user about them. */
+  out_players?: OutQuestion;
   /** Day-by-day lineups for the days left (when `matchup.daily` was given). */
   daily?: import("./daily").DailyOutput;
   /** Exact win and tie chance (0 to 1), for programs: the whole-percent fields above are rounded. */
@@ -1203,6 +1211,7 @@ function runMatchup(
         : `The week is under way: stats already banked are kept, and the remaining ${Math.round(sf.remaining_share! * 100)}% of each team's games are simulated from per-game averages plus luck. Every player is assumed to have that same share of his week left, which is rough when a team's games are lopsided.`,
     );
   if (liveScore === "estimated") assumptions.push(`LIVE SCORE ESTIMATED: ${ATTEMPTS_ESTIMATE_NOTE}`);
+  const outQ = outQuestion(me.res, opp?.res);
   const availabilityApplied = [...me.res.rows, ...(opp?.res.rows ?? [])].some((x) => x.lost > 0 || x.av);
   if (availabilityApplied)
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
@@ -1280,6 +1289,7 @@ function runMatchup(
     lineup_source: m.lineup && m.lineup.length > 0 ? "user" : "recommended",
     ...(recommended ? { recommended_lineup: recommended } : {}),
     availability_applied: availabilityApplied,
+    ...(outQ ? { out_players: outQ } : {}),
     ...(daily ? { daily } : {}),
     week_win_prob: r.weekWin,
     week_tie_prob: 0,
@@ -1298,7 +1308,7 @@ function runMatchup(
   const card = buildMatchupCard(out, {
     snapshot, periodEnd: mp.period.end, asOf: ctx.asOf, me: me.res, ...(opp ? { opp: opp.res } : {}), gamesFor,
     points: false, categoryOrder: [...CATEGORIES], ...(m.week_label ? { weekLabel: m.week_label } : {}), ...(m.opponent_name ? { opponentName: m.opponent_name } : {}),
-    ...(gtdLines.length || soFarCard.length ? { notes: [...soFarCard, ...gtdLines] } : {}),
+    ...(gtdLines.length || soFarCard.length || outQ ? { notes: [...(outQ?.question ? [outQ.question] : []), ...(outQ?.lines ?? []), ...soFarCard, ...gtdLines] } : {}),
   });
   const lineup_card = daily
     ? buildLineupCard(daily, { ...(input.team_name ? { teamName: input.team_name } : {}), ...(m.week_label ? { weekLabel: m.week_label } : {}), asOf: ctx.asOf, slots: lineupSlots, scheduleIncomplete: tbd > 0 })
