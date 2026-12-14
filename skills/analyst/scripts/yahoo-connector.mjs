@@ -4638,7 +4638,7 @@ var page = (title, body) => `<!DOCTYPE html><html lang="en"><head><meta charset=
 <style>body{font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1.5rem;color:#1d1d1f}h1{font-size:1.6rem}</style></head>
 <body><h1>${title}</h1><p>${body}</p></body></html>`;
 var same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-async function startLoopback(onCode, ttlMs = 10 * 60000) {
+async function startLoopback(onCode, ttlMs = 30 * 60000) {
   if ((process.env.FANTASY_ANALYST_YAHOO_LOOPBACK ?? "").toLowerCase() === "off")
     return null;
   current?.close();
