@@ -13,7 +13,8 @@ export interface Loopback {
   n: string;
   /** Resolves when the code has been swapped and saved (or rejects with why it was not). */
   done: Promise<void>;
-  close(): void;
+  /** Stops listening. `signedIn` (ANA-156): the user signed in another way (a pasted code), so the wait ends as signed in. */
+  close(signedIn?: boolean): void;
 }
 
 let current: Loopback | null = null;
@@ -45,27 +46,27 @@ export async function startLoopback(onCode: (code: string) => Promise<void>, ttl
       res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
       res.end(page(title, body));
     };
-    if (url.pathname !== "/yahoo/callback" || finished) return send(404, "Nothing here", "This sign-in link is no longer waiting. Start again from Claude.");
+    if (url.pathname !== "/yahoo/callback" || finished) return send(404, "Nothing here", "This sign-in link is no longer waiting. Start again from your AI chat.");
     const code = url.searchParams.get("code") ?? "", got = url.searchParams.get("n") ?? "";
-    if (!same(got, n) || !/^[A-Za-z0-9._~-]{4,200}$/.test(code)) return send(400, "Sign-in not accepted", "This hand-off doesn't match the sign-in Claude started. Start again from Claude, or paste the code into Claude.");
+    if (!same(got, n) || !/^[A-Za-z0-9._~-]{4,200}$/.test(code)) return send(400, "Sign-in not accepted", "This hand-off doesn't match the sign-in your AI chat started. Start again from your AI chat, or paste the code into it.");
     finished = true;
     try {
       await onCode(code);
-      send(200, "Yahoo is connected to Claude", "You can close this tab and go back to Claude.");
+      send(200, "Yahoo is connected", "You can close this tab and go back to your AI chat.");
       settle.ok();
     } catch (e) {
-      send(502, "Yahoo sign-in didn't finish", "Start again from Claude.");
+      send(502, "Yahoo sign-in didn't finish", "Start again from your AI chat.");
       settle.fail(e instanceof Error ? e : new Error(String(e)));
     }
     close();
   });
-  const close = () => {
+  const close = (signedIn = false) => {
     clearTimeout(timer);
     server.close();
     if (current === self) current = null;
-    if (!finished) { finished = true; settle.fail(new Error("The sign-in link expired. Start again.")); }
+    if (!finished) { finished = true; if (signedIn) settle.ok(); else settle.fail(new Error("The sign-in link expired. Start again.")); }
   };
-  const timer = setTimeout(close, ttlMs);
+  const timer = setTimeout(() => close(), ttlMs);
   timer.unref?.();
   try {
     await new Promise<void>((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", () => ok()); });

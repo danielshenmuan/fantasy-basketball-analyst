@@ -191,7 +191,6 @@ export const TOOLS: Tool[] = [
         const client = new YahooClient({ tokens: saved.tokens, clientId: "site", clientSecret: "" });
         return { signed_in: true, teams: await myTeams(client) };
       }
-      pendingLoopback()?.close();
       const code = raw;
       if (!/^[A-Za-z0-9._~-]{4,200}$/.test(code)) throw new Error("That does not look like a Yahoo code: paste exactly what Yahoo showed.");
       const keys = appKeys();
@@ -201,6 +200,8 @@ export const TOOLS: Tool[] = [
         ? await exchangeCode({ clientId: keys.clientId, clientSecret: keys.clientSecret, redirectUri: REDIRECT, code })
         : await freshViaBroker(site!, await brokerExchange(site!, code));
       saveSignIn(tokens, keys ? "app" : "site");
+      // ANA-156: a paste while the hand-off is still waiting: the wait ends as signed in, not expired.
+      pendingLoopback()?.close(true);
       const client = new YahooClient({ tokens, clientId: keys?.clientId ?? "site", clientSecret: keys?.clientSecret ?? "" });
       return { signed_in: true, teams: await myTeams(client) };
     },

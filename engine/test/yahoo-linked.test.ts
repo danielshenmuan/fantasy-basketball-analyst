@@ -409,7 +409,9 @@ describe("tools", () => {
       const waiting = runTool("yahoo_finish_sign_in", {}) as Promise<{ signed_in: boolean; teams: unknown[] }>;
       const ok = await real(`http://127.0.0.1:${port}/yahoo/callback?code=abc123&n=${n}`);
       expect(ok.status).toBe(200);
-      expect(await ok.text()).toContain("Yahoo is connected to Claude");
+      const okText = await ok.text();
+      expect(okText).toContain("Yahoo is connected");
+      expect(okText).not.toContain("Claude"); // WEB-20: any AI chat
       const done = await waiting;
       expect(done.signed_in).toBe(true);
       expect(done.teams.length).toBe(2);
@@ -423,6 +425,11 @@ describe("tools", () => {
       const pasted = (await runTool("yahoo_finish_sign_in", { code: "def456" })) as { signed_in: boolean };
       expect(pasted.signed_in).toBe(true);
       await expect(real(`http://127.0.0.1:${port2}/yahoo/callback?code=x&n=y`)).rejects.toThrow();
+      // ANA-156: a paste while a no-code finish is still waiting ends that wait as signed in.
+      await runTool("yahoo_sign_in", {});
+      const waiting2 = runTool("yahoo_finish_sign_in", {}) as Promise<{ signed_in: boolean }>;
+      await runTool("yahoo_finish_sign_in", { code: "ghi789" });
+      expect((await waiting2).signed_in).toBe(true);
       // Nothing waiting: finish with no code says so.
       await expect(runTool("yahoo_finish_sign_in", {})).rejects.toThrow(/No sign-in is waiting/);
     } finally {
