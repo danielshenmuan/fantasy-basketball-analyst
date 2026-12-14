@@ -2,7 +2,7 @@
  * ANA-152: Yahoo sign-in that connects by itself on the user's own computer. `yahoo_sign_in` starts a one-time listener on
  * 127.0.0.1 (a free port) with a random check value `n`, and adds both to the sign-in site link; after Yahoo approval the
  * site's page sends the browser to http://127.0.0.1:<port>/yahoo/callback?code=…&n=… (the loopback pattern, RFC 8252).
- * The listener accepts only the matching `n`, answers once, and closes after a success or after `ttlMs`.
+ * The listener accepts only the matching `n`, answers once, and closes after a success or after `ttlMs` (ANA-154: 30 minutes, so a slow sign-in still connects).
  * Pasting the code stays the fallback (Claude running elsewhere, a browser that does not follow the hand-off).
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -31,7 +31,7 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
  * Starts the listener. `onCode` swaps and saves the code (it throws on failure). Any earlier listener is closed first.
  * Off with FANTASY_ANALYST_YAHOO_LOOPBACK=off (then null: the user pastes the code).
  */
-export async function startLoopback(onCode: (code: string) => Promise<void>, ttlMs = 10 * 60_000): Promise<Loopback | null> {
+export async function startLoopback(onCode: (code: string) => Promise<void>, ttlMs = 30 * 60_000): Promise<Loopback | null> {
   if ((process.env.FANTASY_ANALYST_YAHOO_LOOPBACK ?? "").toLowerCase() === "off") return null;
   current?.close();
   const n = randomBytes(18).toString("base64url").replace(/[-_]/g, "x");
