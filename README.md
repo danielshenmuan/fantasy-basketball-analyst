@@ -25,6 +25,8 @@ It turns your league's rosters into plain answers: where your team is strong and
 
 Every number is measured: a move's value is the difference between two simulations. The skills add no advice that was not measured.
 
+There are two player numbers. **Fantasy Value** (category z-scores times one fixed weight table) is used in every analysis. **Fantasy Ranking** (Fantasy Value minus the player's worst category) orders the ranking lists. Both are defined in [docs/scoring-formulas.md](docs/scoring-formulas.md), and no other method exists in the code.
+
 ## Limits, stated plainly
 
 - **Win chances in the tails are too confident.** In a back-test on 2025-26, a quoted 90-100% won about 81% and a quoted 80-90% about 70%. Close calls (40-60%) are fine. The cause is games missed to injury and rest, which the engine does not model. See [docs/calibration.md](docs/calibration.md).
@@ -45,7 +47,7 @@ Every number is measured: a move's value is the difference between two simulatio
 
 ## Data
 
-Player numbers are computed from public box-score statistics and published nightly as one small file of per-season averages, each player's team and a four-week NBA schedule: `https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json`. League baselines are computed from it at run time because they depend on your league size. Raw game logs are not redistributed. A copy is bundled in `skills/team-check/data/snapshot.json` as an offline fallback; refresh it with `curl -o skills/team-check/data/snapshot.json <the URL above>`.
+Player numbers are computed from public box-score statistics and published nightly as one small file of per-season averages, each player's team and a four-week NBA schedule: `https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json`. League baselines are computed from it at run time because they depend on your league size. A second nightly file, `https://storage.googleapis.com/fantasy-survivors-analyst-data/rankings.json`, holds the Fantasy Ranking lists (average and total; last day, 7, 14, 30 days and season). Raw game logs are not redistributed. A copy is bundled in `skills/team-check/data/snapshot.json` as an offline fallback; refresh it with `curl -o skills/team-check/data/snapshot.json <the URL above>`.
 
 ## Yahoo-linked mode (optional)
 
