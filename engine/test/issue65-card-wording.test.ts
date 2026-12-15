@@ -43,7 +43,7 @@ describe("issue #65: short strings", () => {
  */
 const ALLOWED: RegExp[] = [
   /^\d+ games?: /, // expected totals over the games, one entry per category in play
-  /^In play now: /, /^No pickup changes: /, // category status lists
+  /^Close: /, /^No pickup changes: /, // category status lists
   /^Punting .+: (these numbers count every category|moves are ranked on every category; .+)\.$/, // issue #98's wording, names the punt
   /^Overall .+; with your stated punt \(.+\): .+ of \d+\.$/, /^With your stated punt \(.+\), over the \d+ kept categories/, // issue #98
   /^Not offered: /, // issue #60, names the two players

@@ -2523,10 +2523,17 @@ var expectedText = (e, games) => {
   const parts = Object.entries(e).filter(([k]) => k !== "FGA" && k !== "FTA").map(([k, v]) => k.endsWith("%") ? `${Math.round(v)}% ${k.slice(0, -1)}` : /^[A-Z0-9]+$/.test(k) ? `${Math.round(v)} ${k.toLowerCase()}` : `${k} ${v.toFixed(1)}`);
   return `${games !== undefined ? `${num(games)} game${games === 1 ? "" : "s"}: ` : ""}${parts.join(", ")}`;
 };
+var closeText = (category, gap) => {
+  if (gap === 0)
+    return `${category} (tied)`;
+  return `${category} (${gapText(category, gap).slice(category.length + 1)})`;
+};
 function statusHtml(card) {
   let h = "";
-  if (card.live_gaps?.length)
-    h += `<div>In play now: ${card.live_gaps.map((g) => `<b>${esc(gapText(g.category, g.gap))}</b>${g.status === "swing" ? " (swing)" : ""}`).join(", ")}</div>`;
+  const started = card.live_gaps?.some((g) => g.gap !== 0) || !!card.decided?.length;
+  const close = started ? (card.live_gaps ?? []).filter((g) => g.status === "swing") : [];
+  if (close.length)
+    h += `<div>Close: ${close.map((g) => `<b>${esc(closeText(g.category, g.gap))}</b>`).join(", ")}</div>`;
   if (card.decided?.length)
     h += `<div>No pickup changes: ${card.decided.map((x) => esc(gapText(x.category, x.gap))).join(", ")}</div>`;
   return h ? `<div class="fa-cstat">${h}</div>` : "";

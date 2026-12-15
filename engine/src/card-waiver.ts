@@ -95,7 +95,7 @@ export interface WaiverCardContext {
   status?: CategoryStatus[];
   /**
    * Issue #68: the request carried this matchup's live score (`matchup.so_far`). The waiver numbers are a fresh period (they do not
-   * start from it), so the card says so and shows no live gaps ("In play now").
+   * start from it), so the card says so and shows no live gaps (the "Close" line).
    */
   liveScore?: boolean;
   /**

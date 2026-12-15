@@ -16,10 +16,21 @@ export const expectedText = (e: Record<string, number>, games?: number) => {
   return `${games !== undefined ? `${num(games)} game${games === 1 ? "" : "s"}: ` : ""}${parts.join(", ")}`;
 };
 
-/** The categories no pickup changes, once, and the gap now in the ones still in play (issue #47). */
+/** "STL (tied)", "3PM (down 2)", "FG% (up 1.5 pts)": one close category and its gap now, in plain words (issue #163). */
+export const closeText = (category: string, gap: number) => {
+  if (gap === 0) return `${category} (tied)`;
+  return `${category} (${gapText(category, gap).slice(category.length + 1)})`;
+};
+
+/**
+ * The categories no pickup changes, once (issue #47), and the close ones a pickup can still change, with the gap now:
+ * "Close: STL (tied), 3PM (down 2)" (issue #163). Before the matchup starts every gap is 0, so the close line is left out.
+ */
 export function statusHtml(card: { decided?: DecidedLine[]; live_gaps?: { category: string; gap: number; status: string }[] }): string {
   let h = "";
-  if (card.live_gaps?.length) h += `<div>In play now: ${card.live_gaps.map((g) => `<b>${esc(gapText(g.category, g.gap))}</b>${g.status === "swing" ? " (swing)" : ""}`).join(", ")}</div>`;
+  const started = card.live_gaps?.some((g) => g.gap !== 0) || !!card.decided?.length;
+  const close = started ? (card.live_gaps ?? []).filter((g) => g.status === "swing") : [];
+  if (close.length) h += `<div>Close: ${close.map((g) => `<b>${esc(closeText(g.category, g.gap))}</b>`).join(", ")}</div>`;
   if (card.decided?.length) h += `<div>No pickup changes: ${card.decided.map((x) => esc(gapText(x.category, x.gap))).join(", ")}</div>`;
   return h ? `<div class="fa-cstat">${h}</div>` : "";
 }

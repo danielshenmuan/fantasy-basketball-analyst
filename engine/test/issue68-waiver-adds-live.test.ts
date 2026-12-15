@@ -26,13 +26,13 @@ describe("issue #68: no adds left", () => {
 });
 
 describe("issue #68: a live score the waiver numbers do not start from", () => {
-  test("the card says fresh period and shows no live gaps (In play now)", () => {
+  test("the card says fresh period and shows no live gaps (the Close line)", () => {
     const o = analyze({ league, roster: mine.map(ref), as_of: day(3), waiver,
       matchup: { week_start: day(0), weeks: 300, lineup_slots: 10, opponent: other.map(ref), so_far: { you: banked, opponent: banked, games_left } } } as never, snapshot);
     const c = o.waiver!.card!;
     expect(c.notes[0]).toBe(FRESH_PERIOD);
     expect(c.live_gaps).toBeUndefined();
-    expect(renderWaiverCard(c)).not.toContain("In play now");
+    expect(renderWaiverCard(c)).not.toContain("Close:");
   }, 60000);
   test("no live score: no such note", () => {
     const o = analyze({ league, roster: mine.map(ref), as_of: day(0), waiver } as never, snapshot);
