@@ -5,7 +5,7 @@ description: Single entry point for fantasy basketball help. Use when the user s
 
 # Fantasy basketball analyst: start here
 
-One door for every request. Work out what the user wants, make sure the league is known, and hand off to the right skill. **Ask at most one question in total**, and only if the answer cannot be worked out from the request or the saved card.
+One door for every request. Work out what the user wants, make sure the league is known, and hand off to the right skill. **Ask at most one question in total**, and only if the answer cannot be worked out from the request or the saved card. The one exception is a matchup: players tagged OUT outside an IL slot on either roster are asked about in one question (see the matchup skill), together with the roster confirmation.
 
 Read-only: never send adds, drops, trades or lineup changes, and never ask for or type a password.
 

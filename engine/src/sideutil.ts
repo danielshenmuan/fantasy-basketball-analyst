@@ -22,6 +22,11 @@ export interface SideRow {
   /** Issue #61: marked IL, and back from the injured list by the end of this week. */
   back?: boolean;
   /**
+   * Issue #164: tagged OUT on the league page but not in an IL slot. `plays`/`out`: the user's answer; `unanswered`: not asked
+   * yet, counted with the host's tag (his return date, else out this week).
+   */
+  out?: { answer: "plays" | "out" | "unanswered"; return_date?: string };
+  /**
    * Issue #87, daily-lock leagues: the games he counts for when each day of the period is fielded on its own (`fieldDay`), over
    * the whole period and over the games still to play. Absent when the side has one lineup for the period.
    */
@@ -82,6 +87,12 @@ export interface SideResult {
   byDay?: Map<string, number>;
 }
 
+/** Issue #164: a host tag that means out for now (O, OUT, INJ), not out for the season (OFS) and not questionable or day-to-day. */
+export const isOutTag = (tag: string | undefined): boolean => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return t === "O" || t === "OUT" || t === "INJ";
+};
+
 const rampOf = (r: SideContext["ramp"]) => (r === false ? null : (r ?? DEFAULT_RAMP));
 
 /** The availability a scenario implies for the week being looked at. */
@@ -120,7 +131,13 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     const e = ctx.estimated.get(hit.player.id);
     if (!e) continue;
     const scen = scenarioById.get(hit.player.id);
-    const host = availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
+    const periodEnd = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
+    // Issue #164: a player tagged OUT outside an IL slot is the user's call (asked once, `plays`); IL slots never play; Q plays.
+    const outAsk: "plays" | "out" | "unanswered" | undefined = r.status !== "IL" && isOutTag(r.injury) ? (r.plays === true ? "plays" : r.plays === false ? "out" : "unanswered") : undefined;
+    const host: { av?: Availability; flag?: string } =
+      outAsk === "plays" ? { flag: "OUT on the league page: counted as playing (your answer)" }
+        : outAsk === "out" ? { av: { outFrom: windowStart, returnDate: addDays(periodEnd, 1) }, flag: "OUT on the league page: counted out for this matchup (your answer)" }
+          : availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
     // A scenario with no out_from that returns after the week ends loses the whole week, including days already past.
     const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate! > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
@@ -142,7 +159,8 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     }
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(scen ? { scenario: scen } : {}), ...(back ? { back } : {}) });
+    const out = outAsk && !scen ? { out: { answer: outAsk, ...(r.return_date ? { return_date: r.return_date } : {}) } } : {};
+    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(scen ? { scenario: scen } : {}), ...(back ? { back } : {}), ...out });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
@@ -235,4 +253,35 @@ function fieldDays(active: SideRow[], ctx: SideContext): Pick<SideResult, "chose
   const slotOf = new Map<SideRow, string>();
   for (const [x, m] of slotDays) slotOf.set(x, [...m].sort((a, b) => b[1] - a[1])[0]![0]);
   return { chosen, slotOf, slots: Math.max(1, chosen.length), byDay };
+}
+
+/** Issue #164: a player tagged OUT outside an IL slot, as the matchup asks about him. */
+export interface OutQuestionPlayer { name: string; side: "you" | "opponent"; team: string | null; return_date?: string; answer: "plays" | "out" | "unanswered" }
+export interface OutQuestion {
+  /** One question listing every unanswered player, for the skill to ask once. Absent when everyone is answered. */
+  question?: string;
+  players: OutQuestionPlayer[];
+  /** Card lines naming who was assumed in or out. */
+  lines: string[];
+}
+
+/**
+ * Issue #164: every non-IL player tagged OUT on either roster. The matchup counts such a player only once the user has said
+ * whether he plays (`plays` on the player); until then it counts him with the host's tag and returns this question to ask.
+ * Questionable players are counted as playing and IL-slot players as out, with no question.
+ */
+export function outQuestion(me: SideResult, opp?: SideResult): OutQuestion | undefined {
+  const players: OutQuestionPlayer[] = [];
+  for (const [res, side] of [[me, "you"], [opp, "opponent"]] as const)
+    for (const r of res?.rows ?? []) if (r.out) players.push({ name: r.entry.name, side, team: r.entry.team ?? null, ...(r.out.return_date ? { return_date: r.out.return_date } : {}), answer: r.out.answer });
+  if (!players.length) return undefined;
+  const label = (p: OutQuestionPlayer) => `${p.name}${p.side === "opponent" ? " (them)" : ""}`;
+  const open = players.filter((p) => p.answer === "unanswered");
+  const lines = players.map((p) => p.answer === "plays" ? `${label(p)} is tagged OUT: counted as playing, as you said.`
+    : p.answer === "out" ? `${label(p)} is tagged OUT: counted out this matchup, as you said.`
+      : `${label(p)} is tagged OUT${p.return_date ? ` (return ${p.return_date})` : ""}: not confirmed with you, counted with the league page's tag.`);
+  return {
+    ...(open.length ? { question: `Is ${open.length === 1 ? "this player" : "any of these players"} tagged OUT (not in an IL slot) playing this matchup? ${open.map(label).join(", ")}. Tell me who to count as playing.` } : {}),
+    players, lines,
+  };
 }
