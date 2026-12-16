@@ -14193,6 +14193,78 @@ async function exchangeCode(opts) {
   };
 }
 
+// src/yahoo/team-check-run.ts
+var healthyInIl = (players) => players.filter((p) => isIlSlot(p.slot) && p.status === "OK").map((p) => `${p.name} sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped.`);
+function missingPositions(league, mine, others) {
+  if (!Array.isArray(league.slots) || !league.slots.some((s) => s !== "UTIL"))
+    return null;
+  const none = (list) => list.filter((r) => r.status !== "IL" && !parsePositions(r.positions)).map((r) => r.name);
+  const parts = [
+    ...none(mine).length ? [`your roster: ${none(mine).join(", ")}`] : [],
+    ...others.flatMap((t) => none(t.roster).length ? [`${t.team}: ${none(t.roster).join(", ")}`] : [])
+  ];
+  return parts.length ? `positions_missing: Yahoo sent no positions for ${parts.join("; ")}. The league has named lineup slots, so a player without positions could only fill UTIL and the result would be wrong: no result is shown. Look the player up with yahoo_players; ask the user only if Yahoo has none.` : null;
+}
+function trimTeamCheck(t) {
+  if (t.matchup) {
+    const { players_basis: _b, each_category_prob: _p, names, ...m } = t.matchup;
+    const odd = Array.isArray(names) ? names.filter((n) => n?.status !== "matched") : [];
+    t.matchup = { ...m, ...odd.length ? { names: odd } : {} };
+  }
+  return t;
+}
+async function analyzeYahooTeamCheck(a, d) {
+  const today = d.today;
+  const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
+  const notes = [...leagueNotes];
+  const all = await d.reads.allRosters(a.league_key);
+  const me = all.find((t) => t.team_key === a.team_key);
+  if (!me)
+    throw new AnalysisError(`Team ${a.team_key} is not in league ${a.league_key}: read yahoo_my_teams for the right keys.`);
+  if (!me.players.length)
+    return { analyzed: false, note: "No players on your roster: the league may not have drafted yet, or it is inactive this season. There is nothing to check." };
+  notes.push(...healthyInIl(me.players));
+  const { snapshot, bundled } = await d.snapshot();
+  const mine = me.players.map(refOf2);
+  applySaid((a.return_dates ?? []).map((x) => ({ ...x, side: "you" })), mine, [], snapshot);
+  const roto = league.format === "roto";
+  const others = roto || a.league_rank !== false ? toLeagueRosters(all, a.team_key).filter((t) => t.roster.length) : [];
+  const stop = missingPositions(league, mine, roto ? [] : others);
+  if (stop)
+    throw new AnalysisError(stop);
+  const request = { league: { ...league }, roster: mine, as_of: today, team_name: me.team_name };
+  if (a.punt?.length)
+    request.punt = a.punt;
+  if (roto) {
+    const totals = rotoTotals(await d.reads.standings(a.league_key), scoredCategories(await d.reads.settings(a.league_key)));
+    const byKey = new Map(others.map((t) => [t.team_key, t]));
+    if (!totals.some((t) => t.team_key === a.team_key))
+      throw new AnalysisError("Your team is not in the league's standings, so the roto projection cannot run.");
+    request.league.standings = totals.map((t) => t.team_key === a.team_key ? { team: t.team, me: true, totals: t.totals } : { team: t.team, totals: t.totals, roster: byKey.get(t.team_key)?.roster ?? [] });
+    request.team_name = totals.find((t) => t.team_key === a.team_key).team;
+  } else {
+    const d0 = new Date(today + "T00:00:00Z");
+    d0.setUTCDate(d0.getUTCDate() - (d0.getUTCDay() + 6) % 7);
+    request.matchup = { week_start: d0.toISOString().slice(0, 10) };
+    if (others.length)
+      request.league_rosters = others;
+  }
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
+  const cards = a.cards ? renderCards(out) : undefined;
+  if (cards) {
+    delete cards.matchup;
+    delete cards.lineup;
+    delete cards.streaming;
+  }
+  return {
+    analyzed: true,
+    analysis: trimTeamCheck(trimResult(out)),
+    ...cards ? { cards_html: cards } : {},
+    notes,
+    read: { today, format: league.format ?? null, team: me.team_name, players: me.players.length, leaguemates: others.length, ...a.punt?.length ? { punt: a.punt } : {} }
+  };
+}
+
 // src/yahoo/trade-run.ts
 var norm3 = (s) => s.trim().toLowerCase();
 function refOf3(p) {
@@ -14705,7 +14777,7 @@ async function allRosters(y, leagueKey) {
     return parseAllRosters(await y.get(path));
   }
 }
-var healthyInIl = (players) => players.filter((p) => isIlSlot(p.slot) && p.status === "OK").map((p) => `${p.name} sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped.`);
+var healthyInIl2 = (players) => players.filter((p) => isIlSlot(p.slot) && p.status === "OK").map((p) => `${p.name} sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped.`);
 async function withRanks(y, leagueKey, players) {
   const extra = new Map;
   for (let i = 0;i < players.length; i += 25) {
@@ -14900,7 +14972,7 @@ var TOOLS = [
       const teamKey = String(a.team_key);
       const r = await roster(y, teamKey, a.date);
       const players = a.with_ranks ? await withRanks(y, leagueKeyOf(teamKey), r.players) : r.players;
-      const notes = players.length ? healthyInIl(players) : [EMPTY_ROSTER];
+      const notes = players.length ? healthyInIl2(players) : [EMPTY_ROSTER];
       return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })), notes };
     }
   },
@@ -15067,6 +15139,33 @@ var TOOLS = [
         ...a.cards === true ? { cards: true } : {},
         ...int(a.weeks) ? { weeks: int(a.weeks) } : {}
       }, { reads, ...deps });
+    }
+  },
+  {
+    name: "yahoo_team_check",
+    description: "The whole team check in one call, done in code (issue #172): reads the league's settings and every team's roster from Yahoo (yours with positions, IL slots and injury tags; in a roto league also every team's season totals from the standings), builds the calculator's request, runs it and returns a trimmed result in `analysis` (percentiles in `ranking` and `percentile_basis`, the week win chance in `matchup`, the rank among the leaguemates in `league_rank`; roto: `team_check`). Use it for any Yahoo team check instead of reading rosters and retyping them into analyze.mjs. `punt` and `return_dates` are what only the user says. With `cards` true the team-check card (and in roto the standings card) come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named. About 5 Yahoo calls (7 in roto), 5 to 15 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      punt: s("array", "Categories the user says they punt (their own choice; never suggest one).", { items: { type: "string" } }),
+      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when one of their players is back.', { items: { type: "object" } }),
+      league_rank: s("boolean", "false: skip the leaguemates' rosters (no rank in the league). Default true."),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html.")
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      return analyzeYahooTeamCheck({
+        team_key: teamKey,
+        league_key: leagueKeyOf(teamKey),
+        ...Array.isArray(a.punt) && a.punt.length ? { punt: a.punt.map(String) } : {},
+        ...Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p) => {
+          if (!ymd2(p.return_date))
+            throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {},
+        ...a.league_rank === false ? { league_rank: false } : {},
+        ...a.cards === true ? { cards: true } : {}
+      }, { reads: readsFor(y), ...runDeps() });
     }
   },
   {
