@@ -4263,8 +4263,14 @@ function toPlayerRef(p, opts = {}) {
 function toLeagueRosters(rosters, myTeamKey) {
   return rosters.filter((t) => t.team_key !== myTeamKey).map((t) => ({
     team: t.team_name,
+    team_key: t.team_key,
     roster: t.players.map((p) => {
       const r = { name: p.name };
+      const positions = p.positions.filter((x) => !/^(UTIL|IL\+?|IR\+?|BN|NA)$/i.test(x));
+      if (positions.length)
+        r.positions = positions;
+      if (p.slot)
+        r.slot = p.slot;
       if (isIlSlot(p.slot) && p.status !== "OK")
         r.status = "IL";
       const tag = injuryTag(p);
@@ -5002,7 +5008,7 @@ var TOOLS = [
   },
   {
     name: "yahoo_league_rosters",
-    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names, IL, injury tag; no stats). Also lists the team keys, for reading one team with yahoo_roster.",
+    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names with positions, IL, injury tag; no stats). Players keep their positions and slot, so a team read here can be an opponent without losing them. Also lists the team keys, for reading one team with yahoo_roster.",
     inputSchema: obj({ league_key: LEAGUE, my_team_key: TEAM }, ["league_key", "my_team_key"]),
     yahoo: true,
     async run(a, y) {
