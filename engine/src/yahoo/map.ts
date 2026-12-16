@@ -409,6 +409,10 @@ export function linkedMatchup(parsed: AnyObj, myTeamKey: string, week?: number):
   const status = str(m?.status);
   const you = me ? teamStats(me) : {};
   const them = opp ? teamStats(opp) : {};
+  // Issue #185: in a category league Yahoo's team_points is the categories won so far, not fantasy points; the calculator would
+  // read it as PTS and warn that it differs. Kept only in a points league (or when the scoring type is not sent).
+  const fmt = formatOf(str(c?.league?.scoring_type));
+  if (fmt && fmt !== "points") { delete you.points; delete them.points; }
   const started = status === "midevent" || status === "postevent";
   const notes: string[] = [];
   if (you.tov_from_ratio || them.tov_from_ratio) {
