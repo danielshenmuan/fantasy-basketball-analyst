@@ -15,6 +15,18 @@ This skill is read-only. Never ask for a password and never send adds, drops, tr
 
 For anything that already happened (scores, totals, games played, per-game rates), use only the host's numbers. **Never estimate them, and never rebuild them from game logs or player data** (issue #159). On Yahoo, `games.you` / `games.opponent` give `played` (games actually played by starters), `live`, `remaining` and `per_game_played` (each stat per game played): quote those. `yahoo_completed` also counts starters who sat out, so it can be higher: when it differs, say "Yahoo counts N, including games a starter sat out". For a question about these numbers alone, `yahoo_matchup` with `games_played: true` is enough. If a number is not available, say which one, and give the rest.
 
+## How a run goes, with an example (Yahoo, plugin connected)
+
+Made-up players and numbers. The user asks: "Will I win this week?"
+
+1. **Claude makes one call**, with no players and no stats: `yahoo_analyze_matchup({ team_key: "466.l.1001.t.3" })`. Nothing is read first and nothing is copied afterwards.
+2. **The connector reads Yahoo and the NBA schedule, in code**: both rosters with every player's positions, each side's real lineup for every day left (a day that only copies the day before counts as not set), the live score with tonight's games split out (#140), games played, live and left for both teams, and the day-by-day schedule.
+3. **The calculator runs in the same step** on exactly that data: games left 34 for you and 35 for them, week win chance with daily lineups 66%, most likely final 7-4, steals per game played 0.73 (8 in 11) against 1.44 (13 in 9). If Yahoo sent a player without positions, it stops and names him instead of guessing.
+4. **Claude explains the finished numbers**: "You're the favorite this week: 66% to win, most likely 7-4. You have 34 games left and they have 35. They lead in steals so far, 13 to 8, in two fewer games."
+5. **What only the user knows** is added to the same call, nothing else: "assume Player X is out until Friday" becomes `scenarios: [{ name: "Player X", returns: "2026-12-18" }]`.
+
+Claude never types a roster into a request on this route, and never works out, estimates or rebuilds a number that already happened: the host's numbers or the calculator's, nothing else. The other routes below (browser, pasted text) are for leagues the connector does not cover.
+
 ## What you need
 
 1. **League settings**: number of teams, starters (players who count each week) and active roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`). Use the user's **league card** (a pasted "FANTASY LEAGUE CARD", or `~/.fantasy-analyst/league.json`) if there is one; otherwise suggest the `setup` skill, and ask directly in the meantime.
