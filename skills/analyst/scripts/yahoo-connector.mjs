@@ -1504,6 +1504,41 @@ var TEAM_CSS = `
 .fa-card .fa-notes{margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--fa-muted)}
 .fa-card .fa-notes li+li{margin-top:4px}
 `;
+var BAND_FILL = { elite: "win", strong: "win", neutral: "even", weak: "loss" };
+function renderTeamCheckCard(card) {
+  const h = card.header;
+  const head = `<div class="fa-head"><span>${esc(h.team)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const sub = [];
+  let big = "";
+  const hl = card.headline;
+  if (hl?.kind === "win") {
+    big = `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    if (hl.tie_pct)
+      sub.push(`<span>Tie <b>${hl.tie_pct}%</b></span>`);
+  } else if (hl?.kind === "categories") {
+    big = `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    sub.push(`<span>Most likely <b>${esc(hl.most_likely)}</b> (${hl.most_likely_pct}% chance)</span>`);
+  } else if (hl?.kind === "league") {
+    big = hl.expected !== undefined ? `<div class="fa-big">${hl.expected.toFixed(1)} <span style="font-size:20px;color:var(--fa-muted)">of ${hl.total}</span></div><div class="fa-label">${esc(cap(hl.label))}</div>` : `<div class="fa-big">${hl.win_pct}%</div><div class="fa-label">${esc(cap(hl.label))}</div>`;
+    sub.push(`<span>Rank <b>${ordinal(hl.rank)}</b> of ${hl.teams} in your league</span>`);
+    if (hl.overall)
+      sub.push(`<span>Overall <b>${hl.overall.expected !== undefined ? `${hl.overall.expected.toFixed(1)} of ${hl.overall.total}` : `${hl.overall.win_pct}%`}</b>, ${ordinal(hl.overall.rank)}</span>`);
+  } else if (hl?.kind === "place") {
+    big = `<div class="fa-big">${num(hl.place)}</div><div class="fa-label">Expected place out of ${hl.teams} teams</div>`;
+    sub.push(`<span>Roto points: now <b>${num(hl.current_points)}</b>, expected <b>${num(hl.expected_points)}</b></span>`);
+    sub.push(`<span>First <b>${hl.first_pct}%</b></span>`, `<span>Top ${hl.top} <b>${hl.top_pct}%</b></span>`);
+  }
+  const subHtml = sub.length ? `<div class="fa-sub">${sub.join("")}</div>` : big ? `<div class="fa-sub"></div>` : "";
+  let points = "";
+  if (card.expected_points) {
+    const e = card.expected_points;
+    points = `<div class="fa-points" style="margin-bottom:16px"><div>Expected week points<span>${num(e.you)}</span></div><div>${cap(e.opponent_label)}<span>${num(e.opponent)}</span></div><div>Margin<span>${e.margin > 0 ? "+" : ""}${num(e.margin)}</span></div></div>`;
+  }
+  const rows = card.rows.length ? `<div class="fa-rows fa-team">${card.rows.map((r) => `<span>${esc(r.name)}</span><div class="fa-track"><div class="fa-fill fa-${BAND_FILL[r.band]}" style="width:${r.bar_pct}%"></div></div><span class="fa-pct">${esc(r.value)}</span>`).join("")}</div>` : "";
+  const label = card.rows.length ? `<div class="fa-rowlabel">${esc(card.rows_label)}</div>` : "";
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}</style>${head}${big}${subHtml}${points}${label}${rows}${notes}</div>`;
+}
 var cap = (s) => s[0].toUpperCase() + s.slice(1);
 var signed = (x) => x > 0 ? `+${x.toFixed(1)}` : x < 0 ? `−${(-x).toFixed(1)}` : "0.0";
 var weeksLabel = (n) => n === 1 ? "next week" : `next ${n} weeks`;
@@ -1651,6 +1686,79 @@ function buildTradeCard(o, c) {
     card.categories = c.categoryOrder.filter((k) => (k in d)).map((k) => ({ name: k, delta_points: d[k], tone: toneOfDelta(d[k]) }));
   }
   return card;
+}
+var TRADE_CSS = `
+.fa-card .fa-swap{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px;margin-top:12px}
+.fa-card .fa-swap span:nth-child(odd){color:var(--fa-muted)}
+.fa-card .fa-rule{font-size:12px;color:var(--fa-muted);margin-top:8px}
+.fa-card .fa-hl{display:flex;align-items:flex-end;gap:12px 32px;flex-wrap:wrap}
+.fa-card .fa-besides{display:flex;flex-direction:column;gap:8px}
+.fa-card .fa-mid{font-size:22px;font-weight:500;line-height:1.2}
+.fa-card .fa-up{color:var(--fa-win)}.fa-card .fa-down{color:var(--fa-loss)}
+.fa-card .fa-div{position:relative;height:8px;background:var(--fa-soft);border-radius:4px}
+.fa-card .fa-div::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--fa-muted)}
+.fa-card .fa-div .fa-fill{position:absolute;top:0;bottom:0}
+.fa-card .fa-offers{border-top:1px solid var(--fa-line);padding-top:12px;display:grid;grid-template-columns:1fr auto auto;gap:8px 16px;align-items:center;font-size:13px}
+.fa-card .fa-offers .fa-oh{font-size:12px;color:var(--fa-muted)}
+.fa-card .fa-num{text-align:right;font-variant-numeric:tabular-nums}
+`;
+var dirClass = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+function renderTradeCard(card) {
+  const h = card.header;
+  const cats = card.unit === "categories";
+  const pts = (d, w) => cats ? `${signedWins(w ?? d)} category wins` : `${signed(d)} points`;
+  const sgn = (d, w) => cats ? signedWins(w ?? d) : signed(d);
+  const lvl = (x) => cats ? x.toFixed(2) : `${x}%`;
+  const title = card.mode === "search" ? "Trade offers" : "Trade";
+  let html = `<div class="fa-head"><span>${title}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  if (h.give && h.get)
+    html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
+  if (h.roster_rule)
+    html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
+  if (card.unresolved?.length)
+    html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
+  else if (card.mode === "evaluate" && card.headline) {
+    const hl = card.headline;
+    const dw = (x) => cats ? x.category_wins ?? x.delta_points : x.delta_points;
+    const side = (label, x) => `<div><div class="fa-mid ${dirClass(dw(x))}">${pts(x.delta_points, x.category_wins)}</div><div class="fa-label">${esc(cap(label))}${cats ? "" : `: ${lvl(x.before_pct)} → ${lvl(x.after_pct)}`}</div></div>`;
+    const oa = card.out_a_month;
+    const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
+    const puntTag = card.punt_basis ? `, your punt (${card.punt_basis.kept !== undefined ? `${card.punt_basis.kept} kept categories` : `no ${card.punt_basis.punted.join(", ")}`})` : "";
+    const headText = cats ? `${cap(hl.label)}${back}${puntTag}` : `Week win chance${puntTag}, ${hl.label}${back}: ${lvl(hl.before_pct)} → ${lvl(hl.after_pct)}`;
+    const besides = [
+      ...oa ? [side(`${hl.label}, out a month (back ${short(oa.return_date)})`, oa)] : [],
+      ...card.next && !cats ? [side(card.next.label, card.next)] : [],
+      ...card.punt ? [side(`your stated punt (${card.punt.punted.join(", ")})`, card.punt)] : [],
+      ...hl.overall ? [`<div><div class="fa-mid ${dirClass(dw(hl.overall))}">${pts(hl.overall.delta_points, hl.overall.category_wins)}</div><div class="fa-label">Overall, every category</div></div>`] : []
+    ];
+    html += `<div class="fa-hl"><div><div class="fa-big ${dirClass(dw(hl))}">${pts(hl.delta_points, hl.category_wins)}</div><div class="fa-label">${esc(headText)}</div></div>` + (besides.length ? `<div class="fa-besides">${besides.join("")}</div>` : "") + `</div>`;
+    const sub = [];
+    if (cats)
+      sub.push(`<span>${lvl(hl.before_pct)} → ${lvl(hl.after_pct)} categories a week</span>`);
+    if (cats && card.next)
+      sub.push(`<span>${esc(cap(card.next.label))} <b class="${dirClass(dw(card.next))}">${sgn(card.next.delta_points, card.next.category_wins)}</b></span>`);
+    if (card.other_team)
+      sub.push(`<span>Other team <b>${cats ? sgn(card.other_team.delta_points, card.other_team.category_wins) : pts(card.other_team.delta_points)}</b></span>`);
+    html += `<div class="fa-sub">${sub.join("")}</div>`;
+    const shown = (card.categories ?? []).filter((c) => Math.round(c.delta_points) !== 0);
+    if (shown.length) {
+      const scale = Math.max(5, ...shown.map((c) => Math.abs(c.delta_points)));
+      html += `<div class="fa-rowlabel">Change in each category's win chance, ${esc(cats ? hl.label.replace(/ \(.*\)$/, "") : hl.label)}</div><div class="fa-rows">${shown.map((c) => {
+        const w = Math.min(50, Math.abs(c.delta_points) / scale * 50);
+        const pos = c.delta_points >= 0 ? `left:50%` : `right:50%`;
+        return `<span>${esc(c.name)}</span><div class="fa-div"><div class="fa-fill fa-${c.tone}" style="${pos};width:${w.toFixed(1)}%"></div></div><span class="fa-pct ${dirClass(c.delta_points)}">${signedPct(c.delta_points)}</span>`;
+      }).join("")}</div>`;
+    } else if (card.expected_points) {
+      const e = card.expected_points;
+      html += `<div class="fa-points"><div>Expected week points<span class="${dirClass(e.you_delta)}">${signed(e.you_delta)}</span></div><div>Margin vs typical teams<span class="${dirClass(e.margin_delta)}">${signed(e.margin_delta)}</span></div></div>`;
+    }
+  } else if (card.offers) {
+    const l = card.offer_labels;
+    html += `<div class="fa-sub"></div>`;
+    html += card.offers.length ? `<div class="fa-rowlabel">${cats ? "Category wins added" : "Change in your week win chance (points)"}${card.punt_basis ? ` over your kept categories (punting ${esc(card.punt_basis.punted.join(", "))})` : ""}</div><div class="fa-offers" style="grid-template-columns:1fr auto${l.next ? " auto" : ""}"><span class="fa-oh">You give → you get</span><span class="fa-oh fa-num">${esc(cap(l.headline))}</span>${l.next ? `<span class="fa-oh fa-num">${esc(cap(l.next))}</span>` : ""}${card.offers.map((x) => `<span>${esc(x.give)} → ${esc(x.get)}${x.out_month_delta_points !== undefined ? `<span class="fa-label"> · out a month ${sgn(x.out_month_delta_points, x.out_month_category_wins)}</span>` : ""}${x.overall_delta_points !== undefined ? `<span class="fa-label"> · overall ${sgn(x.overall_delta_points, x.overall_category_wins)}</span>` : ""}${x.other_delta_points !== undefined ? `<span class="fa-label"> · costs them ${cats ? `${signed2(x.other_delta_points)} a week` : `${signed(x.other_delta_points)} points`}</span>` : ""}</span><span class="fa-num ${dirClass(x.delta_points)}">${sgn(x.delta_points, x.category_wins)}</span>${l.next ? `<span class="fa-num ${dirClass(x.next_delta_points ?? 0)}">${x.next_delta_points === undefined ? "–" : sgn(x.next_delta_points, x.next_category_wins)}</span>` : ""}`).join("")}</div>` : `<div class="fa-label">No swap found that clearly helps you and is fair to them.</div>`;
+  }
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;
 }
 
 // src/card-lineup.ts
@@ -2631,6 +2739,75 @@ function buildWaiverCard(o, c) {
     notes
   };
 }
+var WAIVER_CSS = `
+.fa-card .fa-wlist{border-top:1px solid var(--fa-line);padding-top:4px}
+.fa-card .fa-wrow{padding:10px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wrow:last-child{border-bottom:0}
+.fa-card .fa-wtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px;margin-bottom:6px}
+.fa-card .fa-wname{min-width:0}
+.fa-card .fa-wname small{color:var(--fa-muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wdrop{color:var(--fa-muted)}
+.fa-card .fa-wnum{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.fa-card .fa-wmeta{font-size:12px;color:var(--fa-muted);margin-top:6px;display:flex;gap:4px 14px;flex-wrap:wrap}
+.fa-card .fa-wmeta b{font-weight:500;color:var(--fa-text)}
+.fa-card .fa-up,.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-down,.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
+.fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
+.fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+.fa-card .fa-wforce{font-size:14px;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--fa-loss);border-radius:8px}
+.fa-card .fa-wforce b{font-weight:500}
+`;
+var STATUS_CSS = `
+.fa-card .fa-role{color:var(--fa-loss)}
+.fa-card .fa-cstat{font-size:12px;color:var(--fa-muted);margin-top:12px;border-top:1px solid var(--fa-line);padding-top:10px;line-height:1.5}
+.fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
+`;
+var dir = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+function renderWaiverCard(card) {
+  const h = card.header;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
+  const b = card.baseline;
+  const cats = card.unit === "categories";
+  const fd = card.forced;
+  if (fd) {
+    html += `<div class="fa-wforce"><b>${esc(fd.line)}</b>` + (fd.options.length ? `<div class="fa-wmeta"><span>Cheapest drop${fd.options.length === 1 ? "" : "s"} (${cats ? "category wins" : "points"}):</span>${fd.options.map((x) => `<span>${esc(x.name)} <b class="${dir(x.delta)}">${cats ? signedWins(x.delta) : signed(x.delta)}</b></span>`).join("")}</div>` : "") + (fd.dropped.length ? `<div class="fa-wmeta"><span>Moves below: after dropping ${esc(fd.dropped.join(", "))}</span></div>` : "") + `</div>`;
+  }
+  const val = (r) => cats ? r.category_wins ?? r.delta_points : r.delta_points;
+  const sgn = (r) => cats ? signedWins(val(r)) : signed(r.delta_points);
+  const tm = b.this_matchup !== undefined ? `<span>This matchup now <b>${cats ? b.this_matchup.toFixed(2) : `${b.this_matchup}%`}</b></span>` : "";
+  html += (cats && b.expected_categories !== undefined ? `<div class="fa-sub">${tm}<span>${tm ? "Later" : "Now"} <b>${b.expected_categories.toFixed(2)}</b> categories a week</span>` : `<div class="fa-sub">${tm}<span>Week win chance ${tm ? "later" : "now"} <b>${b.week_win_pct}%</b></span>`) + (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + (b.each_punt ? `<span>With your stated punt (${esc(b.each_punt.punted.join(", "))}) <b>${b.each_punt.expected_categories.toFixed(2)}</b> of ${b.each_punt.kept}</span>` : "") + `</div>`;
+  if (card.none) {
+    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
+  } else {
+    const scale = Math.max(...card.rows.map((r) => Math.abs(val(r))), cats ? 0.01 : 1);
+    html += `<div class="fa-rowlabel">${cats ? `Category wins added, ${esc(card.matchups_label ?? matchupsLabel(card.matchups ?? 1))}` : `Change in your week win chance, ${esc(h.horizon)} (points)`}</div><div class="fa-wlist">` + card.rows.map((r, i) => {
+      const w = Math.min(100, Math.max(0, val(r)) / scale * 100);
+      const meta = [];
+      if (r.this_matchup)
+        meta.push(`<span>This matchup <b class="${dir(r.this_matchup.delta)}">${cats ? signedWins(r.this_matchup.delta) : signed(r.this_matchup.delta)}</b>, ${r.this_matchup.games} game${r.this_matchup.games === 1 ? "" : "s"} left</span>`);
+      if (r.games !== undefined)
+        meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
+      if (r.expected_points_delta !== undefined)
+        meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
+      if (r.categories?.length)
+        meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ")}</span>`);
+      if (r.role_change)
+        meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
+      if (r.punt_categories)
+        meta.push(`<span>With your stated punt <b class="${dir(r.punt_categories.delta)}">${signed2(r.punt_categories.delta)}</b> of ${r.punt_categories.kept}</span>`);
+      if (r.punt_delta_points !== undefined)
+        meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
+      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` + `<span class="fa-wnum ${dir(val(r))}">${sgn(r)}</span></div>` + `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` + (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
+    }).join("") + `</div>`;
+    if (card.more)
+      html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+  }
+  if (card.left_out)
+    html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  html += statusHtml(card);
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
+  const extra = card.decided || card.live_gaps || card.rows.some((r) => r.role_change) ? STATUS_CSS : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}${extra}</style>${html}${notes}</div>`;
+}
 
 // src/card-streaming.ts
 var MAX_ALTERNATIVES = 4;
@@ -2767,8 +2944,8 @@ var day = (d) => {
   return `${WEEKDAYS3[t.getUTCDay()]} ${MONTHS4[t.getUTCMonth()]} ${t.getUTCDate()}`;
 };
 var weekday = (d) => WEEKDAYS3[new Date(d + "T00:00:00Z").getUTCDay()];
-var dir = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
-var catsHtml = (cats) => cats.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ");
+var dir2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+var catsHtml = (cats) => cats.map((c) => `${esc(c.name)} <b class="${dir2(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ");
 var dropText = (drop, il) => il ? `move ${esc(il)} to IL` : drop === null ? "open roster spot" : `drop ${esc(drop)}`;
 var PLAN_CSS = `
 .fa-card .fa-tl,.fa-card .fa-gl{display:grid;gap:3px;margin-top:6px;font-variant-numeric:tabular-nums}
@@ -2876,8 +3053,8 @@ function renderStreamingCard(card) {
     html += `<div class="fa-sub"></div><div class="fa-wnone">${esc(card.none ?? "")}</div>`;
   } else {
     const d = hl.delta_points;
-    html += `<div class="fa-big"><span class="fa-was">${lvl(hl.before)}</span> → ${lvl(hl.after)}<span class="fa-chg ${dir(d)}">${sgn(d)} ${cats ? `category wins ${matchupsLabel(n)}` : "points"}</span></div>` + `<div class="fa-label">${esc(cap(hl.label))}: now → with the plan</div>`;
-    html += card.punt ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir(card.punt.delta_points)}">${signed(card.punt.delta_points)}</b></span></div>` : card.chances ? `<div class="fa-sub"><span>No moves <b>${lvl(card.chances.no_moves)}</b></span><span>Best single add <b>${lvl(card.chances.single_add)}</b></span><span>The plan <b>${lvl(card.chances.plan)}</b></span></div>` : `<div class="fa-sub"></div>`;
+    html += `<div class="fa-big"><span class="fa-was">${lvl(hl.before)}</span> → ${lvl(hl.after)}<span class="fa-chg ${dir2(d)}">${sgn(d)} ${cats ? `category wins ${matchupsLabel(n)}` : "points"}</span></div>` + `<div class="fa-label">${esc(cap(hl.label))}: now → with the plan</div>`;
+    html += card.punt ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir2(card.punt.delta_points)}">${signed(card.punt.delta_points)}</b></span></div>` : card.chances ? `<div class="fa-sub"><span>No moves <b>${lvl(card.chances.no_moves)}</b></span><span>Best single add <b>${lvl(card.chances.single_add)}</b></span><span>The plan <b>${lvl(card.chances.plan)}</b></span></div>` : `<div class="fa-sub"></div>`;
     if (card.timeline?.length)
       html += timelineHtml(card.timeline);
     if (card.games)
@@ -2900,7 +3077,7 @@ function renderStreamingCard(card) {
     if (card.spots)
       html += spotsHtml(card.spots, cats);
     if (card.alternatives.length) {
-      html += `<div class="fa-rowlabel" style="margin-top:14px">Other adds</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir(x.delta_points)}">${sgn(x.delta_points)}</span>`).join("") + `</div>`;
+      html += `<div class="fa-rowlabel" style="margin-top:14px">Other adds</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir2(x.delta_points)}">${sgn(x.delta_points)}</span>`).join("") + `</div>`;
     }
     html += statusHtml(card);
   }
@@ -6715,6 +6892,93 @@ function buildRotoWaiverCard(o, teamName) {
     notes: notesOf(o)
   };
 }
+var ROTO_CSS = `
+.fa-card .fa-swap{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px;margin-top:12px}
+.fa-card .fa-swap span:nth-child(odd){color:var(--fa-muted)}
+.fa-card .fa-hl{display:flex;align-items:flex-end;gap:12px 32px;flex-wrap:wrap}
+.fa-card .fa-besides{display:flex;flex-direction:column;gap:8px}
+.fa-card .fa-mid{font-size:22px;font-weight:500;line-height:1.2}
+.fa-card .fa-up{color:var(--fa-win)}.fa-card .fa-down{color:var(--fa-loss)}
+.fa-card .fa-div{position:relative;height:8px;background:var(--fa-soft);border-radius:4px}
+.fa-card .fa-div::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--fa-muted)}
+.fa-card .fa-div .fa-fill{position:absolute;top:0;bottom:0}
+.fa-card .fa-wlist{border-top:1px solid var(--fa-line);padding-top:4px}
+.fa-card .fa-wrow{padding:10px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wrow:last-child{border-bottom:0}
+.fa-card .fa-wtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px;margin-bottom:6px}
+.fa-card .fa-wname small{color:var(--fa-muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wdrop{color:var(--fa-muted)}
+.fa-card .fa-wnum{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.fa-card .fa-wmeta{font-size:12px;color:var(--fa-muted);margin-top:6px;display:flex;gap:4px 14px;flex-wrap:wrap}
+.fa-card .fa-wmeta b{font-weight:500;color:var(--fa-text)}
+.fa-card .fa-wmeta b.fa-up{color:var(--fa-win)}.fa-card .fa-wmeta b.fa-down{color:var(--fa-loss)}
+.fa-card .fa-wnone{font-size:16px;font-weight:500;border-top:1px solid var(--fa-line);padding-top:14px}
+.fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
+`;
+var dir3 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+var signed22 = (x) => x > 0 ? `+${x.toFixed(2)}` : x < 0 ? `−${(-x).toFixed(2)}` : "0.00";
+var rp = (d) => `${signed(d)} roto points`;
+var pct = (x) => `${x.toFixed(1)}%`;
+var notesHtml = (n) => n.length ? `<ul class="fa-notes">${n.map((x) => `<li>${esc(cap(x))}</li>`).join("")}</ul>` : "";
+var wrap = (html, notes) => `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${ROTO_CSS}</style>${html}${notesHtml(notes)}</div>`;
+function renderRotoTradeCard(card) {
+  const h = card.header;
+  let html = `<div class="fa-head"><span>Trade with ${esc(h.partner)}</span><span class="fa-pill">roto, ${h.categories} categories</span></div>`;
+  if (card.unresolved?.length)
+    return wrap(html + card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join(""), card.notes);
+  html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
+  const hl = card.headline;
+  const placeDir = dir3(card.place.before - card.place.after);
+  const mid = (cls, big, label) => `<div><div class="fa-mid ${cls}">${big}</div><div class="fa-label">${label}</div></div>`;
+  const oa = card.out_a_month;
+  const back = oa ? `, ${oa.players.join(", ")} back ${short(oa.back_next_week)}` : "";
+  html += `<div class="fa-hl"><div><div class="fa-big ${dir3(hl.delta_expected_points)}">${rp(hl.delta_expected_points)}</div><div class="fa-label">Expected roto points, rest of season${esc(back)}: ${num(hl.before)} → ${num(hl.after)}</div></div>` + `<div class="fa-besides">${oa ? mid(dir3(oa.delta_expected_points), rp(oa.delta_expected_points), `Out a month (back ${short(oa.return_date)}): ${num(oa.before)} → ${num(oa.after)}`) : ""}${mid(placeDir, `${num(card.place.before)} → ${num(card.place.after)}`, `Expected place out of ${h.teams}`)}</div></div>`;
+  const sub = [
+    `<span>First <b>${pct(card.first.before)} → ${pct(card.first.after)}</b></span>`,
+    `<span>Top ${card.top.n} <b>${pct(card.top.before)} → ${pct(card.top.after)}</b></span>`,
+    `<span>${esc(h.partner)} <b class="${dir3(card.partner_delta_expected_points)}">${rp(card.partner_delta_expected_points)}</b></span>`
+  ];
+  if (card.punt)
+    sub.push(`<span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b class="${dir3(card.punt.delta_expected_points)}">${signed22(card.punt.delta_expected_points)}</b>: ${num(card.punt.before)} → ${num(card.punt.after)}</span>`);
+  html += `<div class="fa-sub">${sub.join("")}</div>`;
+  if (card.categories.length) {
+    const scale = Math.max(1, ...card.categories.map((c) => Math.abs(c.delta)));
+    html += `<div class="fa-rowlabel">Change in expected roto points by category (of ${h.teams})</div><div class="fa-rows">${card.categories.map((c) => {
+      const w = Math.min(50, Math.abs(c.delta) / scale * 50);
+      const tone = c.delta > 0 ? "win" : c.delta < 0 ? "loss" : "even";
+      return `<span>${esc(c.name)}</span><div class="fa-div"><div class="fa-fill fa-${tone}" style="${c.delta >= 0 ? "left" : "right"}:50%;width:${w.toFixed(1)}%"></div></div><span class="fa-pct ${dir3(c.delta)}">${signed22(c.delta)}</span>`;
+    }).join("")}</div>`;
+  }
+  return wrap(html, card.notes);
+}
+function renderRotoWaiverCard(card) {
+  const { header: h, baseline: b } = card;
+  let html = `<div class="fa-head"><span>${esc(h.team)} · rest of season</span><span class="fa-pill">roto, ${h.categories} categories</span></div>`;
+  html += `<div class="fa-label" style="margin-top:12px">As the roster stands</div><div class="fa-sub" style="margin-top:4px"><span>Expected roto points <b>${num(b.expected_points)}</b></span><span>Expected place <b>${num(b.expected_place)}</b></span><span>First <b>${pct(b.first_pct)}</b></span><span>Top ${b.top} <b>${pct(b.top_pct)}</b></span>` + (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${num(b.punt.expected_points)}</b></span>` : "") + `</div>`;
+  if (card.none) {
+    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
+  } else {
+    const scale = Math.max(...card.rows.map((r) => r.delta_expected_points), 0.5);
+    html += `<div class="fa-rowlabel">Change in your expected roto points, rest of season</div><div class="fa-wlist">` + card.rows.map((r, i) => {
+      const w = Math.min(100, r.delta_expected_points / scale * 100);
+      const meta = [
+        `<span>First <b class="${dir3(r.delta_first_pct)}">${signed(r.delta_first_pct)}</b></span>`,
+        `<span>Top ${b.top} <b class="${dir3(r.delta_top_pct)}">${signed(r.delta_top_pct)}</b></span>`
+      ];
+      if (r.categories.length)
+        meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir3(c.delta)}">${signed22(c.delta)}</b>`).join(", ")}</span>`);
+      if (r.punt_delta_expected_points !== undefined)
+        meta.push(`<span>With your stated punt <b class="${dir3(r.punt_delta_expected_points)}">${signed22(r.punt_delta_expected_points)}</b></span>`);
+      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` + `<span class="fa-wnum fa-up">${signed(r.delta_expected_points)}</span></div>` + `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div><div class="fa-wmeta">${meta.join("")}</div></div>`;
+    }).join("") + `</div>`;
+    html += `<div class="fa-wline">First and top ${b.top}: change in chance, in percentage points.</div>`;
+    if (card.more)
+      html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+  }
+  if (card.left_out)
+    html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  return wrap(html, card.notes);
+}
 
 // src/rotoluck.ts
 var ROTO_GAMES_K = 25;
@@ -7479,6 +7743,34 @@ function buildRotoStandingsCard(o) {
     notes
   };
 }
+var STANDINGS_CSS = `
+.fa-card.fa-wide{max-width:640px}
+.fa-card .fa-st{display:grid;grid-template-columns:auto minmax(0,1.3fr) auto minmax(90px,1fr) auto auto;gap:0;align-items:center;font-size:13px;margin-top:14px}
+.fa-card .fa-st>*{padding:7px 0 7px 12px;border-bottom:1px solid var(--fa-line);font-variant-numeric:tabular-nums}
+.fa-card .fa-st>:nth-last-child(-n+6){border-bottom:0}
+.fa-card .fa-st .fa-sth{font-size:12px;color:var(--fa-muted);padding-top:0}
+.fa-card .fa-st .fa-r{text-align:right}
+.fa-card .fa-st .fa-m{color:var(--fa-muted)}
+.fa-card .fa-st .fa-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fa-card .fa-st .fa-me{background:var(--fa-soft);font-weight:500}
+.fa-card .fa-st .fa-first{padding-left:8px}.fa-card .fa-st .fa-last{padding-right:8px}
+.fa-card .fa-st .fa-bar{display:flex;align-items:center;gap:8px}
+.fa-card .fa-st .fa-bar .fa-track{flex:1}
+.fa-card .fa-st .fa-fill.fa-mine{background:var(--fa-today)}
+`;
+function renderRotoStandingsCard(card) {
+  const h = card.header;
+  let html = `<div class="fa-head"><span>Expected final standings</span><span class="fa-pill">roto, ${h.teams} teams, ${h.categories} categories</span></div>`;
+  const heads = ["Expected place", "Team", "Points now", "Expected points", "First", `Top ${h.top}`];
+  html += `<div class="fa-st">` + heads.map((x, i) => `<span class="fa-sth${i === 0 ? " fa-first" : ""}${i === 5 ? " fa-last" : ""}${i === 2 || i >= 4 ? " fa-r" : ""}">${esc(x)}</span>`).join("");
+  html += card.rows.map((r) => {
+    const me = r.me ? " fa-me" : "";
+    const w = Math.max(0, Math.min(100, r.expected_points / card.max_points * 100));
+    return `<span class="fa-first${me}">${num(r.expected_place)}</span>` + `<span class="fa-t${me}">${esc(r.team)}</span>` + `<span class="fa-r fa-m${me}">${num(r.current_points)}</span>` + `<div class="fa-bar${me}"><div class="fa-track"><div class="fa-fill ${r.me ? "fa-mine" : "fa-even"}" style="width:${w.toFixed(1)}%"></div></div><span>${num(r.expected_points)}</span></div>` + `<span class="fa-r${me}">${r.first_pct.toFixed(1)}%</span>` + `<span class="fa-r fa-last${me}">${r.top_pct.toFixed(1)}%</span>`;
+  }).join("") + `</div>`;
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card fa-wide"><style>${CSS.trim()}${TEAM_CSS}${STANDINGS_CSS}</style>${html}${notes}</div>`;
+}
 
 // src/teampunt.ts
 var r24 = (x) => Math.round(x * 100) / 100;
@@ -7827,6 +8119,68 @@ function buildOutlookCard(o, inp, c) {
     };
   }
   return card;
+}
+var esc2 = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+var MONTHS8 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var short3 = (d) => `${MONTHS8[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var one = (x) => Number.isInteger(x) ? String(x) : x.toFixed(1);
+var dirClass2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+var OUTLOOK_CSS = `
+.fa-card .fa-hl{display:flex;align-items:flex-end;gap:12px 32px;flex-wrap:wrap}
+.fa-card .fa-mid{font-size:22px;font-weight:500;line-height:1.2}
+.fa-card .fa-up{color:var(--fa-win)}.fa-card .fa-down{color:var(--fa-loss)}
+.fa-card .fa-rows.fa-seeds{grid-template-columns:auto 1fr auto;margin-bottom:16px}
+.fa-card .fa-weeks{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:4px}
+.fa-card .fa-wk{border-radius:6px;padding:6px 6px;font-size:12px;min-width:0;background:var(--fa-soft)}
+.fa-card .fa-wk small{display:block;color:var(--fa-muted);font-size:11px}
+.fa-card .fa-wk .fa-opp{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fa-card .fa-wk .fa-opp.fa-typ{font-style:italic;color:var(--fa-muted)}
+.fa-card .fa-wk b{display:block;font-weight:500;font-size:15px;font-variant-numeric:tabular-nums}
+.fa-card .fa-wk.fa-wk-win{background:var(--fa-win-bg)}.fa-card .fa-wk.fa-wk-win b{color:var(--fa-win)}
+.fa-card .fa-wk.fa-wk-loss{background:var(--fa-loss-bg)}.fa-card .fa-wk.fa-wk-loss b{color:var(--fa-loss)}
+.fa-card .fa-assume{font-size:13px;color:var(--fa-muted);margin:-6px 0 16px}
+.fa-card .fa-move{border-top:1px solid var(--fa-line);margin-top:16px;padding-top:12px}
+.fa-card .fa-mv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;font-size:14px;font-variant-numeric:tabular-nums;margin-top:8px}
+.fa-card .fa-mv span:nth-child(3n+1){color:var(--fa-muted)}
+.fa-card .fa-mv span:nth-child(3n){text-align:right}
+.fa-card .fa-mvnote{margin:8px 0 0}
+.fa-card .fa-mvh{font-size:13px;font-weight:500;margin-top:10px}
+`;
+function renderOutlookCard(card) {
+  const h = card.header;
+  const projLabel = card.projected_record ? "Projected record" : "Projected wins";
+  const proj = card.projected_record ?? one(card.projected_wins);
+  const where = [h.record, h.standing].filter(Boolean).join(", ");
+  let html = `<div class="fa-head"><span>${esc2(h.team)} · ${esc2(where)}</span><span class="fa-pill">${esc2(h.format)}</span></div>`;
+  const oa = card.out_a_month;
+  const assume = oa ? `<div class="fa-assume">${esc2(oa.players.join(", "))}: OUT, no return date. Assumes back ${short3(oa.back_next_week)}. Out a month (back ${short3(oa.return_date)}): ` + [...oa.make_pct !== undefined ? [`playoffs ${one(oa.make_pct)}%`] : [], oa.projected_record ? `projected record ${oa.projected_record}` : `${one(oa.projected_wins)} projected wins`, ...oa.title_pct !== undefined ? [`title ${one(oa.title_pct)}%`] : []].join(", ") + `.</div>` : "";
+  const p = card.playoffs;
+  if (p) {
+    html += `<div class="fa-hl"><div><div class="fa-big">${one(p.make_pct)}%</div><div class="fa-label">Chance to make the playoffs</div></div>` + `<div><div class="fa-mid">${proj}</div><div class="fa-label">${projLabel}</div></div></div>`;
+    const sub = [...p.bye_pct !== undefined ? [`<span>Bye <b>${one(p.bye_pct)}%</b></span>`] : [], `<span>Title <b>${one(p.title_pct)}%</b></span>`];
+    html += `<div class="fa-sub">${sub.join("")}</div>${assume}`;
+    html += `<div class="fa-rowlabel">Chance of each seed</div><div class="fa-rows fa-seeds">${p.seeds.map((s) => `<span>${esc2(s.label)}</span><div class="fa-track"><div class="fa-fill fa-${s.in ? "win" : "loss"}" style="width:${Math.max(0, Math.min(100, s.pct))}%"></div></div><span class="fa-pct">${one(s.pct)}%</span>`).join("")}</div>`;
+  } else {
+    html += `<div class="fa-big">${proj}</div><div class="fa-label">${projLabel}</div><div class="fa-sub"></div>${assume}`;
+  }
+  if (card.weeks.length) {
+    const typ = card.weeks.some((w) => w.typical);
+    const cats = card.weeks.some((w) => w.expected_categories !== undefined);
+    html += `<div class="fa-rowlabel">${cats ? "Expected categories won each remaining matchup" : "Win chance each remaining matchup"}${typ ? " (in italics: a typical team, roster not read)" : ""}</div><div class="fa-weeks">${card.weeks.map((w) => {
+      const dates = w.end > addDays(w.start, 6) ? `${short3(w.start)}–${short3(w.end)}` : short3(w.start);
+      const tag = w.current === "live" ? " · live" : w.current === "fresh" ? " · fresh week" : "";
+      return `<div class="fa-wk fa-wk-${w.tone}"><small>${dates}${tag}</small><span class="fa-opp${w.typical ? " fa-typ" : ""}" title="${esc2(w.opponent)}">${esc2(w.opponent)}</span><b>${w.expected_categories !== undefined ? `${w.expected_categories.toFixed(1)} of ${w.categories}` : `${w.win_pct}%`}</b></div>`;
+    }).join("")}</div>`;
+  }
+  const m = card.move;
+  if (m) {
+    const row = (label, x, unit) => `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass2(x.delta)}">${signed(x.delta)}</span>`;
+    const grid = (r) => `<div class="fa-mv">` + (r.playoff ? row("Playoff chance", r.playoff, "%") : "") + (r.records ? `<span>Projected record</span><span>${r.records.before} → ${r.records.after}</span><span class="${dirClass2(r.wins.delta)}">${signedWins(r.wins.delta)} category wins</span>` : row("Projected wins", r.wins, "")) + (r.title ? row("Title chance", r.title, "%") : "") + `</div>`;
+    const oa = m.out_a_month;
+    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div>` + (oa ? `<div class="fa-mvh">${esc2(oa.players.join(", "))} back ${short3(oa.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc2(oa.players.join(", "))} out a month (back ${short3(oa.return_date)})</div>${grid(oa)}` : grid(m)) + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc2(m.il_full)}</div>` : "") + `</div>`;
+  }
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc2(n)}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;
 }
 
 // src/refs.ts
@@ -9800,6 +10154,70 @@ function finishOut(out, snapshot, bundled, today) {
   if (bundled)
     markBundled(out, snapshot);
   return out;
+}
+function renderCards(out) {
+  const c = {};
+  if (out.team_card)
+    c.team_check = renderTeamCheckCard(out.team_card);
+  if (out.standings_card)
+    c.standings = renderRotoStandingsCard(out.standings_card);
+  const m = out.matchup;
+  if (m?.card)
+    c.matchup = renderMatchupCard(m.card);
+  if (m?.lineup_card)
+    c.lineup = renderLineupCard(m.lineup_card);
+  const stream = m?.streaming_card ?? out.waiver?.streaming_card;
+  if (stream)
+    c.streaming = renderStreamingCard(stream);
+  const t = out.trade?.card;
+  if (t)
+    c.trade = t.kind === "roto-trade" ? renderRotoTradeCard(t) : renderTradeCard(t);
+  const w = out.waiver?.card;
+  if (w)
+    c.waiver = w.kind === "roto-waiver" ? renderRotoWaiverCard(w) : renderWaiverCard(w);
+  if (out.outlook?.card)
+    c.outlook = renderOutlookCard(out.outlook.card);
+  return c;
+}
+var r26 = (x) => typeof x === "number" ? Math.round(x * 100) / 100 : x;
+var CARD_KEYS = ["team_card", "standings_card", "card", "lineup_card", "streaming_card"];
+function trimResult(out) {
+  const t = { ...out };
+  for (const k of CARD_KEYS)
+    delete t[k];
+  delete t.categories;
+  delete t.pool;
+  if (Array.isArray(t.names)) {
+    const odd = t.names.filter((n) => n?.status !== "matched");
+    if (odd.length)
+      t.names = odd;
+    else
+      delete t.names;
+  }
+  if (Array.isArray(t.players))
+    t.players = t.players.map((p) => {
+      const q = { name: p.name, status: p.status };
+      if (p.counted !== undefined)
+        q.counted = p.counted;
+      if (p.confidence !== undefined)
+        q.confidence = p.confidence;
+      if (p.z && typeof p.z === "object")
+        q.z = Object.fromEntries(Object.entries(p.z).map(([k, v]) => [k, r26(v)]));
+      if (p.note)
+        q.note = p.note;
+      for (const k of ["role_change", "missed_season"])
+        if (p.basis?.[k] !== undefined)
+          q[k] = p.basis[k];
+      return q;
+    });
+  for (const k of ["matchup", "trade", "waiver", "outlook"])
+    if (t[k] && typeof t[k] === "object") {
+      const s = { ...t[k] };
+      for (const c of CARD_KEYS)
+        delete s[c];
+      t[k] = s;
+    }
+  return t;
 }
 
 // src/yahoo/matchup-run.ts
@@ -13775,6 +14193,78 @@ async function exchangeCode(opts) {
   };
 }
 
+// src/yahoo/team-check-run.ts
+var healthyInIl = (players) => players.filter((p) => isIlSlot(p.slot) && p.status === "OK").map((p) => `${p.name} sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped.`);
+function missingPositions(league, mine, others) {
+  if (!Array.isArray(league.slots) || !league.slots.some((s) => s !== "UTIL"))
+    return null;
+  const none = (list) => list.filter((r) => r.status !== "IL" && !parsePositions(r.positions)).map((r) => r.name);
+  const parts = [
+    ...none(mine).length ? [`your roster: ${none(mine).join(", ")}`] : [],
+    ...others.flatMap((t) => none(t.roster).length ? [`${t.team}: ${none(t.roster).join(", ")}`] : [])
+  ];
+  return parts.length ? `positions_missing: Yahoo sent no positions for ${parts.join("; ")}. The league has named lineup slots, so a player without positions could only fill UTIL and the result would be wrong: no result is shown. Look the player up with yahoo_players; ask the user only if Yahoo has none.` : null;
+}
+function trimTeamCheck(t) {
+  if (t.matchup) {
+    const { players_basis: _b, each_category_prob: _p, names, ...m } = t.matchup;
+    const odd = Array.isArray(names) ? names.filter((n) => n?.status !== "matched") : [];
+    t.matchup = { ...m, ...odd.length ? { names: odd } : {} };
+  }
+  return t;
+}
+async function analyzeYahooTeamCheck(a, d) {
+  const today = d.today;
+  const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
+  const notes = [...leagueNotes];
+  const all = await d.reads.allRosters(a.league_key);
+  const me = all.find((t) => t.team_key === a.team_key);
+  if (!me)
+    throw new AnalysisError(`Team ${a.team_key} is not in league ${a.league_key}: read yahoo_my_teams for the right keys.`);
+  if (!me.players.length)
+    return { analyzed: false, note: "No players on your roster: the league may not have drafted yet, or it is inactive this season. There is nothing to check." };
+  notes.push(...healthyInIl(me.players));
+  const { snapshot, bundled } = await d.snapshot();
+  const mine = me.players.map(refOf2);
+  applySaid((a.return_dates ?? []).map((x) => ({ ...x, side: "you" })), mine, [], snapshot);
+  const roto = league.format === "roto";
+  const others = roto || a.league_rank !== false ? toLeagueRosters(all, a.team_key).filter((t) => t.roster.length) : [];
+  const stop = missingPositions(league, mine, roto ? [] : others);
+  if (stop)
+    throw new AnalysisError(stop);
+  const request = { league: { ...league }, roster: mine, as_of: today, team_name: me.team_name };
+  if (a.punt?.length)
+    request.punt = a.punt;
+  if (roto) {
+    const totals = rotoTotals(await d.reads.standings(a.league_key), scoredCategories(await d.reads.settings(a.league_key)));
+    const byKey = new Map(others.map((t) => [t.team_key, t]));
+    if (!totals.some((t) => t.team_key === a.team_key))
+      throw new AnalysisError("Your team is not in the league's standings, so the roto projection cannot run.");
+    request.league.standings = totals.map((t) => t.team_key === a.team_key ? { team: t.team, me: true, totals: t.totals } : { team: t.team, totals: t.totals, roster: byKey.get(t.team_key)?.roster ?? [] });
+    request.team_name = totals.find((t) => t.team_key === a.team_key).team;
+  } else {
+    const d0 = new Date(today + "T00:00:00Z");
+    d0.setUTCDate(d0.getUTCDate() - (d0.getUTCDay() + 6) % 7);
+    request.matchup = { week_start: d0.toISOString().slice(0, 10) };
+    if (others.length)
+      request.league_rosters = others;
+  }
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
+  const cards = a.cards ? renderCards(out) : undefined;
+  if (cards) {
+    delete cards.matchup;
+    delete cards.lineup;
+    delete cards.streaming;
+  }
+  return {
+    analyzed: true,
+    analysis: trimTeamCheck(trimResult(out)),
+    ...cards ? { cards_html: cards } : {},
+    notes,
+    read: { today, format: league.format ?? null, team: me.team_name, players: me.players.length, leaguemates: others.length, ...a.punt?.length ? { punt: a.punt } : {} }
+  };
+}
+
 // src/schedule.ts
 var FIX = { WSH: "WAS", NY: "NYK", GS: "GSW", NO: "NOP", SA: "SAS", UTAH: "UTA" };
 var dates = (from, to) => {
@@ -14125,7 +14615,7 @@ async function allRosters(y, leagueKey) {
     return parseAllRosters(await y.get(path));
   }
 }
-var healthyInIl = (players) => players.filter((p) => isIlSlot(p.slot) && p.status === "OK").map((p) => `${p.name} sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped.`);
+var healthyInIl2 = (players) => players.filter((p) => isIlSlot(p.slot) && p.status === "OK").map((p) => `${p.name} sits in an IL slot but Yahoo lists him healthy, so he counts as an active player: the roster is one over until he is moved back or someone is dropped.`);
 async function withRanks(y, leagueKey, players) {
   const extra = new Map;
   for (let i = 0;i < players.length; i += 25) {
@@ -14320,7 +14810,7 @@ var TOOLS = [
       const teamKey = String(a.team_key);
       const r = await roster(y, teamKey, a.date);
       const players = a.with_ranks ? await withRanks(y, leagueKeyOf(teamKey), r.players) : r.players;
-      const notes = players.length ? healthyInIl(players) : [EMPTY_ROSTER];
+      const notes = players.length ? healthyInIl2(players) : [EMPTY_ROSTER];
       return { team_key: r.team_key, team_name: r.team_name, roster: players.map((p) => toPlayerRef(p, { ranks: Boolean(a.with_ranks) })), notes };
     }
   },
@@ -14431,6 +14921,33 @@ var TOOLS = [
         ...Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {},
         ...Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}
       }, { reads, ...runDeps() });
+    }
+  },
+  {
+    name: "yahoo_team_check",
+    description: "The whole team check in one call, done in code (issue #172): reads the league's settings and every team's roster from Yahoo (yours with positions, IL slots and injury tags; in a roto league also every team's season totals from the standings), builds the calculator's request, runs it and returns a trimmed result in `analysis` (percentiles in `ranking` and `percentile_basis`, the week win chance in `matchup`, the rank among the leaguemates in `league_rank`; roto: `team_check`). Use it for any Yahoo team check instead of reading rosters and retyping them into analyze.mjs. `punt` and `return_dates` are what only the user says. With `cards` true the team-check card (and in roto the standings card) come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named. About 5 Yahoo calls (7 in roto), 5 to 15 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      punt: s("array", "Categories the user says they punt (their own choice; never suggest one).", { items: { type: "string" } }),
+      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when one of their players is back.', { items: { type: "object" } }),
+      league_rank: s("boolean", "false: skip the leaguemates' rosters (no rank in the league). Default true."),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html.")
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      return analyzeYahooTeamCheck({
+        team_key: teamKey,
+        league_key: leagueKeyOf(teamKey),
+        ...Array.isArray(a.punt) && a.punt.length ? { punt: a.punt.map(String) } : {},
+        ...Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p) => {
+          if (!ymd2(p.return_date))
+            throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {},
+        ...a.league_rank === false ? { league_rank: false } : {},
+        ...a.cards === true ? { cards: true } : {}
+      }, { reads: readsFor(y), ...runDeps() });
     }
   },
   {
