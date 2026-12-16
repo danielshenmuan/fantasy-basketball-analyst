@@ -11,15 +11,38 @@ Ranks available players by what adding each one does to the user's chance of win
 
 This skill is read-only. Never ask for a password, and never make adds, drops or trades for the user.
 
+## Yahoo leagues: one call does it all (issue #173)
+
+When the plugin's Yahoo connector is signed in, the first step for any Yahoo pickup, drop or streaming-spot question is **one call**: `yahoo_analyze_waiver` with the user's `team_key`. The connector reads the roster with positions, this week's matchup (live score, real opponent, each day's set lineup), the adds left (the league's weekly limit minus adds used), and the free-agent lists (players on waivers included) sorted by the categories still open in the matchup plus Yahoo's rank; it builds the calculator's request and runs it. In a roto league it also reads every team's totals and roster; with no matchup this week (or a points league) it sorts by the league's categories (or its biggest scoring stats). **Do not read rosters or free-agent lists and retype them into a request on this route**: Claude never copies a roster or a list, and never works out or estimates a number.
+
+Pass only what the user says: `targets` (categories they are going for), `punt` (only a punt they **stated**), `consider` (up to 5 players they are thinking of adding, by name: the connector looks each up on Yahoo), `availability`, `rank_by: "this_matchup"` when they ask about this matchup only, `window` (`last7` default, `last30`, `season`) and `horizon_weeks`. Add `cards: true` when the chat app can draw visuals and show each card in `cards_html` exactly as written (waiver first, then streaming); never save them to a file.
+
+What comes back: `waiver` (the same fields as "Read the result" below, trimmed: no card data; a player in `not_ranked` keeps his `explanation` only when the user named him, so for "why not X?" call again with `consider: ["X"]`), `category_status` (when the matchup is live), `notes` (pass on the ones that change an answer), `warnings`, `read` (what was read: `sorts`, `adds_left`, `matchup`, `asked`, and `seconds` split into reading and calculator; say none of it unless asked). It stops, with nothing run, when:
+- Yahoo sends a player with no positions (`positions_missing`, the players named): look him up with `yahoo_players` and ask the user only if Yahoo has none.
+- A name in `consider` matches no player, or several (`names: ... could be A or B`): ask the user which one, then call again.
+- A named player is already on a roster: it says so in `notes` and checks the rest.
+
+The routes below (`yahoo_free_agents`, the browser, pasted text) are for leagues the connector does not cover, and the confirmation step in "What you need" does not apply to this call.
+
+### How a run goes, with an example (Yahoo, plugin connected)
+
+Made-up players and numbers. The user asks: "Who should I pick up? I'm going for assists."
+
+1. **Claude makes one call**, with no players and no stats: `yahoo_analyze_waiver({ team_key: "466.l.1001.t.3", targets: ["AST"], cards: true })`.
+2. **The connector reads Yahoo and the NBA schedule, in code**: the roster with every player's positions, the matchup (live score 4-4-1, the opponent's roster and set lineups, games left), adds used 2 of 4, so 2 left; then the free-agent lists sorted by the user's target and the categories still open, closest first (AST, STL, 3PM, REB, FG%; never TO, since a fewest-turnovers list is players who have not played) and Yahoo's rank, 25 players each, read together.
+3. **The calculator runs in the same step**: it merges the lists into up to 60 candidates (a player the user named is always one of them), screens them all on a short run and measures the best 30 in full, scores every add with its best drop, and picks the best 2 moves together. Result: Add Player A, drop Player B: +0.30 category wins over the next 2 matchups, AST +9%, 3PM +6%, and +0.08 this matchup on 3 games left; the best use of the 2 adds is A for B plus Player C for Player D, +0.57. If Yahoo had sent a player without positions, it would stop and name him instead.
+4. **Claude shows the cards and explains the finished numbers**: "Add Player A, drop Player B: about +0.3 category wins over your next 2 matchups, mostly assists and threes, and +0.08 in this matchup with 3 games left. With both your adds: A for B, then C for D, +0.57. You've used 2 of 4 adds."
+5. **A follow-up adds only what the user says**: "what about Player E?" becomes `consider: ["Player E"]` in the same call, and the result says where he ranks or why he is not ranked.
+
 ## What you need
 
 1. **League settings**: teams, starters (players who count each week) and active roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`). Use the user's **league card** (a pasted "FANTASY LEAGUE CARD" or `~/.fantasy-analyst/league.json`) if there is one; otherwise suggest the `setup` skill and ask directly meanwhile. Also note the **weekly add limit** and how many adds are left this week.
 2. **The user's roster**, IL players marked.
 3. **The available players**, built around the categories that decide this week, not by popularity: read the matchup first, then the free-agent list sorted by each in-play or swing category's stat over the last 7 or 15 days, plus one list by percent rostered, and send the lists as `waiver.candidate_lists` (with `targets` when the user names categories they are going for). The engine merges them into at most 60 candidates. How, and the hosts' sort parameters: "The free-agent pool" in `../analyst/reading-a-league.md`. A plain `waiver.candidates` list (at most 60, each a name or `{name, ...}`) still works. Add any player the user is specifically thinking of adding.
 
-Read all three in one pass without asking for pasted text: follow `../analyst/reading-a-league.md` (Yahoo players page filtered to Available; ESPN `view=kona_player_info` with the free-agent filter). Then, by the first route that works, in this order: a connected league tool (on Yahoo, the plugin's Yahoo connector: `yahoo_free_agents` returns `candidate_lists` sorted by each category over the last 7 or 30 days, plus a `yahoo_rank` fallback list, with only players available in this league; see "Yahoo-linked mode"); Claude in Chrome in the user's own signed-in browser; the built-in browser or computer use (the user signs in themselves if needed); text the user pastes; screenshots; the user typing names. If a route fails, say why in a few words and try the next.
+Read all three in one pass without asking for pasted text: follow `../analyst/reading-a-league.md` (Yahoo players page filtered to Available; ESPN `view=kona_player_info` with the free-agent filter). Then, by the first route that works, in this order: on Yahoo with the connector signed in, `yahoo_analyze_waiver` (above), which replaces all of this; a connected league tool (on Yahoo without the one-call tool, the plugin's Yahoo connector: `yahoo_free_agents` returns `candidate_lists` sorted by each category over the last 7 or 30 days, plus a `yahoo_rank` fallback list, with only players available in this league; see "Yahoo-linked mode"); Claude in Chrome in the user's own signed-in browser; the built-in browser or computer use (the user signs in themselves if needed); text the user pastes; screenshots; the user typing names. If a route fails, say why in a few words and try the next.
 
-**Before running anything, show the roster, the league settings and the candidate list, and ask the user to confirm.**
+**Before running anything, show the roster, the league settings and the candidate list, and ask the user to confirm** (not after `yahoo_analyze_waiver`, which reads them in code).
 
 ## Add limit, open spots and the injured list
 

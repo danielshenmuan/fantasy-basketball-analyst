@@ -62,7 +62,9 @@ Follow `../analyst/reading-a-league.md`: read, in one pass and without asking fo
 
 Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt advice. Draft help only through the `draft` skill (snake drafts, head-to-head categories or points).
 
-**A Yahoo matchup or streaming question is one call**, `yahoo_analyze_matchup` (with `streaming: true` for streaming, `cards: true` where visuals can be drawn): it reads Yahoo and runs the analysis itself. Do not read the rosters first or copy them into a request; see step 0 of "Getting the rosters" in the `matchup` skill.
+**A Yahoo matchup or streaming question is one call**, `yahoo_analyze_matchup` (with `streaming: true` for streaming, `cards: true` where visuals can be drawn): it reads Yahoo and runs the analysis itself. Do not read the rosters first or copy them into a request; see step 0 of "Getting the rosters" in the `matchup` skill. **A Yahoo team check is one call too**, `yahoo_team_check` (`cards: true` where visuals can be drawn; `punt` only when the user states one): see step 0 of the read list in the `team-check` skill.
+
+**A Yahoo trade question is one call too**, `yahoo_analyze_trade` (issue #174): `give` and `get` as the user named them, or `search: true` with `partner` for trade ideas. It reads every roster, Yahoo's ranks and (roto) the standings and runs the analysis itself; see "How a run goes" in the `trade` skill.
 
 **A Yahoo playoff or outlook question is one call too**, `yahoo_analyze_outlook` (`cards: true` where visuals can be drawn; `move` by names when the user asks about a pickup or trade): it reads the standings, remaining opponents and live score and runs the outlook itself. See "Yahoo leagues with the plugin's connector" in the `outlook` skill.
 

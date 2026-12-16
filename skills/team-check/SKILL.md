@@ -9,6 +9,19 @@ Gives a category-by-category health check of a fantasy basketball roster. A scri
 
 **Head-to-head category leagues with any mix of these categories** (PTS, REB, AST, STL, BLK, 3PM, FG%, FT%, TO, plus FGM, FGA, FTM, FTA, 3PA, 3P%, OREB, DREB, PF, A/T, MIN, DD (double-doubles) and TD (triple-doubles)) are supported. Put the league's categories, exactly as the host names them, in `league.categories` of the request (for example `["Points","Rebounds","3-pointers made","Double-doubles"]`). Leave it out only for the standard nine. If a category is not on the list, the script stops and names it: say so plainly and do not approximate. A tie in the week is reported as a tie, not a win. Roto leagues use `league.format: "roto"` (see the Roto section below); points leagues use `league.scoring` (see below).
 
+## How a run goes, with an example (Yahoo, plugin connected)
+
+Made-up players and numbers. The user asks: "How's my team looking?"
+
+1. **Claude makes one call**, with no players and no stats: `yahoo_team_check({ team_key: "466.l.1001.t.3", cards: true })`. Nothing is read first and nothing is copied afterwards.
+2. **The connector reads Yahoo, in code**: the league's settings (12 teams, 10 named slots, each category counts, daily lineups) and every team's roster in one read, with each player's positions, IL slot and injury tag. In a roto league it also reads every team's season totals from the standings, with made and attempted shots.
+3. **The calculator runs in the same step** on exactly that data: assists at the 84th percentile and blocks at the 21st against simulated drafts of a 12-team league, a typical week won 57% of the time, and 4th of 12 in the league by expected categories won a week (5.3 of 9) against the real leaguemates' rosters. If Yahoo sent a player without positions, it stops and names him instead of guessing.
+4. **What comes back is trimmed** to what Claude needs: the percentiles (`analysis.ranking`, `analysis.percentile_basis`), the week (`analysis.matchup`), the league rank (`analysis.league_rank`), each player's confidence and values, the warnings, and the card as HTML in `cards_html.team_check`.
+5. **Claude shows the card exactly as written and explains the finished numbers**: "Against simulated teams from a 12-team draft (your bench and Player Z on IL left out): assists are your strength, better than 84%; blocks are the hole, at 21%. You'd win a typical week 57% of the time, 4th of 12 in your league. Player A and Player B carry your assists."
+6. **What only the user says** goes into the same call, nothing else: "I'm punting FT%" becomes `punt: ["FT%"]`; "Player Z is back Dec 20" becomes `return_dates: [{ name: "Player Z", return_date: "2026-12-20" }]`.
+
+Claude never types a roster into a request on this route, and never works out, estimates or rebuilds a number: the host's numbers or the calculator's, nothing else. The other routes below (browser, pasted text, ESPN) are for leagues the connector does not cover; on them Claude builds the request as described in "Run the analysis".
+
 ## What you need
 
 1. **League settings**: number of teams, **starters** (players who count each week), and active roster spots (starters plus bench, not IL).
@@ -17,7 +30,8 @@ Gives a category-by-category health check of a fantasy basketball roster. A scri
 **Look for a league card first.** If the user pasted a "FANTASY LEAGUE CARD", or `~/.fantasy-analyst/league.json` exists, take the settings from it and show them in one line. If there is no card, suggest running the `setup` skill (it saves a card for next time), but do not block on it: read the settings from the league site, or ask directly. If the user did not name a skill at all, the `analyst` skill is the entry point that routes here.
 
 **Read the roster without asking the user to paste it.** Follow `../analyst/reading-a-league.md` (per-host recipes for Yahoo and ESPN, and the full fallback ladder). In short, the first route that works, in this order:
-1. A connected league tool for that site. On Yahoo, the plugin's Yahoo connector (`yahoo_league`, `yahoo_roster`, and `yahoo_league_rosters` for the league rank; see "Yahoo-linked mode" in `../analyst/reading-a-league.md`).
+0. **Yahoo leagues with the plugin's connector signed in: one call does it all (issue #172).** `yahoo_team_check` with the user's `team_key` reads the settings and every roster (and in roto the standings' totals), builds the request and runs the calculator itself. It returns `analysis` (the result, trimmed: every field below is in it), `notes` (pass on the ones that change an answer, such as a healthy player parked in an IL slot), `read` (what it read) and, with `cards: true` where the chat app draws visuals, `cards_html.team_check` (and `cards_html.standings` in roto): show each exactly as written, never save them to a file. **Do not read rosters and retype them into a request on this route.** Pass only what the user says: `punt` (their own stated punt, never suggested) and `return_dates` for their own players. `league_rank: false` skips the leaguemates' rosters. A player Yahoo sends without positions stops it by name (`positions_missing`): look him up with `yahoo_players` and ask the user only if Yahoo has none. An answer with `analyzed: false` has no result: say its `note`. Everything below about the request describes what the calculator reads; the routes after this one are for leagues the connector does not cover.
+1. A connected league tool for that site. On Yahoo, the plugin's Yahoo connector piece by piece, only if `yahoo_team_check` is not available (`yahoo_league`, `yahoo_roster`, and `yahoo_league_rosters` for the league rank; see "Yahoo-linked mode" in `../analyst/reading-a-league.md`).
 2. Claude in Chrome, in the user's own signed-in browser (open the roster page in a new tab).
 3. The built-in browser or computer use; if a login is needed, ask the user to sign in themselves.
 4. Text the user pastes from the roster page.
@@ -26,7 +40,7 @@ Gives a category-by-category health check of a fantasy basketball roster. A scri
 
 Do not stop at the first failure: say why in a few words and try the next route. This skill is read-only. Never ask for a password, never type one, and never send adds, drops or trades.
 
-**Before running anything, show the user the players you read and the league settings, and ask them to confirm.** Misread names are the most likely source of a wrong answer. Also confirm the league is head-to-head and read its category list or points scoring; for a roto league read the standings and every roster (see the Roto section). If fewer players are active than roster spots, ask whether someone is missing: an empty slot counts as an average player.
+**Before running anything, show the user the players you read and the league settings, and ask them to confirm** (not after `yahoo_team_check`, which reads them in code). Misread names are the most likely source of a wrong answer. Also confirm the league is head-to-head and read its category list or points scoring; for a roto league read the standings and every roster (see the Roto section). If fewer players are active than roster spots, ask whether someone is missing: an empty slot counts as an average player.
 
 ## Run the analysis
 

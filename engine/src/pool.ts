@@ -22,6 +22,11 @@ export interface CandidateList {
   /** The stat view the sort used, when the host has a choice: "last7", "last15", "last30" or "season". */
   window?: "last7" | "last15" | "last30" | "season";
   players: PoolCandidate[];
+  /**
+   * Issue #173: players the user asked about by name (at most FALLBACK). They always enter the pool, before every list, and the
+   * cap never cuts them.
+   */
+  asked?: boolean;
 }
 /** How the pool was built (issue #48): in the JSON output only, never in the answer unless the user asks. */
 export interface PoolInfo {
@@ -73,7 +78,7 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
       read++;
       const key = nameKey(c.name ?? "");
       if (!key) return;
-      const round = k.target ? Math.floor(i / 2) : i;
+      const round = k.l.asked ? -1 : k.target ? Math.floor(i / 2) : i;
       const had = seen.get(key);
       if (!had || round < had.round) seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
     });
@@ -90,7 +95,7 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
   const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
-  const sorts = order.map((k) => `${k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
+  const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, simulated: candidates.length } };
 }
 

@@ -16,6 +16,9 @@ import {
 } from "./map";
 import { analyzeYahooMatchup, type MatchupReads } from "./matchup-run";
 import { AnalysisError, type RunDeps } from "./run-common";
+import { analyzeYahooWaiver, MAX_CONSIDER, type WaiverReads } from "./waiver-run";
+import { analyzeYahooTeamCheck } from "./team-check-run";
+import { analyzeYahooTrade } from "./trade-run";
 import { analyzeYahooOutlook } from "./outlook-run";
 import { espnSchedule } from "../schedule";
 import { loadSnapshot } from "../snapshot-load";
@@ -148,8 +151,8 @@ async function withRanks(y: Getter, leagueKey: string, players: YahooPlayer[]): 
 
 /** The league's available players, one list per sort (a category, or "yahoo_rank"): 25 players and 1 Yahoo call each. */
 async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], window: Window, status: "FA" | "A"): Promise<{ lists: AnyObj[]; notes: string[] }> {
-  const lists: AnyObj[] = [];
   const notes: string[] = [];
+  const asked: { by: string; sort: string }[] = [];
   for (const by of sorts) {
     let sort: string;
     if (by === "yahoo_rank" || by === "pct_rostered") sort = "AR";
@@ -164,16 +167,39 @@ async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], win
         continue;
       }
     }
+    asked.push({ by, sort });
+  }
+  // Issue #173: sent together. The client still starts at most one Yahoo call a second; the replies overlap instead of queueing.
+  const lists = await Promise.all(asked.map(async ({ by, sort }) => {
     const players = parseLeaguePlayers(await y.get<AnyObj>(
       `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
     ));
-    lists.push({
+    return {
       by: sort === "AR" ? "yahoo_rank" : by,
       window,
       players: players.map((p) => ({ ...toPlayerRef(p, { ranks: true }), ...(p.ownership === "waivers" ? { on_waivers: true } : {}) })),
-    });
-  }
+    } as AnyObj;
+  }));
   return { lists, notes };
+}
+
+/** Apostrophes as people and Yahoo type them; normalised away when names are compared. */
+const APOS = /['’‘`´]/g, HAS_APOS = /['’‘`´]/;
+/**
+ * Players in the league's context by name (null when nothing searchable is left). Live (Dec 16): Yahoo answers 400 to a search
+ * with an apostrophe (De'Aaron), so such a name is searched by its longest word without one and the results are kept to the
+ * names that match the whole name, apostrophes aside.
+ */
+export async function searchPlayers(y: Getter, leagueKey: string, name: string): Promise<YahooPlayer[] | null> {
+  const clean = name.replace(/[^\p{L}\p{N} .'’‘`´-]/gu, "").trim();
+  if (!clean) return null;
+  const words = clean.split(/\s+/);
+  const q = HAS_APOS.test(clean) ? words.filter((w) => !HAS_APOS.test(w)).sort((a, b) => b.length - a.length)[0] ?? clean.replace(APOS, "") : clean;
+  const found = parseLeaguePlayers(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/players;search=${encodeURIComponent(q)};out=percent_owned,ranks,ownership`));
+  if (q === clean) return found;
+  const norm = (x: string) => x.replace(APOS, "").toLowerCase();
+  const whole = found.filter((p) => norm(p.name).includes(norm(clean)));
+  return whole.length ? whole : found;
 }
 
 const SNAPSHOT_URL = "https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json";
@@ -426,6 +452,128 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: "yahoo_analyze_trade",
+    description: "The whole trade analysis in one call, done in code (issue #174): reads every roster in the league with positions, IL and injury tags, Yahoo's rank and % rostered for both sides (and in a roto league the standings), finds the other team, builds the calculator's request and runs it. Use it for any Yahoo trade question instead of reading rosters and retyping them into analyze.mjs. Pass only what the user says: `give` and `get` as they named the players (the other team is the one that has every `get` player, or name it in `partner`), `search` true with `partner` for trade ideas (`give` / `get` then name players every offer must include; `max_players` for packages), a stated `punt`, `return_dates`. A name that matches no single player comes back unscored as `trade.unresolved`: ask which player. With `cards` true the trade card comes back as HTML in `cards_html.trade`: show it exactly as written. Takes 5 to 60 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      partner: s("string", "The other team: its name as Yahoo shows it, or its team key. Needed for a search; for an evaluation, found from the get players when left out."),
+      give: s("array", "Players the user gives, as they named them.", { items: { type: "string" } }),
+      get: s("array", "Players the user gets, as they named them.", { items: { type: "string" } }),
+      search: s("boolean", "true: search offers with the partner (give / get then mean players every offer must include)."),
+      max_players: s("integer", "Search: the most players a side may have (1 to 3, default 1)."),
+      top: s("integer", "Search: how many offers (default 5)."),
+      punt: s("array", "Only categories the user has stated they punt.", { items: { type: "string" } }),
+      include_low_confidence: s("boolean", "Search: also offer swaps bringing a player with few games this season (only when the user asks)."),
+      horizon: s("string", "\"weeks\" only when the user asks about the next few weeks alone; default the rest of the season.", { enum: ["season", "weeks"] }),
+      horizon_weeks: s("integer", "Near-term weeks shown beside the rest of the season (default 2, at most 4)."),
+      return_dates: s("array", "[{name, return_date: \"YYYY-MM-DD\"}] when the user says when a player is back.", { items: { type: "object" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the trade card as HTML in cards_html."),
+      weeks: s("integer", "Simulated weeks per score (default 6000)."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const leagueKey = leagueKeyOf(teamKey);
+      const strs = (x: unknown) => (Array.isArray(x) ? x.map(String) : undefined);
+      const int = (x: unknown) => (Number.isInteger(x) && Number(x) > 0 ? Number(x) : undefined);
+      const base = readsFor(y);
+      const reads = {
+        league: base.league, allRosters: base.allRosters,
+        withRanks: (lk: string, players: YahooPlayer[]) => withRanks(y, lk, players),
+        rotoTotals: async (lk: string) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
+      };
+      const { schedule: _s, ...deps } = runDeps();
+      return analyzeYahooTrade({
+        team_key: teamKey, league_key: leagueKey,
+        ...(typeof a.partner === "string" && a.partner.trim() ? { partner: a.partner.trim() } : {}),
+        ...(strs(a.give) ? { give: strs(a.give) } : {}), ...(strs(a.get) ? { get: strs(a.get) } : {}),
+        ...(a.search === true ? { search: true } : {}), ...(int(a.max_players) ? { max_players: int(a.max_players) } : {}), ...(int(a.top) ? { top: int(a.top) } : {}),
+        ...(strs(a.punt) ? { punt: strs(a.punt) } : {}), ...(a.include_low_confidence === true ? { include_low_confidence: true } : {}),
+        ...(a.horizon === "weeks" || a.horizon === "season" ? { horizon: a.horizon } : {}), ...(int(a.horizon_weeks) ? { horizon_weeks: int(a.horizon_weeks) } : {}),
+        ...(Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p: AnyObj) => {
+          if (!ymd(p.return_date)) throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {}),
+        ...(a.cards === true ? { cards: true } : {}), ...(int(a.weeks) ? { weeks: int(a.weeks) } : {}),
+      }, { reads, ...deps });
+    },
+  },
+  {
+    name: "yahoo_team_check",
+    description: "The whole team check in one call, done in code (issue #172): reads the league's settings and every team's roster from Yahoo (yours with positions, IL slots and injury tags; in a roto league also every team's season totals from the standings), builds the calculator's request, runs it and returns a trimmed result in `analysis` (percentiles in `ranking` and `percentile_basis`, the week win chance in `matchup`, the rank among the leaguemates in `league_rank`; roto: `team_check`). Use it for any Yahoo team check instead of reading rosters and retyping them into analyze.mjs. `punt` and `return_dates` are what only the user says. With `cards` true the team-check card (and in roto the standings card) come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named. About 5 Yahoo calls (7 in roto), 5 to 15 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      punt: s("array", "Categories the user says they punt (their own choice; never suggest one).", { items: { type: "string" } }),
+      return_dates: s("array", "[{name, return_date: \"YYYY-MM-DD\"}] when the user says when one of their players is back.", { items: { type: "object" } }),
+      league_rank: s("boolean", "false: skip the leaguemates' rosters (no rank in the league). Default true."),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      return analyzeYahooTeamCheck({
+        team_key: teamKey, league_key: leagueKeyOf(teamKey),
+        ...(Array.isArray(a.punt) && a.punt.length ? { punt: a.punt.map(String) } : {}),
+        ...(Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p: AnyObj) => {
+          if (!ymd(p.return_date)) throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {}),
+        ...(a.league_rank === false ? { league_rank: false } : {}), ...(a.cards === true ? { cards: true } : {}),
+      }, { reads: readsFor(y), ...runDeps() });
+    },
+  },
+  {
+    name: "yahoo_analyze_waiver",
+    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
+    inputSchema: obj({
+      team_key: TEAM,
+      targets: s("array", "Categories the user says they are going for.", { items: { type: "string" } }),
+      punt: s("array", "Categories the user has STATED they punt (never suggest one).", { items: { type: "string" } }),
+      consider: s("array", `Players the user is thinking of adding, by name (at most ${MAX_CONSIDER}).`, { items: { type: "string" }, maxItems: MAX_CONSIDER }),
+      availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
+      window: s("string", "What the free-agent lists are sorted over: last7 (default, the 7 days through yesterday), last30 or season.", { enum: ["last7", "last30", "season"] }),
+      horizon_weeks: s("integer", "Weeks the moves are scored over, this week first (default 2, at most 4)."),
+      rank_by: s("string", "\"this_matchup\" when the user asks about this matchup only.", { enum: ["horizon", "this_matchup"] }),
+      top: s("integer", "How many moves to return (default 8)."),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html."),
+      weeks: s("integer", "Simulated weeks (default 10000)."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const leagueKey = leagueKeyOf(teamKey);
+      const window: Window = a.window in WINDOWS ? a.window : "last7";
+      const base = readsFor(y);
+      const reads: WaiverReads = {
+        ...base,
+        // Only the adds used are needed from the matchup: not the games played (2 calls a day).
+        matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
+        // Waivers include players on waivers (a claim is a move); the streaming plan reads free agents only.
+        freeAgents: (lk: string, sorts: string[]) => freeAgentLists(y, lk, sorts, window, "A"),
+        rotoTotals: async (lk: string) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
+        search: async (lk: string, name: string) => {
+          const found = await searchPlayers(y, lk, name);
+          return (found ?? []).slice(0, 5).map((p) => {
+            const r = toPlayerRef(p);
+            return { name: p.name, ...(r.positions ? { positions: r.positions } : {}), ...(r.injury ? { injury: r.injury } : {}), ...(p.ownership === "waivers" ? { on_waivers: true } : {}),
+              owner: p.ownership === "team" ? (p.owner_team_key ?? "team") : null };
+          });
+        },
+      };
+      const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
+      return analyzeYahooWaiver({
+        team_key: teamKey, league_key: leagueKey, window,
+        ...(list(a.targets) ? { targets: list(a.targets) } : {}), ...(list(a.punt) ? { punt: list(a.punt) } : {}),
+        ...(list(a.consider) ? { consider: list(a.consider) } : {}),
+        ...(a.availability && typeof a.availability === "object" ? { availability: a.availability } : {}),
+        ...(Number.isInteger(a.horizon_weeks) ? { horizon_weeks: Number(a.horizon_weeks) } : {}),
+        ...(a.rank_by === "this_matchup" || a.rank_by === "horizon" ? { rank_by: a.rank_by } : {}),
+        ...(Number.isInteger(a.top) ? { top: Number(a.top) } : {}), ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
+        ...(a.cards === true ? { cards: true } : {}),
+      }, { reads, ...runDeps() });
+    },
+  },
+  {
     name: "yahoo_free_agents",
     description: "Available players in the user's league, one list per sort, ready for `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`. `sorts`: category names as the league names them (each list sorted by that stat over the window) and/or \"yahoo_rank\" (Yahoo's actual rank over the window, the fallback list). Windows (checked live, issue #142): last7 = the 7 days through yesterday, last30 = the 30 days through yesterday (Yahoo's day, Pacific time), not fantasy weeks or calendar months; today's games are never in them. 25 players per list, 1 Yahoo call per list. Each player has positions, injury tag, rank, pct_rostered and whether he is on waivers.",
     inputSchema: obj({
@@ -452,9 +600,8 @@ export const TOOLS: Tool[] = [
       const leagueKey = assertLeagueKey(String(a.league_key));
       const out: AnyObj[] = [];
       for (const name of (Array.isArray(a.names) ? a.names : []).slice(0, 10).map(String)) {
-        const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
-        if (!q) continue;
-        const found = parseLeaguePlayers(await y.get<AnyObj>(`/league/${leagueKey}/players;search=${encodeURIComponent(q)};out=percent_owned,ranks,ownership`));
+        const found = await searchPlayers(y, leagueKey, name);
+        if (!found) continue;
         out.push({ query: name, matches: found.slice(0, 5).map((p) => ({ ...toPlayerRef(p, { ranks: true }), owner: p.ownership === "team" ? p.owner_team_key : p.ownership })) });
       }
       return { players: out };
@@ -503,13 +650,7 @@ export const TOOLS: Tool[] = [
         rosters: shared.allRosters,
         // Only the live score: games played are not needed here, so not the 2 extra calls a day that the matchup's read makes.
         matchup: (t: string) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t }, y) as Promise<AnyObj>,
-        search: async (leagueKey: string, name: string) => {
-          // Yahoo's search answers 400 to an apostrophe (checked live Dec 16): search by the name's longest word without one, and
-          // the run keeps only the exact name from what comes back.
-          const words = name.replace(/[^\p{L}\p{N} .'-]/gu, "").split(/\s+/).filter(Boolean);
-          const q = words.some((w) => w.includes("'")) ? [...words].filter((w) => !w.includes("'")).sort((a, b) => b.length - a.length)[0] ?? words.join(" ").replace(/'/g, "") : words.join(" ");
-          return q ? parseLeaguePlayers(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/players;search=${encodeURIComponent(q)}`)) : [];
-        },
+        search: async (leagueKey: string, name: string) => (await searchPlayers(y, leagueKey, name)) ?? [],
       };
       const names = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
       const mv = a.move && typeof a.move === "object" ? a.move as AnyObj : undefined;
@@ -576,6 +717,22 @@ export const TOOLS: Tool[] = [
   },
 ];
 
+/**
+ * Live (Dec 16): one free-agent read in a long run came back 401 while the sign-in was fresh, and the same read worked right
+ * after. The vendored client retries only 999, 429 and 5xx, so a 401 is tried once more here, a second later.
+ */
+export function retry401(y: Getter, waitMs = 1000): Getter {
+  return {
+    async get<T>(path: string): Promise<T> {
+      try { return await y.get<T>(path); } catch (e) {
+        if (!(e instanceof Error) || !/^Yahoo error 401\b/.test(e.message)) throw e;
+        await new Promise((r) => setTimeout(r, waitMs));
+        return y.get<T>(path);
+      }
+    },
+  };
+}
+
 /** Runs a tool: signs in from the saved sign-in when it reads Yahoo, and keeps a refreshed sign-in. */
 export async function runTool(name: string, args: AnyObj, getter?: Getter): Promise<unknown> {
   const tool = TOOLS.find((t) => t.name === name);
@@ -594,7 +751,7 @@ export async function runTool(name: string, args: AnyObj, getter?: Getter): Prom
   }
   const client = new YahooClient({ tokens, clientId: keys?.clientId ?? "site", clientSecret: keys?.clientSecret ?? "" });
   try {
-    return { ...(await tool.run(args ?? {}, client) as AnyObj), attribution: ATTRIBUTION };
+    return { ...(await tool.run(args ?? {}, retry401(client)) as AnyObj), attribution: ATTRIBUTION };
   } finally {
     const t = client.getTokens();
     if (t.access_token !== sign.tokens.access_token || t.refresh_token !== sign.tokens.refresh_token) saveSignIn(t, viaSite ? "site" : "app");
