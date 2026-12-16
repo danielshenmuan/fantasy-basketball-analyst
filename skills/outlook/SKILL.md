@@ -7,9 +7,30 @@ description: Rest-of-season and playoff outlook for head-to-head fantasy basketb
 
 Plays the rest of the season out many times: each remaining week's win chance comes from the same weekly simulation the `matchup` skill uses, then standings and the playoff bracket are applied. A script does all the math. **Never estimate odds yourself.** Read-only: never send adds, drops, trades or lineup changes.
 
-## What you need
+## Yahoo leagues with the plugin's connector: one call (issue #175)
 
-Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order); ask the user only for what cannot be read. On Yahoo with the plugin's Yahoo connector, `yahoo_outlook` returns items 1 and 3 to 5 in one call (record, standings, remaining matchups with each opponent's roster, playoffs) and `yahoo_matchup` the live score:
+When the connector is signed in, this is the first and only route for a Yahoo league (#151). `yahoo_analyze_outlook` with the user's `team_key` reads the record, every team's record, the remaining regular-season matchups with each opponent's roster (positions kept), the playoffs, the live score of the week under way and the NBA schedule, builds the request and runs the calculator itself. It returns `outlook` (the same object as below, under "Read the result"), `record`, `warnings`, `notes` (pass on any that change what a number means) and `read` (what it read). Add `cards: true` when the chat app can draw visuals and show `cards_html.outlook` exactly as written; never save it to a file.
+
+- **Do not read the league and retype it into a request on this route.** Claude never copies a roster, a record or a score, so nothing can be lost on the way, and never estimates or rebuilds a number that already happened.
+- Pass only what the user says: `move` by names (`{add, drop}` or `{give: [...], get: [...]}`; the connector reads each player from Yahoo, with his positions), and `return_dates` (`[{name, return_date}]`) for a player of theirs, or one the move brings in, who is OUT with no return date, after asking once as in item 2 below.
+- No confirmation step before the run: nothing was typed, so there is nothing to check. Show what it read only if the user asks.
+- An answer with `analyzed: false` has no result (league not started, no playoffs, regular season over): say its `note`. A player Yahoo sends without positions stops the run by name: look him up with `yahoo_players` and ask the user only if Yahoo has none. A name in `move` or `return_dates` that is not found stops it with a plain message: ask the user which player they mean.
+
+### How a run goes, with an example
+
+Made-up players and numbers. The user asks: "Will I make the playoffs if I pick up Player X for Player Y?"
+
+1. **Claude makes one call**, with no players and no stats: `yahoo_analyze_outlook({ team_key: "466.l.1001.t.3", move: { add: "Player X", drop: "Player Y" }, cards: true })`. Nothing is read first and nothing is copied afterwards.
+2. **The connector reads Yahoo and the NBA schedule, in code**: the standings (you 33-19-2 in categories), 14 remaining matchups with each opponent's roster and positions, the playoffs (6 teams from Mar 8), this week's live score with tonight's games split out (#140), Player X from Yahoo's player search with his positions, and the schedule to the end of the season (from the data file).
+3. **The calculator runs in the same step** on exactly that data: projected record 160-110-6, playoff chance 74.5%, title 12.1%; this week 61% from the live score; with the move 74.5% → 78.0% (+3.5).
+4. **Claude explains the finished numbers**: the card, then "Playoffs 74.5%, projected 160-110-6. Title 12.1%. Picking up Player X for Player Y: 74.5% → 78.0% (+3.5)."
+5. **What only the user knows** goes into the same call, nothing else: "Player Z is back Dec 21" becomes `return_dates: [{ name: "Player Z", return_date: "2026-12-21" }]`.
+
+The rest of this page describes what the calculator reads, for leagues the connector does not cover (pasted rosters, ESPN, Yahoo without the connector).
+
+## What you need (other routes)
+
+Read these in one pass from the league (follow `../analyst/reading-a-league.md`; try every route in the usual order); ask the user only for what cannot be read. On Yahoo with the connector, use `yahoo_analyze_outlook` above instead (`yahoo_outlook` only lists the raw reads, for a request built by hand):
 
 1. **League settings** (the league card or the `setup` skill): teams, roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`), slots, categories or scoring, **playoff teams, the first playoff week, tiebreaker** and the lineup lock. Send the card's `season_end` and `playoffs` as `league.season_end` and `league.playoffs` too: a week in `remaining` after `season_end` is left out, and `league.playoffs` fills `outlook.playoffs` where it leaves `first_week` or `teams` out.
    **Two-week matchup periods** (NBA Cup knockout week, All-Star week): send the league card's `matchup_periods` as `league.matchup_periods`. Each such period then counts as one matchup with all its games and luck scaled for its length. List each period once in `remaining`, by its first Monday (a second week inside it is left out, and the assumptions say so).
@@ -20,7 +41,7 @@ Read these in one pass from the league (follow `../analyst/reading-a-league.md`;
 5. **Your remaining regular-season matchups** from the schedule page: the Monday of each week and, where the host shows it, that opponent's roster. A week without a roster uses a typical opponent.
 6. **The day-by-day NBA schedule** to the end of the season: `node skills/matchup/scripts/season-days.mjs <today> <last playoff day>` prints `{"days":{...}}`; pass that object as `schedule_days` at the top of the request. Without it, weeks beyond the data file's schedule use an average week of games and are marked `assumed`.
 
-**Before running anything, show the roster, record, standings, remaining opponents and playoff rules and ask the user to confirm.**
+**Before running anything, show the roster, record, standings, remaining opponents and playoff rules and ask the user to confirm** (not after `yahoo_analyze_outlook`, which reads them in code).
 
 ## Run the analysis
 

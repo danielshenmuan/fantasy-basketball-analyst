@@ -15,6 +15,7 @@ import {
   toPlayerRef, type StatusState,
 } from "./map";
 import { AnalysisError, analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
+import { analyzeYahooOutlook } from "./outlook-run";
 import { espnSchedule } from "../schedule";
 import { loadSnapshot } from "../snapshot-load";
 import { fileURLToPath } from "node:url";
@@ -459,8 +460,50 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: "yahoo_analyze_outlook",
+    description: "The whole season outlook in one call, done in code (issue #175): reads the user's record, every team's record, the remaining regular-season matchups with each opponent's roster (positions kept), the playoffs, the live score of the week under way and the NBA schedule, runs the calculator, and returns `outlook` (projected wins, playoff, seed, bye and title chances, each remaining week's win chance). Use it for any Yahoo playoff or outlook question instead of yahoo_outlook plus analyze.mjs. `move` compares a change by names only (add/drop or give/get): every player is read from Yahoo. `return_dates` are what the user says about a player's return. With `cards` true the outlook card comes back as HTML in `cards_html.outlook`: show it exactly as written. A league not started, with no playoffs or with the regular season over returns `analyzed: false` and a plain `note`. A player with no position stops the run and is named. Takes 20 to 90 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      move: s("object", "A change to compare, names only: {add, drop} or {give: [names], get: [names]}.", { properties: { add: { type: "string" }, drop: { type: "string" }, give: { type: "array", items: { type: "string" } }, get: { type: "array", items: { type: "string" } } }, additionalProperties: false }),
+      return_dates: s("array", "[{name, return_date: \"YYYY-MM-DD\"}] when the user says when one of their players (or one the move brings in) is back.", { items: { type: "object" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the outlook card as HTML in cards_html.outlook."),
+      weeks: s("integer", "Simulated weeks per remaining week (default 2000)."),
+      runs: s("integer", "Simulated seasons (default 5000)."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const reads = {
+        league: async (leagueKey: string, t: string) => {
+          const sched = await y.get<AnyObj>(`/team/${assertTeamKey(t)}/matchups`);
+          const { linked } = await leagueOf(y, leagueKey, t, sched);
+          return { league: linked.league as AnyObj, notes: linked.notes, playoffs: { teams: linked.card.playoffs.teams, first_week: linked.card.playoffs.first_week }, remaining: remainingMatchups(sched, t, linked.card.playoffs.start_week) };
+        },
+        standings: async (leagueKey: string) => linkedStandings(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/standings`)),
+        rosters: (leagueKey: string) => allRosters(y, leagueKey),
+        matchup: (t: string) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t }, y) as Promise<AnyObj>,
+        search: async (leagueKey: string, name: string) => {
+          const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
+          return q ? parseLeaguePlayers(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/players;search=${encodeURIComponent(q)}`)) : [];
+        },
+      };
+      const names = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
+      const mv = a.move && typeof a.move === "object" ? a.move as AnyObj : undefined;
+      return analyzeYahooOutlook({
+        team_key: teamKey, league_key: leagueKeyOf(teamKey),
+        ...(mv ? { move: { ...(mv.add ? { add: String(mv.add) } : {}), ...(mv.drop ? { drop: String(mv.drop) } : {}), ...(names(mv.give) ? { give: names(mv.give) } : {}), ...(names(mv.get) ? { get: names(mv.get) } : {}) } } : {}),
+        ...(Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p: AnyObj) => {
+          if (!ymd(p.return_date)) throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {}),
+        ...(a.cards === true ? { cards: true } : {}),
+        ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}), ...(Number.isInteger(a.runs) ? { runs: Number(a.runs) } : {}),
+      }, { reads, ...matchupDeps() });
+    },
+  },
+  {
     name: "yahoo_outlook",
-    description: "Everything the outlook skill reads, in one go: the user's record, every other team's record, the remaining regular-season matchups with each opponent's name and roster, and the playoffs (teams, first week). Send the live score of the current week from yahoo_matchup as outlook.so_far. 5 Yahoo calls.",
+    description: "What the outlook reads, as raw lists, for a request built by hand (pasted or checked by the user): the user's record, every other team's record, the remaining regular-season matchups with each opponent's name and roster, and the playoffs. For the outlook itself use yahoo_analyze_outlook instead. 5 Yahoo calls.",
     inputSchema: obj({ team_key: TEAM }, ["team_key"]),
     yahoo: true,
     async run(a, y) {
