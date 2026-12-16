@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up scoreboard (both sides with full shooting) in Yahoo's shape (no real Yahoo data). Two matchups; team .t.3 is the user's. -->
+<fantasy_content xmlns="http://fantasysports.yahooapis.com/fantasy/v2/base.rng">
+ <league><league_key>466.l.1001</league_key><scoring_type>head</scoring_type>
+  <scoreboard><week>7</week><matchups count="2">
+   <matchup><week>7</week><week_start>2026-11-30</week_start><week_end>2026-12-13</week_end><status>midevent</status>
+    <teams count="2">
+     <team><team_key>466.l.1001.t.3</team_key><name>Test Team A</name>
+      <managers><manager><email>tester@example.com</email></manager></managers>
+      <team_stats><coverage_type>week</coverage_type><week>7</week><stats>
+       <stat><stat_id>9004003</stat_id><value>373/795</value></stat><stat><stat_id>5</stat_id><value>.469</value></stat>
+       <stat><stat_id>9007006</stat_id><value>150/190</value></stat><stat><stat_id>8</stat_id><value>.789</value></stat>
+       <stat><stat_id>10</stat_id><value>101</value></stat><stat><stat_id>12</stat_id><value>997</value></stat>
+       <stat><stat_id>15</stat_id><value>410</value></stat><stat><stat_id>16</stat_id><value>230</value></stat>
+       <stat><stat_id>17</stat_id><value>70</value></stat><stat><stat_id>18</stat_id><value>44</value></stat>
+       <stat><stat_id>19</stat_id><value>120</value></stat>
+      </stats></team_stats>
+      <team_remaining_games><total><remaining_games>18</remaining_games><live_games>1</live_games><completed_games>82</completed_games></total></team_remaining_games>
+      <roster_adds><coverage_type>week</coverage_type><coverage_value>7</coverage_value><value>2</value></roster_adds></team>
+     <team><team_key>466.l.1001.t.7</team_key><name>Test Team G</name>
+      <team_stats><stats>
+       <stat><stat_id>9004003</stat_id><value>350/760</value></stat><stat><stat_id>5</stat_id><value>.461</value></stat>
+       <stat><stat_id>9007006</stat_id><value>140/170</value></stat><stat><stat_id>8</stat_id><value>.824</value></stat>
+       <stat><stat_id>10</stat_id><value>90</value></stat><stat><stat_id>12</stat_id><value>940</value></stat>
+       <stat><stat_id>15</stat_id><value>430</value></stat><stat><stat_id>16</stat_id><value>200</value></stat>
+       <stat><stat_id>17</stat_id><value>66</value></stat><stat><stat_id>18</stat_id><value>50</value></stat>
+       <stat><stat_id>19</stat_id><value>110</value></stat>
+      </stats></team_stats>
+      <team_remaining_games><total><remaining_games>20</remaining_games><live_games>0</live_games><completed_games>90</completed_games></total></team_remaining_games>
+      <roster_adds><coverage_type>week</coverage_type><coverage_value>7</coverage_value><value>0</value></roster_adds></team>
+    </teams></matchup>
+   <matchup><week>7</week><week_start>2026-11-30</week_start><week_end>2026-12-13</week_end><status>midevent</status>
+    <teams count="2">
+     <team><team_key>466.l.1001.t.1</team_key><name>Other One</name><team_stats><stats><stat><stat_id>12</stat_id><value>900</value></stat></stats></team_stats></team>
+     <team><team_key>466.l.1001.t.2</team_key><name>Other Two</name><team_stats><stats><stat><stat_id>12</stat_id><value>800</value></stat></stats></team_stats></team>
+    </teams></matchup>
+  </matchups></scoreboard>
+ </league>
+</fantasy_content>
