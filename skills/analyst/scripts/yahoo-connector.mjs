@@ -14265,6 +14265,168 @@ async function analyzeYahooTeamCheck(a, d) {
   };
 }
 
+// src/yahoo/trade-run.ts
+var norm3 = (s) => s.trim().toLowerCase();
+function refOf3(p) {
+  const r = toPlayerRef(p, { ranks: true });
+  const out = refOf2(p);
+  if (r.rank !== undefined)
+    out.rank = r.rank;
+  if (r.pct_rostered !== undefined)
+    out.pct_rostered = r.pct_rostered;
+  return out;
+}
+function onRoster(typed, roster, snapshot) {
+  const exact = roster.find((r) => norm3(r.name) === norm3(typed));
+  if (exact)
+    return exact;
+  const h = resolvePlayer(typed, snapshot.players);
+  if (h.status !== "matched")
+    return;
+  return roster.find((r) => {
+    const x = resolvePlayer(r.name, snapshot.players);
+    return x.status === "matched" && x.player.id === h.player.id;
+  });
+}
+function namedPartner(partner, teams, myKey) {
+  const others = teams.filter((t) => t.team_key !== myKey);
+  const hit = others.find((t) => t.team_key === partner) ?? others.find((t) => norm3(t.team_name) === norm3(partner));
+  if (hit)
+    return hit;
+  const part = others.filter((t) => norm3(t.team_name).includes(norm3(partner)));
+  if (part.length === 1)
+    return part[0];
+  if (teams.some((t) => t.team_key === partner && t.team_key === myKey))
+    throw new AnalysisError("That is your own team: name the other team in the trade.");
+  throw new AnalysisError(`No single team in this league is called "${partner}". The teams: ${others.map((t) => t.team_name).join(", ")}.`);
+}
+async function analyzeYahooTrade(a, d) {
+  const give = (a.give ?? []).map(String).filter((x) => x.trim()), get = (a.get ?? []).map(String).filter((x) => x.trim());
+  if (!a.search && (!give.length || !get.length))
+    throw new AnalysisError("Name the players the user gives and gets, or set search: true with the other team as partner.");
+  const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
+  const notes = [...leagueNotes];
+  const roto = league.format === "roto";
+  if (roto && a.search)
+    throw new AnalysisError("Trade search is not available in a roto league: name the players to give and get.");
+  const teams = await d.reads.allRosters(a.league_key);
+  const meRaw = teams.find((t) => t.team_key === a.team_key);
+  if (!meRaw || !meRaw.players.length)
+    return { found: true, analyzed: false, note: "Your team has no players on the roster, so there is no trade to analyse. The league may not have drafted yet, or it is inactive this season." };
+  const { snapshot, bundled } = await d.snapshot();
+  let partnerRaw;
+  if (a.partner)
+    partnerRaw = namedPartner(String(a.partner), teams, a.team_key);
+  else if (get.length) {
+    const holders = get.map((n) => teams.filter((t) => t.team_key !== a.team_key && onRoster(n, t.players.map((p) => ({ name: p.name })), snapshot)));
+    const missing = get.filter((_, i) => holders[i].length === 0);
+    if (missing.length) {
+      const unresolved = unresolvedTradeNames({ give: give.map((name) => ({ name })), get: get.map((name) => ({ name })) }, snapshot.players);
+      if (unresolved.length)
+        return { found: true, analyzed: false, trade: { mode: "evaluate", unresolved }, notes };
+      const onMine = missing.filter((n) => onRoster(n, meRaw.players.map((p) => ({ name: p.name })), snapshot));
+      if (onMine.length)
+        throw new AnalysisError(`${onMine.join(", ")} ${onMine.length === 1 ? "is" : "are"} already on your roster: a trade can only bring in players from another team.`);
+      throw new AnalysisError(`${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not on any team in this league (a free agent can be added, not traded for).`);
+    }
+    const keys = new Set(holders.map((h) => h[0].team_key));
+    if (keys.size > 1)
+      throw new AnalysisError(`The players to get are on different teams (${[...new Set(holders.map((h) => h[0].team_name))].join(", ")}): a trade is with one team.`);
+    partnerRaw = holders[0][0];
+  } else
+    throw new AnalysisError("A trade search needs the other team: pass partner (its name or team key).");
+  if (!partnerRaw.players.length)
+    return { found: true, analyzed: false, note: `${partnerRaw.team_name} has no players on the roster, so there is no trade to analyse.` };
+  const partner = partnerRaw;
+  const both = await d.reads.withRanks(a.league_key, [...meRaw.players, ...partner.players]);
+  const ranked = new Map(both.map((p) => [p.player_key, p]));
+  const mine = meRaw.players.map((p) => refOf3(ranked.get(p.player_key) ?? p));
+  const theirs = partner.players.map((p) => refOf3(ranked.get(p.player_key) ?? p));
+  for (const x of a.return_dates ?? []) {
+    const hit = onRoster(x.name, mine, snapshot) ?? onRoster(x.name, theirs, snapshot);
+    if (!hit)
+      throw new AnalysisError(`"${x.name}" is not on your roster or ${partner.team_name}'s.`);
+    hit.return_date = x.return_date;
+  }
+  const pick = (names, roster) => names.map((n) => onRoster(n, roster, snapshot) ?? { name: n });
+  const giveRefs = pick(give, mine), getRefs = pick(get, theirs);
+  const trade = {
+    ...giveRefs.length ? { give: giveRefs } : {},
+    ...getRefs.length ? { get: getRefs } : {},
+    ...a.search ? { search: true } : {},
+    ...a.max_players ? { max_players: a.max_players } : {},
+    ...a.top ? { top: a.top } : {},
+    ...a.punt?.length ? { punt: a.punt } : {},
+    ...a.include_low_confidence ? { include_low_confidence: true } : {},
+    ...a.horizon ? { horizon: a.horizon } : {},
+    ...a.horizon_weeks ? { horizon_weeks: a.horizon_weeks } : {},
+    ...a.weeks ? { weeks: a.weeks } : {}
+  };
+  let request;
+  if (roto) {
+    const totals = await d.reads.rotoTotals(a.league_key);
+    const byKey = new Map(teams.map((t) => [t.team_key, t]));
+    const standings = totals.map((t) => {
+      const r = byKey.get(t.team_key);
+      if (t.team_key === a.team_key)
+        return { team: t.team, me: true, totals: t.totals };
+      return { team: t.team, totals: t.totals, roster: t.team_key === partner.team_key ? theirs : (r?.players ?? []).map(refOf3) };
+    });
+    if (!standings.some((s) => s.me))
+      throw new AnalysisError("Your team is not in this league's standings.");
+    request = {
+      league: { ...league, standings },
+      roster: mine,
+      as_of: d.today,
+      team_name: meRaw.team_name,
+      trade: { ...trade, partner: totals.find((t) => t.team_key === partner.team_key)?.team ?? partner.team_name }
+    };
+  } else {
+    request = {
+      league,
+      roster: mine,
+      as_of: d.today,
+      team_name: meRaw.team_name,
+      trade: { ...trade, other_roster: theirs }
+    };
+  }
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, d.today);
+  return {
+    found: true,
+    partner: partner.team_name,
+    ...trimmed(out, a.cards === true),
+    notes,
+    read: { today: d.today, format: league.format ?? "h2h", your_players: mine.length, partner_players: theirs.length, give: giveRefs.map((r) => r.name), get: getRefs.map((r) => r.name) }
+  };
+}
+function trimmed(out, cards) {
+  const all = trimResult(out);
+  const t = { ...all.trade ?? {} };
+  if (Array.isArray(t.names)) {
+    const odd = t.names.filter((n) => n?.status !== "matched");
+    if (odd.length)
+      t.names = odd;
+    else
+      delete t.names;
+  }
+  if (t.mode === "search" && t.players_basis) {
+    const named = new Set;
+    for (const o of [...t.offers ?? [], ...t.near_misses ?? []])
+      for (const s of [o.give, o.get])
+        if (typeof s === "string")
+          for (const n of s.split(" + "))
+            named.add(n);
+    t.players_basis = Object.fromEntries(Object.entries(t.players_basis).filter(([k]) => named.has(k)));
+  }
+  const res = { analysis: { trade: t, ...all.warnings?.length ? { warnings: all.warnings } : {}, ...all.stale_data ? { stale_data: all.stale_data } : {}, ...all.snapshot ? { snapshot: all.snapshot } : {} } };
+  if (cards) {
+    const c = renderCards(out);
+    if (c.trade)
+      res.cards_html = { trade: c.trade };
+  }
+  return res;
+}
+
 // src/schedule.ts
 var FIX = { WSH: "WAS", NY: "NYK", GS: "GSW", NO: "NOP", SA: "SAS", UTAH: "UTA" };
 var dates = (from, to) => {
@@ -14921,6 +15083,62 @@ var TOOLS = [
         ...Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {},
         ...Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}
       }, { reads, ...runDeps() });
+    }
+  },
+  {
+    name: "yahoo_analyze_trade",
+    description: "The whole trade analysis in one call, done in code (issue #174): reads every roster in the league with positions, IL and injury tags, Yahoo's rank and % rostered for both sides (and in a roto league the standings), finds the other team, builds the calculator's request and runs it. Use it for any Yahoo trade question instead of reading rosters and retyping them into analyze.mjs. Pass only what the user says: `give` and `get` as they named the players (the other team is the one that has every `get` player, or name it in `partner`), `search` true with `partner` for trade ideas (`give` / `get` then name players every offer must include; `max_players` for packages), a stated `punt`, `return_dates`. A name that matches no single player comes back unscored as `trade.unresolved`: ask which player. With `cards` true the trade card comes back as HTML in `cards_html.trade`: show it exactly as written. Takes 5 to 60 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      partner: s("string", "The other team: its name as Yahoo shows it, or its team key. Needed for a search; for an evaluation, found from the get players when left out."),
+      give: s("array", "Players the user gives, as they named them.", { items: { type: "string" } }),
+      get: s("array", "Players the user gets, as they named them.", { items: { type: "string" } }),
+      search: s("boolean", "true: search offers with the partner (give / get then mean players every offer must include)."),
+      max_players: s("integer", "Search: the most players a side may have (1 to 3, default 1)."),
+      top: s("integer", "Search: how many offers (default 5)."),
+      punt: s("array", "Only categories the user has stated they punt.", { items: { type: "string" } }),
+      include_low_confidence: s("boolean", "Search: also offer swaps bringing a player with few games this season (only when the user asks)."),
+      horizon: s("string", '"weeks" only when the user asks about the next few weeks alone; default the rest of the season.', { enum: ["season", "weeks"] }),
+      horizon_weeks: s("integer", "Near-term weeks shown beside the rest of the season (default 2, at most 4)."),
+      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when a player is back.', { items: { type: "object" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the trade card as HTML in cards_html."),
+      weeks: s("integer", "Simulated weeks per score (default 6000).")
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const leagueKey = leagueKeyOf(teamKey);
+      const strs = (x) => Array.isArray(x) ? x.map(String) : undefined;
+      const int = (x) => Number.isInteger(x) && Number(x) > 0 ? Number(x) : undefined;
+      const base = readsFor(y);
+      const reads = {
+        league: base.league,
+        allRosters: base.allRosters,
+        withRanks: (lk, players) => withRanks(y, lk, players),
+        rotoTotals: async (lk) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk)))
+      };
+      const { schedule: _s, ...deps } = runDeps();
+      return analyzeYahooTrade({
+        team_key: teamKey,
+        league_key: leagueKey,
+        ...typeof a.partner === "string" && a.partner.trim() ? { partner: a.partner.trim() } : {},
+        ...strs(a.give) ? { give: strs(a.give) } : {},
+        ...strs(a.get) ? { get: strs(a.get) } : {},
+        ...a.search === true ? { search: true } : {},
+        ...int(a.max_players) ? { max_players: int(a.max_players) } : {},
+        ...int(a.top) ? { top: int(a.top) } : {},
+        ...strs(a.punt) ? { punt: strs(a.punt) } : {},
+        ...a.include_low_confidence === true ? { include_low_confidence: true } : {},
+        ...a.horizon === "weeks" || a.horizon === "season" ? { horizon: a.horizon } : {},
+        ...int(a.horizon_weeks) ? { horizon_weeks: int(a.horizon_weeks) } : {},
+        ...Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p) => {
+          if (!ymd2(p.return_date))
+            throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {},
+        ...a.cards === true ? { cards: true } : {},
+        ...int(a.weeks) ? { weeks: int(a.weeks) } : {}
+      }, { reads, ...deps });
     }
   },
   {
