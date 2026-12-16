@@ -1085,6 +1085,13 @@ function runMatchup(
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, m.lineup_slots, "matchup.lineup_slots");
   const lineupSlots: Slots = slotList ?? slots;
+  // Issue #158: with named slots, a player sent with no positions could only fill UTIL, which turned a 48-game opponent into a 14-game one with no warning. Stop and name them.
+  if (slotList) {
+    const none = (list: PlayerRef[] | undefined) => (list ?? []).filter((r) => r.status !== "IL" && !parsePositions(r.positions)).map((r) => r.name);
+    const you = none(input.roster), them = none(m.opponent);
+    if (you.length || them.length)
+      throw new Error(`positions_missing: the league has named lineup slots, so every active player needs his positions, and none were sent for ${[...(you.length ? [`your roster: ${you.join(", ")}`] : []), ...(them.length ? [`the opponent: ${them.join(", ")}`] : [])].join("; ")}. Without them a player can only fill a UTIL slot and the result is wrong. Read them from the league host (the Yahoo connector sends them) and run again; no result is shown.`);
+  }
   const assumptions: string[] = [];
   // The matchup period (issue #43): an ordinary week, or two NBA weeks merged by the host.
   const mp = matchupPeriod(input, snapshot, m.week_start ?? mondayOf(snapshot.generated_at));

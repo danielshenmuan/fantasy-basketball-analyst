@@ -120,14 +120,18 @@ export function toPlayerRef(p: YahooPlayer, opts: { ranks?: boolean } = {}): Lin
   return out;
 }
 
-/** Every other team's roster, as the team check's `league_rosters` takes it (names, IL, injury tag only: no stats). */
+/** Every other team's roster, as the team check's `league_rosters` takes it (names, positions, slot, IL, injury tag; no stats). Issue #158: positions are kept. */
 export function toLeagueRosters(rosters: { team_key: string; team_name: string; players: YahooPlayer[] }[], myTeamKey: string): LeagueRosterInput[] {
   return rosters
     .filter((t) => t.team_key !== myTeamKey)
     .map((t) => ({
       team: t.team_name,
+      team_key: t.team_key,
       roster: t.players.map((p) => {
         const r: LeagueRosterInput["roster"][number] = { name: p.name };
+        const positions = p.positions.filter((x) => !/^(UTIL|IL\+?|IR\+?|BN|NA)$/i.test(x));
+        if (positions.length) r.positions = positions;
+        if (p.slot) r.slot = p.slot;
         if (isIlSlot(p.slot) && p.status !== "OK") r.status = "IL";
         const tag = injuryTag(p);
         if (tag) r.injury = tag;

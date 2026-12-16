@@ -970,8 +970,6 @@ function resolveSide(list, label, side, ctx) {
     const periodEnd = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const outAsk = r.status !== "IL" && isOutTag(r.injury) ? r.plays === true ? "plays" : r.plays === false ? "out" : "unanswered" : undefined;
     const host = outAsk === "plays" ? { flag: "OUT on the league page: counted as playing (your answer)" } : outAsk === "out" ? { av: { outFrom: windowStart, returnDate: addDays(periodEnd, 1) }, flag: "OUT on the league page: counted out for this matchup (your answer)" } : availabilityFromHost(r.injury, r.return_date, windowStart, rampOf(ctx.ramp), ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : undefined);
-    if (outAsk === "unanswered" && host.flag)
-      host.flag = `${host.flag}. Not confirmed with you`;
     const scenFrom = scen && ctx.weekStart && !scen.out_from && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate !== null && scenarioAvailability(scen, windowStart, ctx.ramp).returnDate > (ctx.weekEnd ?? addDays(ctx.weekStart, 6)) ? ctx.weekStart : windowStart;
     const av = scen ? scenarioAvailability(scen, scenFrom, ctx.ramp) : host.av;
     const teamGames = ctx.gamesFor(e.team);
@@ -8330,6 +8328,12 @@ function runMatchup(input, snapshot, reference, currentSeason, baseline, mineNam
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, m.lineup_slots, "matchup.lineup_slots");
   const lineupSlots = slotList ?? slots;
+  if (slotList) {
+    const none = (list) => (list ?? []).filter((r) => r.status !== "IL" && !parsePositions(r.positions)).map((r) => r.name);
+    const you = none(input.roster), them = none(m.opponent);
+    if (you.length || them.length)
+      throw new Error(`positions_missing: the league has named lineup slots, so every active player needs his positions, and none were sent for ${[...you.length ? [`your roster: ${you.join(", ")}`] : [], ...them.length ? [`the opponent: ${them.join(", ")}`] : []].join("; ")}. Without them a player can only fill a UTIL slot and the result is wrong. Read them from the league host (the Yahoo connector sends them) and run again; no result is shown.`);
+  }
   const assumptions = [];
   const mp = matchupPeriod(input, snapshot, m.week_start ?? mondayOf(snapshot.generated_at));
   const soFarNotes = [], soFarCard = [];

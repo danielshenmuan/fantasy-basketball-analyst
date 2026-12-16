@@ -75,8 +75,9 @@ export interface LeagueRank {
 }
 
 /** A rostered player as read from the league: the host's injury tag and return date when it shows them (issue #117). */
-export interface LeagueRosterPlayer { name: string; status?: string; injury?: string; return_date?: string }
-export interface LeagueRosterInput { team: string; roster: LeagueRosterPlayer[] }
+/** `positions` and `slot` are the host's (issue #158): kept so a team read from this list can be used as a matchup opponent without losing them. */
+export interface LeagueRosterPlayer { name: string; status?: string; injury?: string; return_date?: string; positions?: string | string[]; slot?: string }
+export interface LeagueRosterInput { team: string; team_key?: string; roster: LeagueRosterPlayer[] }
 
 interface P {
   base: PlayerBase; team?: string; value: number;

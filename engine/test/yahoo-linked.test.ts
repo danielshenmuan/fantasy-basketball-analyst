@@ -186,11 +186,11 @@ describe("tools", () => {
     expect(y.calls.length).toBe(2);
   });
 
-  test("league rosters exclude the user's team and carry no stats", async () => {
+  test("league rosters exclude the user's team and carry positions but no stats (#158)", async () => {
     const out = (await runTool("yahoo_league_rosters", { league_key: "466.l.1001", my_team_key: "466.l.1001.t.3" }, yahoo())) as { league_rosters: unknown[] };
     expect(out.league_rosters).toEqual([
-      { team: "Test Team B", roster: [{ name: "Zeta Player", status: "IL", injury: "INJ" }, { name: "Eta Player", injury: "DTD" }] },
-      { team: "Test Team G", roster: [{ name: "Theta Player" }] },
+      { team: "Test Team B", team_key: "466.l.1001.t.4", roster: [{ name: "Zeta Player", positions: ["C"], slot: "IL", status: "IL", injury: "INJ" }, { name: "Eta Player", positions: ["SG"], slot: "SG", injury: "DTD" }] },
+      { team: "Test Team G", team_key: "466.l.1001.t.7", roster: [{ name: "Theta Player", positions: ["SF", "PF"], slot: "BN" }] },
     ]);
   });
 

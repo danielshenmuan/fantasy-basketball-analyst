@@ -248,7 +248,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_league_rosters",
-    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names, IL, injury tag; no stats). Also lists the team keys, for reading one team with yahoo_roster.",
+    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names with positions, IL, injury tag; no stats). Players keep their positions and slot, so a team read here can be an opponent without losing them. Also lists the team keys, for reading one team with yahoo_roster.",
     inputSchema: obj({ league_key: LEAGUE, my_team_key: TEAM }, ["league_key", "my_team_key"]),
     yahoo: true,
     async run(a, y) {
