@@ -4,17 +4,19 @@
  * the games left, builds the calculator's request itself and runs it. Claude passes the question and what only the user knows
  * (scenarios, a lineup, who plays), then explains the result.
  */
-import { analyzeLeague, type AnalyzeInput, type PlayerRef, type Scenario } from "../analyze";
+import type { AnalyzeInput, Scenario } from "../analyze";
 import { renderMatchupCard, type MatchupCard } from "../card";
 import { renderLineupCard, type LineupCard } from "../card-lineup";
 import { renderStreamingCard, type StreamingCard } from "../card-streaming";
 import { finalOf } from "../periodover";
 import type { ScheduleSource } from "../schedule";
 import { resolvePlayer, type Snapshot } from "../snapshot";
-import { markBundled, markStale } from "../stale";
 import type { YahooPlayer } from "./vendor/reader";
 import { isIlSlot } from "./vendor/reader";
-import { playedAny, todayNote, toPlayerRef } from "./map";
+import { playedAny, todayNote } from "./map";
+import { addDays, AnalysisError, applySaid, daysBetween, fillUntaken, finishOut, refOf, runEngine, type RunDeps } from "./run-common";
+
+export { AnalysisError } from "./run-common";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -30,11 +32,8 @@ export interface MatchupReads {
   /** Free agents, one list per sort (a category or "yahoo_rank"). */
   freeAgents(leagueKey: string, sorts: string[]): Promise<{ lists: AnyObj[]; notes: string[] }>;
 }
-export interface MatchupDeps {
+export interface MatchupDeps extends RunDeps {
   reads: MatchupReads;
-  schedule: ScheduleSource;
-  snapshot: () => Promise<{ snapshot: Snapshot; bundled: boolean }>;
-  today: string;
 }
 export interface MatchupArgs {
   team_key: string; league_key: string; week?: number;
@@ -53,49 +52,6 @@ export interface MatchupArgs {
   cards?: boolean;
 }
 
-const addDays = (d: string, n: number) => { const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-const daysBetween = (a: string, b: string): string[] => { const out: string[] = []; for (let d = a; d <= b; d = addDays(d, 1)) out.push(d); return out; };
-
-/** A problem with the request or the league, not with reading Yahoo: the message is shown as it is. */
-export class AnalysisError extends Error {}
-
-/** What the user said about one player: never read from Yahoo, so it comes in by name. */
-export interface Said { name: string; side?: "you" | "opponent"; plays?: boolean; return_date?: string }
-
-/** Puts the user's answers on the rosters as read. A name that is on neither roster stops the run. */
-function applySaid(said: Said[], mine: PlayerRef[], theirs: PlayerRef[], snapshot: Snapshot): void {
-  const idOf = (n: string) => { const h = resolvePlayer(n, snapshot.players); return h.status === "matched" ? h.player.id : null; };
-  for (const x of said) {
-    const id = idOf(x.name);
-    const hit = [...(x.side === "opponent" ? [] : mine), ...(x.side === "you" ? [] : theirs)]
-      .find((p) => p.name.toLowerCase() === x.name.toLowerCase() || (id !== null && idOf(p.name) === id));
-    if (!hit) throw new AnalysisError(`"${x.name}" is not on ${x.side === "you" ? "your roster" : x.side === "opponent" ? "the opponent's roster" : "either roster"}.`);
-    if (x.plays !== undefined) hit.plays = x.plays;
-    if (x.return_date !== undefined) hit.return_date = x.return_date;
-  }
-}
-
-/**
- * Yahoo sends "-/-" for a side that has not taken a shot of that kind yet. When the other side's made/attempted came through,
- * that is 0 of 0, not a missing score: without this the whole live score would be refused.
- */
-function fillUntaken(soFar: { you: Record<string, number>; opponent: Record<string, number> }): typeof soFar {
-  const out = { you: { ...soFar.you }, opponent: { ...soFar.opponent } };
-  for (const [m, a, pct] of [["fgm", "fga", "fg_pct"], ["ftm", "fta", "ft_pct"]] as const)
-    for (const [x, other] of [[out.you, out.opponent], [out.opponent, out.you]] as const)
-      if (x[a] === undefined && x[pct] === undefined && other[a] !== undefined) { x[m] = 0; x[a] = 0; }
-  return out;
-}
-
-/** The calculator's player entry: only what it reads, with the host's positions. */
-function refOf(p: YahooPlayer): PlayerRef {
-  const r = toPlayerRef(p);
-  const out: PlayerRef = { name: r.name };
-  if (r.positions) out.positions = r.positions;
-  if (r.status === "IL") out.status = "IL";
-  if (r.injury) out.injury = r.injury;
-  return out;
-}
 /** Starters on a day: every player in a lineup slot (not bench, not injured list, not NA). */
 const starters = (players: YahooPlayer[]) => players.filter((p) => p.slot && !/^(BN|NA)$/i.test(p.slot) && !isIlSlot(p.slot));
 /** Who starts in which slot, to compare one day's lineup with the next. */
@@ -221,7 +177,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   if (!p.ready) return p.result;
   const { request, notes, snapshot, bundled, m, weekly_add_limit, daily, from, end, read } = p;
   const today = d.today;
-  const run = () => { try { return analyzeLeague(request, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); } };
+  const run = () => runEngine(request, snapshot);
   let out = run();
   // Streaming: the free-agent lists are sorted by the categories the first run finds still open (issue #48), then it runs again.
   if (a.streaming && daily && from <= end) {
@@ -236,8 +192,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
     };
     out = run();
   } else if (a.streaming && !daily) notes.push("This league sets lineups weekly, so there is no day-by-day streaming plan.");
-  markStale(out as never, snapshot, today);
-  if (bundled) markBundled(out as never, snapshot);
+  finishOut(out, snapshot, bundled, today);
 
   // Cards come back as HTML in the answer, never as files: Yahoo's terms do not allow storing its data. The card data itself and
   // the team check's blocks are left out, so the answer stays small enough for a chat app.

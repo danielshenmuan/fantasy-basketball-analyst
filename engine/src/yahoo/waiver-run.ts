@@ -4,17 +4,13 @@
  * Claude passes only what the user says (targets, a stated punt, players they are thinking of adding, who is out) and explains
  * the finished result. No roster or list goes through the model.
  */
-import { analyzeLeague, type AnalyzeInput, type PlayerRef, type WaiverInput } from "../analyze";
+import type { AnalyzeInput, PlayerRef, WaiverInput } from "../analyze";
 import { categoryCode } from "../anycat";
-import { renderWaiverCard, type WaiverCard } from "../card-waiver";
-import { renderRotoWaiverCard, type RotoWaiverCard } from "../card-roto";
-import { renderStreamingCard, type StreamingCard } from "../card-streaming";
 import { parsePositions } from "../lineup";
 import type { RotoStandingInput } from "../analyzeRoto";
-import { markBundled, markStale } from "../stale";
-import { AnalysisError, prepareYahooMatchup, type MatchupDeps, type MatchupReads } from "./matchup-run";
+import { prepareYahooMatchup, type MatchupDeps, type MatchupReads } from "./matchup-run";
+import { AnalysisError, finishOut, refOf, renderCards, runEngine } from "./run-common";
 import type { YahooPlayer } from "./vendor/reader";
-import { toPlayerRef } from "./map";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -57,16 +53,6 @@ function positionsCheck(league: AnyObj, roster: PlayerRef[], candidates: { name:
   if (you.length || fa.length) throw new AnalysisError(`positions_missing: the league has named lineup slots, and Yahoo sent no positions for ${[
     ...(you.length ? [`your roster: ${you.join(", ")}`] : []), ...(fa.length ? [`free agents: ${fa.join(", ")}`] : []),
   ].join("; ")}. Without them a player can only fill a UTIL slot and the result would be wrong, so nothing was run.`);
-}
-
-/** The calculator's player entry: only what it reads. */
-function refOf(p: YahooPlayer): PlayerRef {
-  const r = toPlayerRef(p);
-  const out: PlayerRef = { name: r.name };
-  if (r.positions) out.positions = r.positions;
-  if (r.status === "IL") out.status = "IL";
-  if (r.injury) out.injury = r.injury;
-  return out;
 }
 
 /** The sorts to read: the categories still open in the matchup (all of the league's without one), then Yahoo's rank. */
@@ -129,11 +115,9 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     const used = prepared.m.games?.you?.adds_used;
     if (typeof weekly_add_limit === "number" && used !== undefined) adds_left = Math.max(0, weekly_add_limit - used);
     // First run: which categories are still open this matchup (issue #48 sorts the lists by them).
-    try {
-      const first = analyzeLeague(request, snapshot) as AnyObj;
-      const cats = (first.matchup?.category_status?.categories ?? []) as { category: string; status: string }[];
-      if (cats.length) open = cats.filter((c) => c.status !== "decided").map((c) => c.category);
-    } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); }
+    const first = runEngine(request, snapshot);
+    const cats = (first.matchup?.category_status?.categories ?? []) as { category: string; status: string }[];
+    if (cats.length) open = cats.filter((c) => c.status !== "decided").map((c) => c.category);
   } else {
     if (prepared && !prepared.ready) {
       const r = prepared.result;
@@ -175,16 +159,10 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     ...(a.rank_by ? { rank_by: a.rank_by } : {}), ...(a.weeks ? { weeks: a.weeks } : {}),
   };
   request.waiver = waiver;
-  let out: AnyObj;
-  try { out = analyzeLeague(request, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); }
-  markStale(out as never, snapshot, today);
-  if (bundled) markBundled(out as never, snapshot);
-
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
   const w = (out.waiver ?? {}) as AnyObj;
-  const cards: Record<string, string> = a.cards ? {
-    ...(w.card ? { waiver: roto ? renderRotoWaiverCard(w.card as RotoWaiverCard) : renderWaiverCard(w.card as WaiverCard) } : {}),
-    ...(w.streaming_card ? { streaming: renderStreamingCard(w.streaming_card as StreamingCard) } : {}),
-  } : {};
+  // Only the waiver's own cards: the matchup run alongside it is context, its cards belong to the matchup skill.
+  const cards = a.cards ? renderCards({ waiver: w }) : {};
   const status = out.matchup?.category_status;
   return {
     found: true,
