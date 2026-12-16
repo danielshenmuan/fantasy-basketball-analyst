@@ -101,27 +101,40 @@ const starters = (players: YahooPlayer[]) => players.filter((p) => p.slot && !/^
 /** Who starts in which slot, to compare one day's lineup with the next. */
 const lineupOf = (players: YahooPlayer[]) => starters(players).map((p) => `${p.player_key}:${p.slot}`).sort().join("|");
 
-export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promise<AnyObj> {
+/** A matchup's request built from Yahoo, ready to run; or, when there is nothing to simulate, the answer itself. */
+export type PreparedMatchup =
+  | { ready: false; result: AnyObj }
+  | {
+    ready: true; request: AnalyzeInput; notes: string[]; snapshot: Snapshot; bundled: boolean; m: AnyObj; league: AnyObj;
+    weekly_add_limit?: number | null; daily: boolean; from: string; end: string; read: AnyObj;
+  };
+
+/**
+ * Issue #173: everything up to the calculator, shared by the matchup and the waiver (whose moves get this matchup's number from
+ * the same live score, real opponent and daily lineups, #68). Reads Yahoo and the schedule, builds the request; runs nothing.
+ */
+export async function prepareYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promise<PreparedMatchup> {
+  const done = (result: AnyObj): PreparedMatchup => ({ ready: false, result });
   const today = d.today;
   const { league, notes: leagueNotes, weekly_add_limit } = await d.reads.league(a.league_key, a.team_key);
   if (league.format === "roto") throw new AnalysisError("This is a roto league: it has no weekly matchup. Use the team check instead.");
   const m = await d.reads.matchup(a.team_key, a.week);
-  if (!m.found) return m;
+  if (!m.found) return done(m);
   if (m.so_far) m.so_far = fillUntaken(m.so_far);
   // yahoo_matchup's advice on which live score to use is for requests built by hand: here the score is already chosen.
   const notes: string[] = (m.notes ?? []).filter((n: string) => n !== todayNote(today));
   const oppKey: string | undefined = m.opponent_team_key;
-  if (!oppKey) return { found: true, note: "Yahoo names no opponent for this matchup, so there is nothing to analyse.", ...m };
+  if (!oppKey) return done({ found: true, note: "Yahoo names no opponent for this matchup, so there is nothing to analyse.", ...m });
   notes.push(...leagueNotes);
   // A finished matchup: the final is the categories won and lost on the score as it stands, with nothing to simulate.
-  if (m.period_end && m.period_end < today) return { found: true, over: true, week: m.week, week_start: m.week_start, period_end: m.period_end, opponent_name: m.opponent_name,
-    ...(m.so_far ? { final: finalOf({ league, roster: [], matchup: { so_far: m.so_far } } as unknown as AnalyzeInput) } : {}), so_far: m.so_far, games: m.games, notes: [...notes, "This matchup period is over: the live score is the final score."] };
+  if (m.period_end && m.period_end < today) return done({ found: true, over: true, week: m.week, week_start: m.week_start, period_end: m.period_end, opponent_name: m.opponent_name,
+    ...(m.so_far ? { final: finalOf({ league, roster: [], matchup: { so_far: m.so_far } } as unknown as AnalyzeInput) } : {}), so_far: m.so_far, games: m.games, notes: [...notes, "This matchup period is over: the live score is the final score."] });
 
   const [me, opp] = [await d.reads.roster(a.team_key), await d.reads.roster(oppKey)];
-  if (!me.players.length || !opp.players.length) return {
+  if (!me.players.length || !opp.players.length) return done({
     found: true, analyzed: false, week: m.week, opponent_name: m.opponent_name,
     note: `${me.players.length ? "The opponent has" : opp.players.length ? "Your team has" : "Both teams have"} no players on the roster, so there is no matchup to analyse. The league may not have drafted yet, or it is inactive this season.`,
-  };
+  });
 
   // Games left, and what to do about today's games (issue #140).
   let from = m.week_start && m.week_start > today ? m.week_start : today;
@@ -197,7 +210,17 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
     ...(a.availability ? { availability: a.availability } : {}),
     team_name: me.team_name,
   } as AnalyzeInput;
+  const read = { today, week: m.week, period: [m.week_start, m.period_end], counted_from: from, today_state: gl.today?.state ?? null,
+    live_score: soFar ? (beforeToday ? "so_far_before_today" : "so_far") : "none",
+    set_lineup_days: { you: setMine.length, opponent: setOpp.length }, days_not_set: unset };
+  return { ready: true, request, notes, snapshot, bundled, m, league, weekly_add_limit, daily, from, end, read };
+}
 
+export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promise<AnyObj> {
+  const p = await prepareYahooMatchup(a, d);
+  if (!p.ready) return p.result;
+  const { request, notes, snapshot, bundled, m, weekly_add_limit, daily, from, end, read } = p;
+  const today = d.today;
   const run = () => { try { return analyzeLeague(request, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); } };
   let out = run();
   // Streaming: the free-agent lists are sorted by the categories the first run finds still open (issue #48), then it runs again.
@@ -229,8 +252,6 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   const analysis: AnyObj = { ...rest, matchup: a.cards ? shown : mo };
   return {
     found: true, so_far: m.so_far, games: m.games, analysis, ...(a.cards ? { cards_html: cards } : {}), notes,
-    read: { today, week: m.week, period: [m.week_start, m.period_end], counted_from: from, today_state: gl.today?.state ?? null,
-      live_score: soFar ? (beforeToday ? "so_far_before_today" : "so_far") : "none",
-      set_lineup_days: { you: setMine.length, opponent: setOpp.length }, days_not_set: unset },
+    read,
   };
 }

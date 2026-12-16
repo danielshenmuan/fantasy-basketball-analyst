@@ -15,6 +15,7 @@ import {
   toPlayerRef, type StatusState,
 } from "./map";
 import { AnalysisError, analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
+import { analyzeYahooWaiver, MAX_CONSIDER } from "./waiver-run";
 import { espnSchedule } from "../schedule";
 import { loadSnapshot } from "../snapshot-load";
 import { fileURLToPath } from "node:url";
@@ -402,6 +403,63 @@ export const TOOLS: Tool[] = [
         ...(Array.isArray(a.start) ? { start: a.start } : {}), ...(Array.isArray(a.bench) ? { bench: a.bench } : {}),
         ...(Array.isArray(a.targets) ? { targets: a.targets.map(String) } : {}), ...(Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
+      }, { reads, ...matchupDeps() });
+    },
+  },
+  {
+    name: "yahoo_analyze_waiver",
+    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Takes 20 to 60 seconds (1 Yahoo call a second).",
+    inputSchema: obj({
+      team_key: TEAM,
+      targets: s("array", "Categories the user says they are going for.", { items: { type: "string" } }),
+      punt: s("array", "Categories the user has STATED they punt (never suggest one).", { items: { type: "string" } }),
+      consider: s("array", `Players the user is thinking of adding, by name (at most ${MAX_CONSIDER}).`, { items: { type: "string" }, maxItems: MAX_CONSIDER }),
+      availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
+      window: s("string", "What the free-agent lists are sorted over: last7 (default, the 7 days through yesterday), last30 or season.", { enum: ["last7", "last30", "season"] }),
+      horizon_weeks: s("integer", "Weeks the moves are scored over, this week first (default 2, at most 4)."),
+      rank_by: s("string", "\"this_matchup\" when the user asks about this matchup only.", { enum: ["horizon", "this_matchup"] }),
+      top: s("integer", "How many moves to return (default 8)."),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html."),
+      weeks: s("integer", "Simulated weeks (default 10000)."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const leagueKey = leagueKeyOf(teamKey);
+      const window: Window = a.window in WINDOWS ? a.window : "last7";
+      const reads = {
+        matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
+        roster: (t: string, date?: string) => roster(y, t, date),
+        rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
+        league: async (lk: string, t: string) => { const l = await leagueOf(y, lk, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit }; },
+        // Waivers include players on waivers (a claim is a move); the streaming plan reads free agents only.
+        freeAgents: (lk: string, sorts: string[]) => freeAgentLists(y, lk, sorts, window, "A"),
+        allRosters: (lk: string) => allRosters(y, lk),
+        rotoTotals: async (lk: string) => {
+          const parsed = await y.get<AnyObj>(`/league/${assertLeagueKey(lk)}/standings`);
+          return rotoTotals(parsed, scoredCategories(await y.get<AnyObj>(`/league/${assertLeagueKey(lk)}/settings`)));
+        },
+        search: async (lk: string, name: string) => {
+          const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
+          if (!q) return [];
+          const found = parseLeaguePlayers(await y.get<AnyObj>(`/league/${assertLeagueKey(lk)}/players;search=${encodeURIComponent(q)};out=percent_owned,ranks,ownership`));
+          return found.slice(0, 5).map((p) => {
+            const r = toPlayerRef(p);
+            return { name: p.name, ...(r.positions ? { positions: r.positions } : {}), ...(r.injury ? { injury: r.injury } : {}), ...(p.ownership === "waivers" ? { on_waivers: true } : {}),
+              owner: p.ownership === "team" ? (p.owner_team_key ?? "team") : null };
+          });
+        },
+      };
+      const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
+      return analyzeYahooWaiver({
+        team_key: teamKey, league_key: leagueKey, window,
+        ...(list(a.targets) ? { targets: list(a.targets) } : {}), ...(list(a.punt) ? { punt: list(a.punt) } : {}),
+        ...(list(a.consider) ? { consider: list(a.consider) } : {}),
+        ...(a.availability && typeof a.availability === "object" ? { availability: a.availability } : {}),
+        ...(Number.isInteger(a.horizon_weeks) ? { horizon_weeks: Number(a.horizon_weeks) } : {}),
+        ...(a.rank_by === "this_matchup" || a.rank_by === "horizon" ? { rank_by: a.rank_by } : {}),
+        ...(Number.isInteger(a.top) ? { top: Number(a.top) } : {}), ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
+        ...(a.cards === true ? { cards: true } : {}),
       }, { reads, ...matchupDeps() });
     },
   },
