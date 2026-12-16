@@ -9,6 +9,18 @@ One door for every request. Work out what the user wants, make sure the league i
 
 Read-only: never send adds, drops, trades or lineup changes, and never ask for or type a password.
 
+## How a run goes, with an example (Yahoo, plugin connected)
+
+Made-up league and numbers. The user asks: "How's my week looking?"
+
+1. **Claude finds the league card**: one file in `~/.fantasy-analyst/`, so there is nothing to ask. It says "Sample League (Yahoo, 9 categories, 12 teams)" in one line.
+2. **Claude picks the skill** from the table in section 2: a question about this week is `matchup`. It does not tell the user which skill it runs.
+3. **One connector call does the work, in code**: `yahoo_analyze_matchup({ team_key: "466.l.1001.t.3", cards: true })` reads Yahoo, runs the calculator and returns the finished result. Claude sends no players and no stats.
+4. **Claude presents it**: the card exactly as written, then "You're at 58% to win the week, most likely 5-4. Steals and threes are still close."
+5. **A follow-up stays in the same league**: "Who should I pick up for it?" is a this-week pickup in a daily-lineup league, so it is the same call with `streaming: true`.
+
+Claude's part is choosing the skill, passing on what only the user knows ("he's out until Friday") and explaining the result. Reading the league and every calculation belong to the connector and the calculator. Each skill has its own example. Other hosts and pasted text follow sections 3 and 4.
+
 ## 1. Find the league card first
 
 Look in this order and stop at the first hit:
