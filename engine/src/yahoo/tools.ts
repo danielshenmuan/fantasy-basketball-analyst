@@ -15,6 +15,7 @@ import {
   toPlayerRef, type StatusState,
 } from "./map";
 import { AnalysisError, analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
+import { analyzeYahooTrade } from "./trade-run";
 import { espnSchedule } from "../schedule";
 import { loadSnapshot } from "../snapshot-load";
 import { fileURLToPath } from "node:url";
@@ -403,6 +404,53 @@ export const TOOLS: Tool[] = [
         ...(Array.isArray(a.targets) ? { targets: a.targets.map(String) } : {}), ...(Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
       }, { reads, ...matchupDeps() });
+    },
+  },
+  {
+    name: "yahoo_analyze_trade",
+    description: "The whole trade analysis in one call, done in code (issue #174): reads every roster in the league with positions, IL and injury tags, Yahoo's rank and % rostered for both sides (and in a roto league the standings), finds the other team, builds the calculator's request and runs it. Use it for any Yahoo trade question instead of reading rosters and retyping them into analyze.mjs. Pass only what the user says: `give` and `get` as they named the players (the other team is the one that has every `get` player, or name it in `partner`), `search` true with `partner` for trade ideas (`give` / `get` then name players every offer must include; `max_players` for packages), a stated `punt`, `return_dates`. A name that matches no single player comes back unscored as `trade.unresolved`: ask which player. With `cards` true the trade card comes back as HTML in `cards_html.trade`: show it exactly as written. Takes 5 to 60 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      partner: s("string", "The other team: its name as Yahoo shows it, or its team key. Needed for a search; for an evaluation, found from the get players when left out."),
+      give: s("array", "Players the user gives, as they named them.", { items: { type: "string" } }),
+      get: s("array", "Players the user gets, as they named them.", { items: { type: "string" } }),
+      search: s("boolean", "true: search offers with the partner (give / get then mean players every offer must include)."),
+      max_players: s("integer", "Search: the most players a side may have (1 to 3, default 1)."),
+      top: s("integer", "Search: how many offers (default 5)."),
+      punt: s("array", "Only categories the user has stated they punt.", { items: { type: "string" } }),
+      include_low_confidence: s("boolean", "Search: also offer swaps bringing a player with few games this season (only when the user asks)."),
+      horizon: s("string", "\"weeks\" only when the user asks about the next few weeks alone; default the rest of the season.", { enum: ["season", "weeks"] }),
+      horizon_weeks: s("integer", "Near-term weeks shown beside the rest of the season (default 2, at most 4)."),
+      return_dates: s("array", "[{name, return_date: \"YYYY-MM-DD\"}] when the user says when a player is back.", { items: { type: "object" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the trade card as HTML in cards_html."),
+      weeks: s("integer", "Simulated weeks per score (default 6000)."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const leagueKey = leagueKeyOf(teamKey);
+      const strs = (x: unknown) => (Array.isArray(x) ? x.map(String) : undefined);
+      const int = (x: unknown) => (Number.isInteger(x) && Number(x) > 0 ? Number(x) : undefined);
+      const reads = {
+        league: async (lk: string, t: string) => { const l = await leagueOf(y, lk, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes }; },
+        allRosters: (lk: string) => allRosters(y, lk),
+        withRanks: (lk: string, players: YahooPlayer[]) => withRanks(y, lk, players),
+        rotoTotals: async (lk: string) => rotoTotals(await y.get<AnyObj>(`/league/${assertLeagueKey(lk)}/standings`), scoredCategories(await y.get<AnyObj>(`/league/${assertLeagueKey(lk)}/settings`))),
+      };
+      const { schedule: _s, ...deps } = matchupDeps();
+      return analyzeYahooTrade({
+        team_key: teamKey, league_key: leagueKey,
+        ...(typeof a.partner === "string" && a.partner.trim() ? { partner: a.partner.trim() } : {}),
+        ...(strs(a.give) ? { give: strs(a.give) } : {}), ...(strs(a.get) ? { get: strs(a.get) } : {}),
+        ...(a.search === true ? { search: true } : {}), ...(int(a.max_players) ? { max_players: int(a.max_players) } : {}), ...(int(a.top) ? { top: int(a.top) } : {}),
+        ...(strs(a.punt) ? { punt: strs(a.punt) } : {}), ...(a.include_low_confidence === true ? { include_low_confidence: true } : {}),
+        ...(a.horizon === "weeks" || a.horizon === "season" ? { horizon: a.horizon } : {}), ...(int(a.horizon_weeks) ? { horizon_weeks: int(a.horizon_weeks) } : {}),
+        ...(Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p: AnyObj) => {
+          if (!ymd(p.return_date)) throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {}),
+        ...(a.cards === true ? { cards: true } : {}), ...(int(a.weeks) ? { weeks: int(a.weeks) } : {}),
+      }, { reads, ...deps });
     },
   },
   {
