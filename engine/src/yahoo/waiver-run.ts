@@ -45,10 +45,11 @@ export interface WaiverArgs {
 export const MAX_CONSIDER = 5;
 const POINTS_SORTS = 3;
 /**
- * Live check (Dec 16): 58 candidates and every open category took 48 to 83 seconds, past what a chat app waits for one tool.
- * The one call reads at most this many category lists and simulates at most POOL_ONE_CALL candidates (the named ones always).
+ * Live checks (Dec 16): 58 candidates measured in full took 48 to 83 seconds, past what a chat app waits for one tool; cutting
+ * the pool to 30 by list order lost the best pickup in two leagues. So every candidate is screened on a shorter run and only
+ * the best SCREEN_TO are measured in full (`waiver.screen_to`).
  */
-export const MAX_CATEGORY_SORTS = 6, POOL_ONE_CALL = 30;
+export const MAX_CATEGORY_SORTS = 8, SCREEN_TO = 30;
 
 /** The positions check, before anything runs (#158): with named slots, every active player and candidate needs his positions. */
 function positionsCheck(league: AnyObj, roster: PlayerRef[], candidates: { name: string; positions?: unknown }[]): void {
@@ -82,7 +83,8 @@ async function considered(d: WaiverDeps, leagueKey: string, names: string[], not
   const players: AnyObj[] = [];
   for (const name of names) {
     const hits = await d.reads.search(leagueKey, name);
-    const exact = hits.filter((h) => h.name.toLowerCase() === name.trim().toLowerCase());
+    const norm = (x: string) => x.replace(/['\u2019\u2018`\u00b4]/g, "").trim().toLowerCase();
+    const exact = hits.filter((h) => norm(h.name) === norm(name));
     const pick = exact.length === 1 ? exact : hits;
     if (pick.length === 0) throw new AnalysisError(`names: Yahoo finds no player called "${name}". Ask the user who they meant.`);
     if (pick.length > 1) throw new AnalysisError(`names: "${name}" could be ${pick.slice(0, 5).map((h) => h.name).join(" or ")}. Ask the user which one.`);
@@ -173,7 +175,7 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     ...(a.targets?.length ? { targets: a.targets } : {}), ...(a.punt?.length ? { punt: a.punt } : {}),
     ...(a.horizon_weeks ? { horizon_weeks: a.horizon_weeks } : {}), ...(a.top ? { top: a.top } : {}),
     ...(a.rank_by ? { rank_by: a.rank_by } : {}), ...(a.weeks ? { weeks: a.weeks } : {}),
-    pool_cap: POOL_ONE_CALL,
+    screen_to: SCREEN_TO,
   };
   request.waiver = waiver;
   const out = finishOut(calc(request, snapshot), snapshot, bundled, today);

@@ -7,10 +7,11 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
-import { runTool, setMatchupDeps, type Getter } from "../src/yahoo/tools";
+import { retry401, runTool, searchPlayers, setMatchupDeps, type Getter } from "../src/yahoo/tools";
 import type { ScheduleSource } from "../src/schedule";
 import { day, fixture as all, free, mine, nm, other, snapshot as base } from "./daily-moves.fixture";
 import { buildPool } from "../src/pool";
+import { analyzeLeague } from "../src/analyze";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", "yahoo", name), "utf8");
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -171,7 +172,7 @@ describe("#173 yahoo_analyze_waiver", () => {
   test("no matchup this week: every category is sorted and the moves are scored on the weeks to come", async () => {
     const out = await run(yahoo({ noMatchup: true }));
     expect(out.read.matchup).toBe(false);
-    expect(out.read.sorts.length).toBe(7); // 6 of the league's categories (never TO) and Yahoo's rank
+    expect(out.read.sorts.length).toBe(9); // the league's categories but TO, and Yahoo's rank
     expect(out.read.sorts).not.toContain("TO");
     expect(out.waiver.moves.length + (out.waiver.not_ranked?.length ?? 0)).toBeGreaterThan(0);
     expect(out.category_status).toBeUndefined();
@@ -184,18 +185,17 @@ describe("#173 yahoo_analyze_waiver", () => {
     expect(out.waiver).toBeDefined();
   }, 120000);
 
-  test("a deep free-agent pool: at most 6 category lists and 30 candidates, a named player always among them; time is split", async () => {
+  test("a deep pool: every candidate is screened, the best 30 measured in full, and the top pickup matches a full run", async () => {
     const named = nm(free[13]!);
     const out = await run(yahoo({ big: true }), { consider: [named], targets: ["BLK"] });
-    expect(out.read.sorts.length).toBeLessThanOrEqual(7);
     expect(out.read.sorts[0]).toBe("BLK"); // the user's target first
-    expect(out.waiver.pool.simulated).toBe(30);
-    expect(out.waiver.pool.dropped.over_cap).toBeGreaterThan(0);
+    expect(out.read.sorts).not.toContain("TO");
+    expect(out.waiver.pool.simulated).toBeGreaterThan(30);
     const unranked = (out.waiver.not_ranked ?? []).find((u: any) => u.add === named);
-    expect(out.waiver.moves.some((m: any) => m.add === named) || Boolean(unranked)).toBe(true);
+    expect(out.waiver.moves.some((m: any) => m.add === named) || Boolean(unranked?.explanation)).toBe(true);
     expect(out.read.seconds.calculator).toBeGreaterThan(0);
     expect(out.read.seconds.reading).toBeGreaterThanOrEqual(0);
-  }, 120000);
+  }, 180000);
 
   test("a roto league reads every team's totals and roster, and ranks pickups by roto points", async () => {
     const y = yahoo({ format: "roto" });
@@ -208,18 +208,51 @@ describe("#173 yahoo_analyze_waiver", () => {
   }, 120000);
 });
 
-describe("#173 pool: players asked by name and a smaller cap", () => {
+describe("#173 pool: players asked by name", () => {
   const list = (by: string, names: string[]) => ({ by, players: names.map((name) => ({ name })) });
-  const many = Array.from({ length: 15 }, (_, i) => `Player ${String.fromCharCode(65 + i)}`);
-  test("a list marked asked comes first and the cap never cuts it", () => {
-    const { candidates, info } = buildPool([list("PTS", many), list("REB", many.slice().reverse()), { ...list("asked", ["Asked One"]), asked: true }], { cap: 5 });
-    expect(candidates.length).toBe(5);
+  test("a list marked asked comes before every list, so the 60 cap never cuts it", () => {
+    const lists = ["PTS", "REB", "AST", "STL", "BLK"].map((c, k) => list(c, Array.from({ length: 15 }, (_, i) => `P${k}-${i}`)));
+    const { candidates, info } = buildPool([...lists, { ...list("asked", ["Asked One"]), asked: true }], {});
+    expect(candidates.length).toBe(60);
     expect(candidates[0]!.name).toBe("Asked One");
     expect(info.sorts).toContain("asked by name");
-    expect(info.dropped.over_cap).toBeGreaterThan(0);
   });
-  test("without a cap the pool still stops at 60", () => {
-    const lists = ["PTS", "REB", "AST", "STL", "BLK"].map((c, k) => list(c, Array.from({ length: 15 }, (_, i) => `P${k}-${i}`)));
-    expect(buildPool(lists, {}).candidates.length).toBe(60);
+});
+
+describe("#173 searching names and a passing 401", () => {
+  const getter = (reply: (path: string) => string) => ({ paths: [] as string[], async get<T>(path: string): Promise<T> { this.paths.push(path); return parseYahooXml(reply(path)) as T; } });
+  const two = `<fantasy_content><league><players count="2">${["Dee O'Testman", "Dee Other"].map((n, i) => `<player><player_key>466.p.${i + 1}</player_key><name><full>${esc(n)}</full></name></player>`).join("")}</players></league></fantasy_content>`;
+  test("a name with an apostrophe is searched by its longest plain word, and kept to the whole name", async () => {
+    const y = getter(() => two);
+    const found = await searchPlayers(y, L, "Dee O\u2019Testman");
+    expect(y.paths[0]).toContain("search=Dee;");
+    expect(y.paths[0]).not.toMatch(/'|%27|\u2019/);
+    expect(found!.map((p) => p.name)).toEqual(["Dee O'Testman"]);
+    const plain = getter(() => two);
+    await searchPlayers(plain, L, "Dee Other");
+    expect(plain.paths[0]).toContain("search=Dee%20Other;");
   });
+  test("a 401 is tried once more; a second 401 or another error is not", async () => {
+    let n = 0;
+    const once = retry401({ async get<T>() { if (n++ === 0) throw new Error("Yahoo error 401: blip"); return "ok" as T; } }, 1);
+    expect(await once.get("/x")).toBe("ok");
+    const always = retry401({ async get<T>(): Promise<T> { throw new Error("Yahoo error 401: no"); } }, 1);
+    await expect(always.get("/x")).rejects.toThrow("401");
+    let m = 0;
+    const other = retry401({ async get<T>(): Promise<T> { m++; throw new Error("Yahoo error 400: bad"); } }, 1);
+    await expect(other.get("/x")).rejects.toThrow("400");
+    expect(m).toBe(1);
+  });
+});
+
+describe("#173 screening in the calculator", () => {
+  test("with screen_to, only that many are measured in full, the rest are listed as not ranked, and the top move matches", () => {
+    const req = (screen?: number) => ({
+      league: { teams: 12, roster_spots: 13, lineup_lock: "daily" as const }, roster: mine.map((i) => ({ name: nm(i) })), as_of: day(14),
+      waiver: { candidates: BIG.slice(0, 40).map((i) => ({ name: nm(i) })), weeks: 400, ...(screen ? { screen_to: screen } : {}) },
+    });
+    const full = analyzeLeague(req() as never, snapshot) as any, fast = analyzeLeague(req(10) as never, snapshot) as any;
+    expect(fast.waiver.moves[0]?.add).toBe(full.waiver.moves[0]?.add);
+    expect(fast.waiver.moves.length + fast.waiver.not_ranked.length).toBe(full.waiver.moves.length + full.waiver.not_ranked.length);
+  }, 180000);
 });

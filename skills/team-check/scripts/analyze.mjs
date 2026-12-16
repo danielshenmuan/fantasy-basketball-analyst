@@ -2909,7 +2909,6 @@ function parseTargets(targets, codes) {
   return [...new Set(targets.map((t) => categoryCode(t)))];
 }
 function buildPool(lists, o) {
-  const cap = Math.max(1, Math.min(POOL_CAP, Math.floor(o.cap ?? POOL_CAP)));
   if (!Array.isArray(lists) || lists.length === 0)
     throw new Error("candidate_lists must list at least one sorted free-agent list");
   const targets = new Set(o.targets ?? []);
@@ -2954,8 +2953,8 @@ function buildPool(lists, o) {
     kept.push({ ...x, g: g ?? 0 });
   }
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
-  dropped.over_cap = Math.max(0, kept.length - cap);
-  const candidates = kept.slice(0, cap).map((x) => x.c);
+  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
+  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
 }
@@ -3627,8 +3626,6 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
   const drops = [...droppable, ...(env.openSpots ?? 0) > 0 ? [null] : []];
   const without = (drop) => drop ? roster.filter((p) => p.id !== drop.id) : roster;
-  const unranked = [];
-  const dropOnlyQuick = new Map;
   const dropEnv = (drop) => drop && env.rosterSpots !== undefined && roster.length <= env.rosterSpots ? { ...env, rosterSpots: env.rosterSpots - 1 } : env;
   const dropOnlyScore = (drop, weeks, cache) => {
     const k = drop ? drop.id : 0;
@@ -3637,37 +3634,49 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
     return cache.get(k);
   };
   const dropOnlyAt = (drop, weeks, cache) => objective(dropOnlyScore(drop, weeks, cache));
-  const picks = [];
-  for (const add of candidates) {
-    let pick = null;
-    let broke = null;
-    let slotSafe = false;
-    for (const drop of drops) {
-      const next = without(drop).concat(add);
-      const empty = slotsBroken(roster, next, env);
-      if (empty.length > 0) {
-        broke = [...new Set([...broke ?? [], ...empty])];
+  const measure = (cands, weeks, unranked) => {
+    const dropOnlyQuick = new Map;
+    const picks = [];
+    for (const add of cands) {
+      let pick = null;
+      let broke = null;
+      let slotSafe = false;
+      for (const drop of drops) {
+        const next = without(drop).concat(add);
+        const empty = slotsBroken(roster, next, env);
+        if (empty.length > 0) {
+          broke = [...new Set([...broke ?? [], ...empty])];
+          continue;
+        }
+        slotSafe = true;
+        if (!entersLineup(next, add, env))
+          continue;
+        const win = objective(scoreRoster(next, env, weeks));
+        if (!pick || win > pick.win || win === pick.win && (drop?.value ?? -Infinity) < (pick.drop?.value ?? -Infinity))
+          pick = { add, drop, win };
+      }
+      if (!pick) {
+        unranked.push(broke && !slotSafe ? { add, reason: "breaks-slot", empty_slots: broke } : { add, reason: "bench-only" });
         continue;
       }
-      slotSafe = true;
-      if (!entersLineup(next, add, env))
+      const addGain = pick.win - dropOnlyAt(pick.drop, weeks, dropOnlyQuick);
+      if (addGain <= 0) {
+        unranked.push({ add, reason: pick.win > dropOnlyAt(null, weeks, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop });
         continue;
-      const win = objective(scoreRoster(next, env, quick));
-      if (!pick || win > pick.win || win === pick.win && (drop?.value ?? -Infinity) < (pick.drop?.value ?? -Infinity))
-        pick = { add, drop, win };
+      }
+      picks.push({ ...pick, addGain });
     }
-    if (!pick) {
-      unranked.push(broke && !slotSafe ? { add, reason: "breaks-slot", empty_slots: broke } : { add, reason: "bench-only" });
-      continue;
-    }
-    const addGain = pick.win - dropOnlyAt(pick.drop, quick, dropOnlyQuick);
-    if (addGain <= 0) {
-      unranked.push({ add, reason: pick.win > dropOnlyAt(null, quick, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop });
-      continue;
-    }
-    picks.push({ ...pick, addGain });
+    return picks.sort((a, b) => b.addGain - a.addGain);
+  };
+  const unranked = [];
+  let kept = candidates;
+  if (opts.screen && candidates.length > opts.screen.keep) {
+    const screened = measure(candidates, Math.min(quick, opts.screen.weeks), unranked);
+    kept = screened.slice(0, opts.screen.keep).map((p) => p.add);
+    for (const p of screened.slice(opts.screen.keep))
+      unranked.push({ add: p.add, reason: "below-top" });
   }
-  picks.sort((a, b) => b.addGain - a.addGain);
+  const picks = measure(kept, quick, unranked);
   const baseline = scoreRoster(roster, env);
   const dropOnlyFull = new Map;
   const moves = [];
@@ -3690,7 +3699,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {} });
   }
   moves.sort((a, b) => b.addDelta - a.addDelta);
-  return { baseline, moves, unranked };
+  return { baseline, moves, unranked, kept };
 }
 function rankForcedDrops(roster, over, env) {
   const active = roster.filter((e) => !e.il).length;
@@ -6746,7 +6755,6 @@ function analyzeRoto(input, snapshotIn) {
       const built = buildPool(w.candidate_lists, {
         targets: parseTargets(w.targets, codes) ?? [],
         exclude: avail.excludeKeys,
-        ...w.pool_cap ? { cap: w.pool_cap } : {},
         games: (c) => {
           const h = resolvePlayer(c.name, snapshot.players);
           const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
@@ -8967,7 +8975,6 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     const built = buildPool(w.candidate_lists, {
       targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [],
       exclude: avail.excludeKeys,
-      ...w.pool_cap ? { cap: w.pool_cap } : {},
       games: (c) => {
         if (!w0first.start)
           return;
@@ -9018,7 +9025,8 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
-  const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
+  const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
+  const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...screen ? { screen } : {} });
   const winPct = (x) => Math.round(x * 100);
   const puntOf = (after) => punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined;
   const eachPuntOf = (after) => {
@@ -9036,7 +9044,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     if (w.adds_left === 0)
       bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}, note: "You have no adds left this week. The ranked moves below can wait for next week." };
     else {
-      let cur = roster, left = cands.slice(), spots = plan.openSpots;
+      let cur = roster, left = (screen ? kept.slice(0, GROUP_FROM) : kept).slice(), spots = plan.openSpots;
       const picked = [];
       const end = horizonEnd(st.env);
       let guardMade, guardTried = false;
@@ -9256,6 +9264,8 @@ function inheritRefs(list, roster, snapshot) {
   });
 }
 var FORCED_OPTIONS = 5;
+var SCREEN_WEEKS = 600;
+var GROUP_FROM = 12;
 var PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 var openSpotWording = (a) => a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
 var streamWording = (a, st) => st && st.openSpot === st.env.replacement ? a : a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));

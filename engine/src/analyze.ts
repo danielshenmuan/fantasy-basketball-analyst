@@ -209,8 +209,11 @@ export interface WaiverInput extends MoveCommon {
    * matchup's number, when the user asks about this matchup only.
    */
   rank_by?: "horizon" | "this_matchup";
-  /** Issue #173: simulate at most this many candidates from `candidate_lists` (default and most 60). Fewer is faster. */
-  pool_cap?: number;
+  /**
+   * Issue #173: measure every candidate on a shorter run first, and only the best this many in full (head-to-head). Faster with
+   * a deep pool; the others are listed as not ranked. Default: every candidate in full.
+   */
+  screen_to?: number;
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -1782,7 +1785,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   let poolInfo: PoolInfo | undefined;
   if (w.candidate_lists) {
     const built = buildPool(w.candidate_lists, {
-      targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [], exclude: avail.excludeKeys, ...(w.pool_cap ? { cap: w.pool_cap } : {}),
+      targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [], exclude: avail.excludeKeys,
       games: (c) => {
         if (!w0first.start) return undefined;
         const h = resolvePlayer(c.name, snapshot.players);
@@ -1829,7 +1832,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
-  const { baseline: base, moves, unranked } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8 });
+  const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
+  const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...(screen ? { screen } : {}) });
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined
     ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined);
@@ -1846,7 +1850,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
     else {
       // Greedy, measured: apply the best move, re-rank the rest against the changed roster, repeat. The combined roster is re-simulated at the end.
-      let cur = roster, left = cands.slice(), spots = plan.openSpots;
+      // With a screen, the group is chosen among the best screened candidates.
+      let cur = roster, left = (screen ? kept.slice(0, GROUP_FROM) : kept).slice(), spots = plan.openSpots;
       const picked: { add: Entry; drop: Entry | null; cost?: DropCost }[] = [];
       // Issue #105: the streaming plan's season check (#58): a drop whose cost over the rest of the season (after the horizon) is
       // more than the move gains over the horizon is not used; that player is then kept for the rest of the group.
@@ -2047,6 +2052,10 @@ export function inheritRefs(list: PlayerRef[], roster: PlayerRef[], snapshot: Sn
 
 /** Issue #82: drop candidates listed when the roster is over. */
 const FORCED_OPTIONS = 5;
+/** Issue #173: simulated weeks per move in the waiver's screening pass (the full quick pass uses up to 3000). */
+const SCREEN_WEEKS = 600;
+/** Issue #173: with a screen, the group of adds is chosen among the best this many screened candidates (each step re-ranks them). */
+const GROUP_FROM = 12;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 /** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */

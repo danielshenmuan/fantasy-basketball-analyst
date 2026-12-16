@@ -318,17 +318,22 @@ export function slotsBroken(before: Entry[], after: Entry[], env: MoveEnv): stri
  */
 export function rankWaiverMoves(
   roster: Entry[], candidates: Entry[], env: MoveEnv,
-  opts: { droppable?: Entry[]; top?: number; quickWeeks?: number } = {},
-): { baseline: Score; moves: Move[]; unranked: Unranked[] } {
+  opts: {
+    droppable?: Entry[]; top?: number; quickWeeks?: number;
+    /**
+     * Issue #173: with more candidates than `keep`, every candidate is first measured the same way on `weeks` simulated weeks (a
+     * shorter run), and only the `keep` best adds go on to the usual measurement. The others are listed as not ranked, with the
+     * reason the screen found ("below-top" for those that helped, but less).
+     */
+    screen?: { keep: number; weeks: number };
+  } = {},
+): { baseline: Score; moves: Move[]; unranked: Unranked[]; /** The candidates measured in full (all of them when no screen ran). */ kept: Entry[] } {
   const droppable = opts.droppable ?? roster;
   const top = opts.top ?? 8;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
   // Every drop to try; null = add with no drop, allowed only while a roster spot is open.
   const drops: (Entry | null)[] = [...droppable, ...((env.openSpots ?? 0) > 0 ? [null] : [])];
   const without = (drop: Entry | null) => (drop ? roster.filter((p) => p.id !== drop.id) : roster);
-  const unranked: Unranked[] = [];
-  // Weekly win chance of dropping each player alone, at the quick length (shared by every candidate). Key 0: nobody dropped.
-  const dropOnlyQuick = new Map<number, Score>();
   // Issue #71: dropping a player and adding nobody leaves his roster spot empty. In a daily-lock league the roster-size rule
   // fills open spots with replacement-level players; the freed spot must not be filled that way, or "what the add contributes"
   // is measured against a free replacement player and a real gain reads as none. The fillers the roster already had stay.
@@ -339,28 +344,41 @@ export function rankWaiverMoves(
     return cache.get(k)!;
   };
   const dropOnlyAt = (drop: Entry | null, weeks: number, cache: Map<number, Score>) => objective(dropOnlyScore(drop, weeks, cache));
-  // Each candidate that would enter the lineup, with the drop that serves it best.
-  const picks: { add: Entry; drop: Entry | null; win: number; addGain: number }[] = [];
-  for (const add of candidates) {
-    let pick: { add: Entry; drop: Entry | null; win: number } | null = null;
-    let broke: string[] | null = null;
-    let slotSafe = false; // some drop leaves every required slot fillable (best lineup fit after the move)
-    for (const drop of drops) {
-      const next = without(drop).concat(add);
-      const empty = slotsBroken(roster, next, env);
-      if (empty.length > 0) { broke = [...new Set([...(broke ?? []), ...empty])]; continue; }
-      slotSafe = true;
-      if (!entersLineup(next, add, env)) continue;
-      const win = objective(scoreRoster(next, env, quick));
-      if (!pick || win > pick.win || (win === pick.win && (drop?.value ?? -Infinity) < (pick.drop?.value ?? -Infinity))) pick = { add, drop, win };
+  type Pick = { add: Entry; drop: Entry | null; win: number; addGain: number };
+  /** Each candidate that would enter the lineup, with the drop that serves it best, at `weeks` simulated weeks. */
+  const measure = (cands: Entry[], weeks: number, unranked: Unranked[]): Pick[] => {
+    // Weekly win chance of dropping each player alone, at this length (shared by every candidate). Key 0: nobody dropped.
+    const dropOnlyQuick = new Map<number, Score>();
+    const picks: Pick[] = [];
+    for (const add of cands) {
+      let pick: { add: Entry; drop: Entry | null; win: number } | null = null;
+      let broke: string[] | null = null;
+      let slotSafe = false; // some drop leaves every required slot fillable (best lineup fit after the move)
+      for (const drop of drops) {
+        const next = without(drop).concat(add);
+        const empty = slotsBroken(roster, next, env);
+        if (empty.length > 0) { broke = [...new Set([...(broke ?? []), ...empty])]; continue; }
+        slotSafe = true;
+        if (!entersLineup(next, add, env)) continue;
+        const win = objective(scoreRoster(next, env, weeks));
+        if (!pick || win > pick.win || (win === pick.win && (drop?.value ?? -Infinity) < (pick.drop?.value ?? -Infinity))) pick = { add, drop, win };
+      }
+      if (!pick) { unranked.push(broke && !slotSafe ? { add, reason: "breaks-slot", empty_slots: broke } : { add, reason: "bench-only" }); continue; }
+      const addGain = pick.win - dropOnlyAt(pick.drop, weeks, dropOnlyQuick);
+      if (addGain <= 0) { unranked.push({ add, reason: pick.win > dropOnlyAt(null, weeks, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop }); continue; }
+      picks.push({ ...pick, addGain });
     }
-    if (!pick) { unranked.push(broke && !slotSafe ? { add, reason: "breaks-slot", empty_slots: broke } : { add, reason: "bench-only" }); continue; }
-    const addGain = pick.win - dropOnlyAt(pick.drop, quick, dropOnlyQuick);
-    if (addGain <= 0) { unranked.push({ add, reason: pick.win > dropOnlyAt(null, quick, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop }); continue; }
-    picks.push({ ...pick, addGain });
+    return picks.sort((a, b) => b.addGain - a.addGain);
+  };
+  const unranked: Unranked[] = [];
+  let kept = candidates;
+  if (opts.screen && candidates.length > opts.screen.keep) {
+    const screened = measure(candidates, Math.min(quick, opts.screen.weeks), unranked);
+    kept = screened.slice(0, opts.screen.keep).map((p) => p.add);
+    for (const p of screened.slice(opts.screen.keep)) unranked.push({ add: p.add, reason: "below-top" });
   }
+  const picks = measure(kept, quick, unranked);
   // Rank by what the add contributes, then re-score the best few at full length so the reported numbers are steady.
-  picks.sort((a, b) => b.addGain - a.addGain);
   const baseline = scoreRoster(roster, env);
   const dropOnlyFull = new Map<number, Score>();
   const moves: Move[] = [];
@@ -375,7 +393,7 @@ export function rankWaiverMoves(
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...(pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {}) });
   }
   moves.sort((a, b) => b.addDelta - a.addDelta);
-  return { baseline, moves, unranked };
+  return { baseline, moves, unranked, kept };
 }
 
 /**
