@@ -118,4 +118,14 @@ Lowest first. **Filters** (`/v1/daily_leaders?mode=worst&rank_by=cold`; values f
 
 ## Back-test behind the choice
 
-From "Our ranking vs DURANT" (https://claude.ai/artifact/UaLgCdB3i9xQ9GLNt6MMjM; scripts in the project files, `analysis/durant-backtest/`): over three season pairs in a simulated H2H draft, measured weights gained about 13 points of matchup win rate over equal weights. Measured weights plus Minus 1 gained about 4. Daniel kept Minus 1 for the ranking because it matches how players are judged (a great player with one weak category), and kept FV without it for every analysis.
+Final comparison, 2026-12-16 (issue #129, ANA-129). Simulated 12-team H2H drafts: 6 teams draft by one list, 6 by the other, 200 leagues for each of three season pairs (rank on seasons up to Y, score on Y+1). Numbers are the other list minus ours, in points of H2H matchup win rate, averaged over the three seasons. Scripts and raw output: project files `analysis/durant-backtest/final-2026-12-16/`.
+
+| Draft list | vs Fantasy Value | vs Fantasy Ranking |
+|---|---|---|
+| DURANT (rebuilt from the article) | -0.6 (a tie; swings -7 to +11 by season) | +2.6 |
+| DURANT H2H | +0.5 (a tie) | +5.2 |
+| Fantasy Ranking | -7.5 (below in 3 of 3) | - |
+| Old equal weights | -11.8 | |
+| Unrounded measured weights | +2.0 | |
+
+Reading: Fantasy Value ties DURANT and DURANT H2H, so nothing from DURANT is adopted. Fantasy Ranking is a ranking, not a draft list: dropping the worst category hides a weakness the team still has to carry, so decisions use Fantasy Value. Daniel kept Minus 1 for the ranking because it matches how players are judged (a great player with one weak category). DURANT publishes no data, so its numbers are our rebuild from the article.
