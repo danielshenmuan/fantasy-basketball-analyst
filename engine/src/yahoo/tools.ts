@@ -504,7 +504,10 @@ export const TOOLS: Tool[] = [
         // Only the live score: games played are not needed here, so not the 2 extra calls a day that the matchup's read makes.
         matchup: (t: string) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t }, y) as Promise<AnyObj>,
         search: async (leagueKey: string, name: string) => {
-          const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
+          // Yahoo's search answers 400 to an apostrophe (checked live Dec 16): search by the name's longest word without one, and
+          // the run keeps only the exact name from what comes back.
+          const words = name.replace(/[^\p{L}\p{N} .'-]/gu, "").split(/\s+/).filter(Boolean);
+          const q = words.some((w) => w.includes("'")) ? [...words].filter((w) => !w.includes("'")).sort((a, b) => b.length - a.length)[0] ?? words.join(" ").replace(/'/g, "") : words.join(" ");
           return q ? parseLeaguePlayers(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/players;search=${encodeURIComponent(q)}`)) : [];
         },
       };

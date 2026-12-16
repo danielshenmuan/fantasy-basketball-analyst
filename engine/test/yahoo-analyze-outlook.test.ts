@@ -126,6 +126,15 @@ describe("#175 yahoo_analyze_outlook", () => {
     await expect(run(yahoo(), { move: { add: nm(sweetener), drop: nm(other[0]!) } })).rejects.toThrow(/is not on your roster/);
   }, 120000);
 
+  test("a name with an apostrophe is searched without it (Yahoo answers 400 to one)", async () => {
+    const y = yahoo();
+    await run(y, { move: { add: "De'Test Player", drop: nm(mine[12]!) } }).catch(() => undefined);
+    const q = y.calls.find((c) => c.includes("players;search="))!;
+    expect(q).not.toContain("'");
+    expect(q).not.toContain("%27");
+    expect(q).toContain("search=Player");
+  }, 120000);
+
   test("a trade target on another roster is taken from that roster, with its positions", async () => {
     const y = yahoo();
     const out = await run(y, { move: { give: [nm(mine[0]!)], get: [nm(free[0]!)] } });

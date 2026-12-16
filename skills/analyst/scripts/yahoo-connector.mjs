@@ -15093,7 +15093,8 @@ var TOOLS = [
         rosters: shared.allRosters,
         matchup: (t) => TOOLS.find((x) => x.name === "yahoo_matchup").run({ team_key: t }, y),
         search: async (leagueKey, name) => {
-          const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
+          const words = name.replace(/[^\p{L}\p{N} .'-]/gu, "").split(/\s+/).filter(Boolean);
+          const q = words.some((w) => w.includes("'")) ? [...words].filter((w) => !w.includes("'")).sort((a, b) => b.length - a.length)[0] ?? words.join(" ").replace(/'/g, "") : words.join(" ");
           return q ? parseLeaguePlayers(await y.get(`/league/${assertLeagueKey(leagueKey)}/players;search=${encodeURIComponent(q)}`)) : [];
         }
       };
