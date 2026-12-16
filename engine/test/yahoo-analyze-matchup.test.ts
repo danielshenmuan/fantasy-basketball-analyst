@@ -16,9 +16,10 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const POS = ["PG", "SG", "SF", "PF", "C"];
 const SLOTS = ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "UTIL", "UTIL"];
 /** One team's roster in Yahoo's shape: 10 starters in the league's slots, 3 on the bench. `dropPositions` leaves the eligible positions out. */
-function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dropPositions?: boolean; benchFirst?: boolean } = {}): string {
+function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dropPositions?: boolean; swap?: boolean } = {}): string {
   const players = idx.map((i, n) => {
-    const slot = n < 10 ? SLOTS[n]! : "BN";
+    // `swap`: the last starter and the first bench player trade places.
+    const at = opts.swap && (n === 9 || n === 10) ? 19 - n : n, slot = at < 10 ? SLOTS[at]! : "BN";
     const pos = POS[n % POS.length]!;
     return `<player><player_key>466.p.${i + 1000}</player_key><player_id>${i + 1000}</player_id><name><full>${esc(nm(i))}</full></name>` +
       `<editorial_team_abbr>X</editorial_team_abbr>${opts.dropPositions ? "" : `<eligible_positions><position>${pos}</position><position>Util</position></eligible_positions>`}` +
@@ -28,7 +29,8 @@ function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dro
 }
 
 const TODAY = "2026-12-08";
-function yahoo(opts: { dropOpponentPositions?: boolean } = {}): Getter & { calls: string[] } {
+/** `idle`: that side never touches a lineup after today, so every later day is a copy. Otherwise two players swap every day. */
+function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponent")[] } = {}): Getter & { calls: string[] } {
   const calls: string[] = [];
   const fixed: [RegExp, string][] = [
     [/\/league\/466\.l\.1001\/settings/, "settings-full.xml"], [/\/game\/466\/game_weeks/, "game-weeks-full.xml"],
@@ -39,8 +41,13 @@ function yahoo(opts: { dropOpponentPositions?: boolean } = {}): Getter & { calls
     calls,
     async get<T>(path: string): Promise<T> {
       calls.push(path);
-      if (/\/team\/466\.l\.1001\.t\.3\/roster/.test(path)) return parseYahooXml(rosterXml("466.l.1001.t.3", "Test Team A", mine)) as T;
-      if (/\/team\/466\.l\.1001\.t\.7\/roster/.test(path)) return parseYahooXml(rosterXml("466.l.1001.t.7", "Test Team G", other, { dropPositions: opts.dropOpponentPositions })) as T;
+      const date = /;date=(\d{4}-\d{2}-\d{2})/.exec(path)?.[1] ?? TODAY;
+      const swap = (side: "you" | "opponent") => !opts.idle?.includes(side) && Number(date.slice(8)) % 2 === 1;
+      const you = () => rosterXml("466.l.1001.t.3", "Test Team A", mine, { swap: swap("you") });
+      const them = () => rosterXml("466.l.1001.t.7", "Test Team G", other, { dropPositions: opts.dropOpponentPositions, swap: swap("opponent") });
+      if (path.startsWith("/teams;team_keys=")) return parseYahooXml(`<fantasy_content><teams count="2">${(you() + them()).replace(/<\/?fantasy_content>/g, "")}</teams></fantasy_content>`) as T;
+      if (/\/team\/466\.l\.1001\.t\.3\/roster/.test(path)) return parseYahooXml(you()) as T;
+      if (/\/team\/466\.l\.1001\.t\.7\/roster/.test(path)) return parseYahooXml(them()) as T;
       const hit = fixed.find(([re]) => re.test(path));
       if (!hit) throw new Error(`no fixture for ${path}`);
       return parseYahooXml(fixture(hit[1])) as T;
@@ -83,12 +90,21 @@ describe("#168 yahoo_analyze_matchup", () => {
     const m = out.analysis.matchup;
     expect(m.opponent).toBe("roster");
     expect(m.so_far_counted).toBe(true);
-    // Both teams' lineups were read for every day from today to the period's end (Dec 8 - Dec 13 = 6 days), two reads a day, today's from the first.
+    // Both teams' lineups were read for every day from today to the period's end (Dec 8 - Dec 13 = 6 days), one read a day, today's from the first.
     expect(out.read).toMatchObject({ today: TODAY, week: 7, counted_from: TODAY, set_lineup_days: { you: 6, opponent: 6 } });
-    expect(y.calls.filter((c) => /\/roster;date=2026-12-1[0-3]/.test(c)).length).toBe(8);
+    expect(y.calls.filter((c) => c.startsWith("/teams;") && /\/roster;date=2026-12-(09|1[0-3])$/.test(c)).length).toBe(5);
     // A card file was written exactly as the calculator draws it.
     expect(readFileSync(out.card_files.matchup, "utf8")).toContain("<");
     expect(schedule.asked.some((s) => s.startsWith("left 2026-12-08 2026-12-13"))).toBe(true);
+  }, 60000);
+
+  test("a coming day that only copies the day before is not a set lineup: the best lineup is used, and the days are named", async () => {
+    const out = await run(yahoo({ idle: ["opponent"] }));
+    const later = ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"];
+    expect(out.read.set_lineup_days).toEqual({ you: 6, opponent: 1 });
+    expect(out.read.days_not_set).toEqual({ you: [], opponent: later });
+    expect(out.notes.join(" ")).toContain(`the best lineup is used: the opponent ${later.join(", ")}.`);
+    expect((await run(yahoo())).notes.join(" ")).not.toContain("Not set on Yahoo yet");
   }, 60000);
 
   test("a player Yahoo sends with no positions stops the run and is named", async () => {

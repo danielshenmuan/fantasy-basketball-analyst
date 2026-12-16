@@ -6,7 +6,7 @@
 import { categoryCode } from "../anycat";
 import { buildAuthorizeUrl, exchangeCode, YahooClient } from "./vendor/client";
 import {
-  assertLeagueKey, assertTeamKey, leagueKeyOf, parseAllRosters, parseGameWeeks, parseLeaguePlayers, parseMyLeagues, parseMyTeams,
+  arr, assertLeagueKey, assertTeamKey, leagueKeyOf, parseAllRosters, parseGameWeeks, parseLeaguePlayers, parseMyLeagues, parseMyTeams,
   isIlSlot, parseRoster, type YahooPlayer,
 } from "./vendor/reader";
 import {
@@ -97,6 +97,15 @@ async function roster(y: Getter, teamKey: string, date?: string) {
   if (ymd(date)) return parseRoster(await y.get<AnyObj>(`${path};date=${date}`));
   try { return parseRoster(await y.get<AnyObj>(`${path};date=${easternToday()}`)); }
   catch { return parseRoster(await y.get<AnyObj>(path)); }
+}
+
+/** Several teams' rosters for one day, with the lineup each manager has set, in 1 Yahoo call. Team key -> players. */
+async function teamsRoster(y: Getter, teamKeys: string[], date: string): Promise<Map<string, YahooPlayer[]>> {
+  const parsed = await y.get<AnyObj>(`/teams;team_keys=${teamKeys.map(assertTeamKey).join(",")}/roster;date=${date}`);
+  return new Map(arr<AnyObj>(parsed?.fantasy_content?.teams?.team).map((team) => {
+    const r = parseRoster({ fantasy_content: { team } });
+    return [r.team_key, r.players] as const;
+  }));
 }
 
 /** Every roster in the league for today in Eastern time (issue #141), with the same fallback. */
@@ -327,6 +336,7 @@ export const TOOLS: Tool[] = [
       const reads = {
         matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
         roster: (t: string, date?: string) => roster(y, t, date),
+        rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
         league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes }; },
       };
       return analyzeYahooMatchup({

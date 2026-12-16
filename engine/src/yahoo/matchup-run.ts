@@ -11,7 +11,7 @@ import { analyzeLeague, type AnalyzeInput, type PlayerRef, type Scenario } from 
 import { renderMatchupCard, type MatchupCard } from "../card";
 import { renderLineupCard, type LineupCard } from "../card-lineup";
 import type { ScheduleSource } from "../schedule";
-import type { Snapshot } from "../snapshot";
+import { resolvePlayer, type Snapshot } from "../snapshot";
 import { markBundled, markStale } from "../stale";
 import type { YahooPlayer } from "./vendor/reader";
 import { isIlSlot } from "./vendor/reader";
@@ -25,6 +25,8 @@ export interface MatchupReads {
   /** The matchup as yahoo_matchup returns it (with `opponent_team_key`). */
   matchup(teamKey: string, week?: number): Promise<AnyObj>;
   roster(teamKey: string, date?: string): Promise<{ team_key: string; team_name: string; players: YahooPlayer[] }>;
+  /** Several teams' rosters on one day, in 1 Yahoo call. */
+  rosters(teamKeys: string[], date: string): Promise<Map<string, YahooPlayer[]>>;
   league(leagueKey: string, teamKey: string): Promise<{ league: AnyObj; notes: string[] }>;
 }
 export interface MatchupDeps {
@@ -59,7 +61,9 @@ function refOf(p: YahooPlayer, plays: Map<string, boolean>): PlayerRef {
   return out;
 }
 /** Starters on a day: every player in a lineup slot (not bench, not injured list, not NA). */
-const starters = (players: YahooPlayer[]) => players.filter((p) => p.slot && !/^(BN|NA)$/i.test(p.slot) && !isIlSlot(p.slot)).map((p) => p.name);
+const starters = (players: YahooPlayer[]) => players.filter((p) => p.slot && !/^(BN|NA)$/i.test(p.slot) && !isIlSlot(p.slot));
+/** Who starts in which slot, to compare one day's lineup with the next. */
+const lineupOf = (players: YahooPlayer[]) => starters(players).map((p) => `${p.player_key}:${p.slot}`).sort().join("|");
 
 export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promise<AnyObj> {
   const m = await d.reads.matchup(a.team_key, a.week);
@@ -82,24 +86,39 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   if (gl.today?.state === "final") { from = addDays(today, 1); gl = await d.schedule.gamesLeft(from, end, today); }
   const soFar = m.so_far && m.so_far_before_today && gl.today?.state !== "final" ? m.so_far_before_today : m.so_far;
 
-  // The lineup each side has set for every day left, read from Yahoo (the opponent may still change his).
+  const { snapshot, bundled } = await d.snapshot();
+  const scheduleDays = await d.schedule.days(m.week_start && m.week_start < from ? m.week_start : from, end);
+
+  // The lineup each side has set for every day left. Yahoo shows a day nobody has set as a copy of the day before (checked live
+  // Dec 15), so a coming day that is an exact copy is not a set lineup: the best lineup is used for it. Taken as set, an idle
+  // copy leaves players with games on the bench (3% instead of 46% in one live league).
   const daily = league.lineup_lock === "daily";
-  const days = from <= end ? daysBetween(from, end) : [];
   const setMine: { date: string; starters: string[] }[] = [], setOpp: { date: string; starters: string[] }[] = [];
-  if (daily) {
-    for (const day of days) {
-      const [x, y] = [day === today ? me : await d.reads.roster(a.team_key, day), day === today ? opp : await d.reads.roster(oppKey, day)];
-      if (starters(x.players).length) setMine.push({ date: day, starters: starters(x.players) });
-      if (starters(y.players).length) setOpp.push({ date: day, starters: starters(y.players) });
+  const unset = { you: [] as string[], opponent: [] as string[] };
+  if (daily && from <= end) {
+    const on = async (day: string) => day === today ? new Map([[a.team_key, me.players], [oppKey, opp.players]]) : d.reads.rosters([a.team_key, oppKey], day);
+    const first = from > today ? await on(addDays(from, -1)) : null;
+    const before = { you: lineupOf(first?.get(a.team_key) ?? []), opponent: lineupOf(first?.get(oppKey) ?? []) };
+    const known = (players: YahooPlayer[]) => starters(players).map((p) => p.name).filter((n) => resolvePlayer(n, snapshot.players).status === "matched");
+    for (const day of daysBetween(from, end)) {
+      const both = await on(day);
+      for (const [side, key, list] of [["you", a.team_key, setMine], ["opponent", oppKey, setOpp]] as const) {
+        const players = both.get(key) ?? [], now = lineupOf(players), copy = now === before[side];
+        before[side] = now;
+        if (!now || !scheduleDays[day]?.length) continue;
+        if (day > today && copy) unset[side].push(day);
+        else list.push({ date: day, starters: known(players) });
+      }
     }
     if (setOpp.length) notes.push("The opponent's lineup for days to come is what Yahoo shows now; he can still change it.");
+    if (unset.you.length || unset.opponent.length)
+      notes.push(`Not set on Yahoo yet (the same lineup as the day before), so the best lineup is used: ${[...(unset.you.length ? [`your team ${unset.you.join(", ")}`] : []), ...(unset.opponent.length ? [`the opponent ${unset.opponent.join(", ")}`] : [])].join("; ")}.`);
   }
-  const scheduleDays = daily && m.week_start ? await d.schedule.days(m.week_start < from ? m.week_start : from, end) : undefined;
 
   const request: AnalyzeInput = {
     league: league as AnalyzeInput["league"],
     roster: me.players.map((p) => refOf(p, plays)),
-    ...(scheduleDays ? { schedule_days: scheduleDays } : {}),
+    schedule_days: scheduleDays,
     matchup: {
       opponent: opp.players.map((p) => refOf(p, plays)),
       ...(m.week_start ? { week_start: m.week_start } : {}), ...(m.period_end ? { period_end: m.period_end } : {}),
@@ -113,7 +132,6 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
     team_name: me.team_name,
   } as AnalyzeInput;
 
-  const { snapshot, bundled } = await d.snapshot();
   const out = analyzeLeague(request, snapshot);
   markStale(out as never, snapshot, today);
   if (bundled) markBundled(out as never, snapshot);
@@ -129,6 +147,6 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
     found: true, analysis: out, card_files: cards, notes,
     read: { today, week: m.week, period: [m.week_start, m.period_end], counted_from: from, today_state: gl.today?.state ?? null,
       live_score: soFar ? (m.so_far_before_today && soFar === m.so_far_before_today ? "so_far_before_today" : "so_far") : "none",
-      set_lineup_days: { you: setMine.length, opponent: setOpp.length } },
+      set_lineup_days: { you: setMine.length, opponent: setOpp.length }, days_not_set: unset },
   };
 }
