@@ -4,14 +4,11 @@
  * week under way, builds the calculator's request itself and runs it. Claude passes only what the user alone knows (a move,
  * return dates), then explains the result. Nothing read from Yahoo goes through the model before the calculator.
  */
-import { analyzeLeague, type AnalyzeInput, type PlayerRef } from "../analyze";
-import { renderOutlookCard, type OutlookCard } from "../card-outlook";
-import type { ScheduleSource } from "../schedule";
-import { resolvePlayer, type Snapshot } from "../snapshot";
-import { markBundled, markStale } from "../stale";
+import type { AnalyzeInput, PlayerRef } from "../analyze";
+import { resolvePlayer } from "../snapshot";
 import type { YahooPlayer } from "./vendor/reader";
-import { playedAny, todayNote, toPlayerRef } from "./map";
-import { AnalysisError } from "./matchup-run";
+import { playedAny, todayNote } from "./map";
+import { addDays, AnalysisError, fillUntaken, finishOut, refOf, renderCards, runEngine, trimResult, type RunDeps } from "./run-common";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -31,12 +28,7 @@ export interface OutlookReads {
   /** Players by name in the league's context (for a move's added player who is on no roster). */
   search(leagueKey: string, name: string): Promise<YahooPlayer[]>;
 }
-export interface OutlookDeps {
-  reads: OutlookReads;
-  schedule: ScheduleSource;
-  snapshot: () => Promise<{ snapshot: Snapshot; bundled: boolean }>;
-  today: string;
-}
+export interface OutlookDeps extends RunDeps { reads: OutlookReads }
 export interface OutlookArgs {
   team_key: string; league_key: string;
   /** The change to compare: names only; the connector reads each player from Yahoo. */
@@ -45,27 +37,6 @@ export interface OutlookArgs {
   return_dates?: { name: string; return_date: string }[];
   weeks?: number; runs?: number;
   cards?: boolean;
-}
-
-const addDays = (d: string, n: number) => { const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-
-/** Yahoo sends "-/-" for a side with no shot of that kind yet: 0 of 0 when the other side's made/attempted came through. */
-function fillUntaken(soFar: { you: Record<string, number>; opponent: Record<string, number> }): typeof soFar {
-  const out = { you: { ...soFar.you }, opponent: { ...soFar.opponent } };
-  for (const [m, a, pct] of [["fgm", "fga", "fg_pct"], ["ftm", "fta", "ft_pct"]] as const)
-    for (const [x, other] of [[out.you, out.opponent], [out.opponent, out.you]] as const)
-      if (x[a] === undefined && x[pct] === undefined && other[a] !== undefined) { x[m] = 0; x[a] = 0; }
-  return out;
-}
-
-/** The calculator's player entry: only what it reads, with the host's positions. */
-function refOf(p: YahooPlayer): PlayerRef {
-  const r = toPlayerRef(p);
-  const out: PlayerRef = { name: r.name };
-  if (r.positions) out.positions = r.positions;
-  if (r.status === "IL") out.status = "IL";
-  if (r.injury) out.injury = r.injury;
-  return out;
 }
 
 const stop = (note: string, extra: AnyObj = {}) => ({ found: true, analyzed: false, note, ...extra });
@@ -184,20 +155,17 @@ export async function analyzeYahooOutlook(a: OutlookArgs, d: OutlookDeps): Promi
   } as AnalyzeInput;
   if (!record) notes.push("Your team is not in Yahoo's standings: your record was taken as 0-0.");
 
-  let out: AnyObj;
-  try { out = analyzeLeague(request, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); }
-  markStale(out as never, snapshot, today);
-  if (bundled) markBundled(out as never, snapshot);
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
 
   // Only what Claude needs to explain it: the outlook (its card as HTML when asked) and the lines that change what it means.
   // The team check that rides along in the calculator's answer is left out (results count toward the user's usage).
-  const { card, ...outlook } = (out.outlook ?? {}) as AnyObj;
+  const outlook = trimResult({ outlook: out.outlook }).outlook as AnyObj;
   return {
     found: true, analyzed: true,
     team_name: mine.team_name,
     record: request.outlook!.record,
     outlook,
-    ...(a.cards && card ? { cards_html: { outlook: renderOutlookCard(card as OutlookCard) } } : {}),
+    ...(a.cards && out.outlook?.card ? { cards_html: { outlook: renderCards({ outlook: out.outlook }).outlook! } } : {}),
     warnings: out.warnings ?? [],
     ...(out.stale_data ? { stale_data: out.stale_data } : {}),
     ...(bundled ? { snapshot: out.snapshot } : {}),

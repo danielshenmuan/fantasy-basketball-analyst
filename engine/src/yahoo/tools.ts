@@ -14,7 +14,8 @@ import {
   dayStats, formatOf, gamesBlock, gamesPlayed, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, todayNote, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
-import { AnalysisError, analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
+import { analyzeYahooMatchup, type MatchupReads } from "./matchup-run";
+import { AnalysisError, type RunDeps } from "./run-common";
 import { analyzeYahooOutlook } from "./outlook-run";
 import { espnSchedule } from "../schedule";
 import { loadSnapshot } from "../snapshot-load";
@@ -176,15 +177,39 @@ async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], win
 }
 
 const SNAPSHOT_URL = "https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json";
-let depsOverride: Partial<MatchupDeps> | undefined;
-/** Tests inject the schedule, the snapshot and today. */
-export const setMatchupDeps = (d: Partial<MatchupDeps> | undefined) => { depsOverride = d; };
-const matchupDeps = (): Omit<MatchupDeps, "reads"> => ({
+let depsOverride: Partial<RunDeps> | undefined;
+/** Tests inject the schedule, the snapshot and today, for every one-call analysis. */
+export const setRunDeps = (d: Partial<RunDeps> | undefined) => { depsOverride = d; };
+/** The older name, kept for the matchup tests. */
+export const setMatchupDeps = setRunDeps;
+const runDeps = (): RunDeps => ({
   schedule: espnSchedule(),
   snapshot: () => loadSnapshot(SNAPSHOT_URL, fileURLToPath(new URL("../../team-check/data/snapshot.json", import.meta.url))),
   today: easternToday(),
   ...depsOverride,
 });
+
+/** Everything the one-call analyses read from Yahoo, wired to this sign-in. Shared so each tool reads the same way. */
+export interface YahooReads extends MatchupReads {
+  /** Every team's roster in the league today (yours included), with positions, slots and injuries. 1 Yahoo call. */
+  allRosters(leagueKey: string): Promise<{ team_key: string; team_name: string; players: YahooPlayer[] }[]>;
+  /** The league's standings as Yahoo sends them (parsed), for linkedStandings and rotoTotals. 1 Yahoo call. */
+  standings(leagueKey: string): Promise<AnyObj>;
+  /** The league's raw settings (parsed), for scoredCategories. 1 Yahoo call. */
+  settings(leagueKey: string): Promise<AnyObj>;
+}
+export function readsFor(y: Getter): YahooReads {
+  return {
+    matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, games_played: true, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
+    roster: (t: string, date?: string) => roster(y, t, date),
+    rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
+    league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit, card: l.linked.card as AnyObj }; },
+    freeAgents: (leagueKey: string, sorts: string[]) => freeAgentLists(y, leagueKey, sorts, "last7", "FA"),
+    allRosters: (leagueKey: string) => allRosters(y, leagueKey),
+    standings: (leagueKey: string) => y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/standings`),
+    settings: (leagueKey: string) => y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/settings`),
+  };
+}
 
 /** ANA-152: how long yahoo_finish_sign_in waits for the hand-off. */
 let WAIT_MS = 120_000;
@@ -382,13 +407,7 @@ export const TOOLS: Tool[] = [
     yahoo: true,
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
-      const reads = {
-        matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, games_played: true, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
-        roster: (t: string, date?: string) => roster(y, t, date),
-        rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
-        league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit }; },
-        freeAgents: (leagueKey: string, sorts: string[]) => freeAgentLists(y, leagueKey, sorts, "last7", "FA"),
-      };
+      const reads = readsFor(y);
       const side = (p: AnyObj) => (p.side === "you" || p.side === "opponent" ? { side: p.side as "you" | "opponent" } : {});
       return analyzeYahooMatchup({
         team_key: teamKey, league_key: leagueKeyOf(teamKey), ...(Number.isInteger(a.week) ? { week: Number(a.week) } : {}),
@@ -403,7 +422,7 @@ export const TOOLS: Tool[] = [
         ...(Array.isArray(a.start) ? { start: a.start } : {}), ...(Array.isArray(a.bench) ? { bench: a.bench } : {}),
         ...(Array.isArray(a.targets) ? { targets: a.targets.map(String) } : {}), ...(Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
-      }, { reads, ...matchupDeps() });
+      }, { reads, ...runDeps() });
     },
   },
   {
@@ -473,14 +492,16 @@ export const TOOLS: Tool[] = [
     yahoo: true,
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
+      const shared = readsFor(y);
       const reads = {
         league: async (leagueKey: string, t: string) => {
           const sched = await y.get<AnyObj>(`/team/${assertTeamKey(t)}/matchups`);
           const { linked } = await leagueOf(y, leagueKey, t, sched);
           return { league: linked.league as AnyObj, notes: linked.notes, playoffs: { teams: linked.card.playoffs.teams, first_week: linked.card.playoffs.first_week }, remaining: remainingMatchups(sched, t, linked.card.playoffs.start_week) };
         },
-        standings: async (leagueKey: string) => linkedStandings(await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/standings`)),
-        rosters: (leagueKey: string) => allRosters(y, leagueKey),
+        standings: async (leagueKey: string) => linkedStandings(await shared.standings(leagueKey)),
+        rosters: shared.allRosters,
+        // Only the live score: games played are not needed here, so not the 2 extra calls a day that the matchup's read makes.
         matchup: (t: string) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t }, y) as Promise<AnyObj>,
         search: async (leagueKey: string, name: string) => {
           const q = name.replace(/[^\p{L}\p{N} .'-]/gu, "").trim();
@@ -498,7 +519,7 @@ export const TOOLS: Tool[] = [
         }) } : {}),
         ...(a.cards === true ? { cards: true } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}), ...(Number.isInteger(a.runs) ? { runs: Number(a.runs) } : {}),
-      }, { reads, ...matchupDeps() });
+      }, { reads, ...runDeps() });
     },
   },
   {
