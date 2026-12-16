@@ -9,6 +9,19 @@ Run this once per league. It reads the user's league, shows them what it found, 
 
 This skill is **read-only**. Never send adds, drops, trades or lineup changes. Never ask for a password, and never type one. If a site needs a login, ask the user to sign in themselves.
 
+## How a run goes, with an example (Yahoo, plugin connected)
+
+Made-up league and numbers. The user says: "Set up my league."
+
+1. **Claude checks for a saved card** (`~/.fantasy-analyst/*.json`) and finds none, then calls `yahoo_connection`. It is not signed in, so `yahoo_sign_in` returns a link; the user approves read-only access and `yahoo_finish_sign_in` completes it.
+2. **The connector lists the user's teams**: `yahoo_my_teams` returns two. Claude asks its one question, "Which league: Sample League or Office League?", and the user picks Sample League.
+3. **The connector reads the league, in code**: `yahoo_league({ league_key: "466.l.1001", team_key: "466.l.1001.t.3" })` returns the settings already in the calculator's form (12 teams, 10 starters, 3 bench, 2 IL, each category counts, daily lineups, 4 adds a week, the two-week periods, the playoff dates), and `yahoo_roster` returns the roster with positions and injury tags.
+4. **Claude shows what was read and asks for a confirmation**, with what Yahoo did not send: how a tied category counts, and "Do you punt any categories? (optional)". The user says a tie is half a win, and no punt.
+5. **The calculator runs the first team check**, through the `team-check` skill. Claude reports only its numbers: "Strongest: assists, better than 81% of simulated teams. Weakest: blocks, better than 22%. You win a typical week 54% of the time."
+6. **Claude saves the card**: the league and team keys and what the user said (tie rule, strategy). The settings and roster are not saved: they are read live from Yahoo every time.
+
+Next time, "check my team" starts from the card, with no setup. On ESPN, other hosts or pasted text, steps 1 to 3 are the routes in section 3, and the card holds the full settings.
+
 ## 1. Existing profile
 
 Look for `~/.fantasy-analyst/league.json`. If it exists, show the user its contents in plain words (host, league name, teams, roster spots, IL slots, strategy) and ask whether it is still right. If yes, stop here and tell them they can ask for a team check. If they have more than one league, keep one file per league: `~/.fantasy-analyst/<league-name>.json`, and ask which one they mean.

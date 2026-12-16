@@ -4,14 +4,11 @@
  * league the standings; finds the trade partner; builds the calculator's request itself and runs it. Claude passes only what the
  * user says (the players named, the partner, a stated punt, a return date) and explains the result. It never retypes a roster.
  */
-import { analyzeLeague, unresolvedTradeNames, type AnalyzeInput, type PlayerRef } from "../analyze";
-import { renderTradeCard, type TradeCard } from "../card";
-import { renderRotoTradeCard, type RotoTradeCard } from "../card-roto";
-import { resolvePlayer, type Snapshot } from "../snapshot";
-import { markBundled, markStale } from "../stale";
+import { unresolvedTradeNames, type AnalyzeInput, type PlayerRef } from "../analyze";
+import { resolvePlayer } from "../snapshot";
 import type { YahooPlayer } from "./vendor/reader";
 import { toPlayerRef } from "./map";
-import { AnalysisError } from "./matchup-run";
+import { AnalysisError, finishOut, refOf as baseRef, renderCards, runEngine, trimResult, type RunDeps } from "./run-common";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -28,11 +25,7 @@ export interface TradeReads {
   /** Roto: each team's season totals by the league's category names. */
   rotoTotals(leagueKey: string): Promise<{ team_key: string; team: string; totals: Record<string, number> }[]>;
 }
-export interface TradeDeps {
-  reads: TradeReads;
-  snapshot: () => Promise<{ snapshot: Snapshot; bundled: boolean }>;
-  today: string;
-}
+export interface TradeDeps extends Omit<RunDeps, "schedule"> { reads: TradeReads }
 export interface TradeArgs {
   team_key: string; league_key: string;
   /** The other team: its team key or its name as Yahoo shows it. Without it, the team that has every `get` player. */
@@ -55,17 +48,14 @@ const norm = (s: string) => s.trim().toLowerCase();
 /** The calculator's player entry: what it reads, with the host's positions, rank and % rostered. */
 function refOf(p: YahooPlayer): PlayerRef {
   const r = toPlayerRef(p, { ranks: true });
-  const out: PlayerRef = { name: r.name };
-  if (r.positions) out.positions = r.positions;
-  if (r.status === "IL") out.status = "IL";
-  if (r.injury) out.injury = r.injury;
+  const out: PlayerRef = baseRef(p);
   if (r.rank !== undefined) out.rank = r.rank;
   if (r.pct_rostered !== undefined) out.pct_rostered = r.pct_rostered;
   return out;
 }
 
 /** The roster player a typed name means: the same player in the data file, or the same name. */
-function onRoster(typed: string, roster: PlayerRef[], snapshot: Snapshot): PlayerRef | undefined {
+function onRoster(typed: string, roster: PlayerRef[], snapshot: { players: Parameters<typeof resolvePlayer>[1] }): PlayerRef | undefined {
   const exact = roster.find((r) => norm(r.name) === norm(typed));
   if (exact) return exact;
   const h = resolvePlayer(typed, snapshot.players);
@@ -158,32 +148,26 @@ export async function analyzeYahooTrade(a: TradeArgs, d: TradeDeps): Promise<Any
       trade: { ...trade, other_roster: theirs } } as AnalyzeInput;
   }
 
-  let out: AnyObj;
-  try { out = analyzeLeague(request, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); }
-  markStale(out as never, snapshot, d.today);
-  if (bundled) markBundled(out as never, snapshot);
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, d.today);
   return { found: true, partner: partner.team_name, ...trimmed(out, a.cards === true), notes,
     read: { today: d.today, format: league.format ?? "h2h", your_players: mine.length, partner_players: theirs.length, give: giveRefs.map((r) => r.name), get: getRefs.map((r) => r.name) } };
 }
 
 /**
- * The result cut to what Claude needs to explain it (results count toward the user's usage): the trade itself, the warnings and
- * the data's age. The card data, the team check's blocks, every roster player's name check and the value basis of players not in
- * the trade are left out. With `cards`, the card comes back as HTML.
+ * The result cut to what Claude needs to explain it (results count toward the user's usage): the shared trim (no card data, no
+ * names that matched), then only the trade, the warnings and the data's age. A search keeps the value basis of the players in an
+ * offer only (an evaluation already gives only the players in the trade). With `cards`, the card comes back as HTML.
  */
 export function trimmed(out: AnyObj, cards: boolean): AnyObj {
-  const t: AnyObj = { ...(out.trade ?? {}) };
-  const card = t.card as TradeCard | RotoTradeCard | undefined;
-  delete t.card;
-  // Only the names that did not match one player (the rest matched, and are the rosters as read).
-  if (Array.isArray(t.names)) { const bad = t.names.filter((n: AnyObj) => n.status && n.status !== "matched"); if (bad.length) t.names = bad; else delete t.names; }
-  // A search: value basis only for the players in an offer (an evaluation already gives only the players in the trade).
+  const all = trimResult(out);
+  const t: AnyObj = { ...(all.trade ?? {}) };
+  if (Array.isArray(t.names)) { const odd = t.names.filter((n: AnyObj) => n?.status !== "matched"); if (odd.length) t.names = odd; else delete t.names; }
   if (t.mode === "search" && t.players_basis) {
     const named = new Set<string>();
     for (const o of [...(t.offers ?? []), ...(t.near_misses ?? [])]) for (const s of [o.give, o.get]) if (typeof s === "string") for (const n of s.split(" + ")) named.add(n);
     t.players_basis = Object.fromEntries(Object.entries(t.players_basis as AnyObj).filter(([k]) => named.has(k)));
   }
-  const res: AnyObj = { analysis: { trade: t, ...(out.warnings?.length ? { warnings: out.warnings } : {}), ...(out.stale_data ? { stale_data: out.stale_data } : {}), ...(out.snapshot ? { snapshot: out.snapshot } : {}) } };
-  if (cards && card) res.cards_html = { trade: card.kind === "roto-trade" ? renderRotoTradeCard(card as RotoTradeCard) : renderTradeCard(card as TradeCard) };
+  const res: AnyObj = { analysis: { trade: t, ...(all.warnings?.length ? { warnings: all.warnings } : {}), ...(all.stale_data ? { stale_data: all.stale_data } : {}), ...(all.snapshot ? { snapshot: all.snapshot } : {}) } };
+  if (cards) { const c = renderCards(out); if (c.trade) res.cards_html = { trade: c.trade }; }
   return res;
 }

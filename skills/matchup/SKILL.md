@@ -21,8 +21,8 @@ Made-up players and numbers. The user asks: "Will I win this week?"
 
 1. **Claude makes one call**, with no players and no stats: `yahoo_analyze_matchup({ team_key: "466.l.1001.t.3" })`. Nothing is read first and nothing is copied afterwards.
 2. **The connector reads Yahoo and the NBA schedule, in code**: both rosters with every player's positions, each side's real lineup for every day left (a day that only copies the day before counts as not set), the live score with tonight's games split out (#140), games played, live and left for both teams, and the day-by-day schedule.
-3. **The calculator runs in the same step** on exactly that data: games left 34 for you and 35 for them, week win chance with daily lineups 66%, most likely final 7-4, steals per game played 0.73 (8 in 11) against 1.44 (13 in 9). If Yahoo sent a player without positions, it stops and names him instead of guessing.
-4. **Claude explains the finished numbers**: "You're the favorite this week: 66% to win, most likely 7-4. You have 34 games left and they have 35. They lead in steals so far, 13 to 8, in two fewer games."
+3. **The calculator runs in the same step** on exactly that data: games left 30 for you and 28 for them, week win chance with daily lineups 58%, most likely final 5-4, steals per game played 0.75 (9 in 12) against 1.20 (12 in 10). If Yahoo sent a player without positions, it stops and names him instead of guessing.
+4. **Claude explains the finished numbers**: "You're the favorite this week: 58% to win, most likely 5-4. You have 30 games left and they have 28. They lead in steals so far, 12 to 9, in two fewer games."
 5. **What only the user knows** is added to the same call, nothing else: "assume Player X is out until Friday" becomes `scenarios: [{ name: "Player X", returns: "2026-12-18" }]`.
 
 Claude never types a roster into a request on this route, and never works out, estimates or rebuilds a number that already happened: the host's numbers or the calculator's, nothing else. The other routes below (browser, pasted text) are for leagues the connector does not cover.

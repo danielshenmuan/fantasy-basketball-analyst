@@ -11,6 +11,16 @@ This skill is read-only. Never ask for a password, and never make a pick for the
 
 **Supported:** snake drafts in head-to-head category leagues (any category list the other skills support) and head-to-head points leagues. **Not supported:** roto, auction drafts, keeper values, mock-draft practice. Say so plainly if asked.
 
+## How a run goes, with an example
+
+Made-up players and numbers. The user is in a 12-team draft, picking 5th, and says: "I'm on the clock, who should I take?"
+
+1. **Claude reads the draft room**: the four picks made so far in order, and the available players with their positions. There is no connector call for a draft room, so this is the one skill where Claude writes the picks and the available list into the request itself: copy the names exactly as shown.
+2. **Claude runs the calculator** with that list: `{"league":{"teams":12,"roster_spots":13,"format":"h2h_each_category"},"draft":{"my_slot":5,"picks":["Player A","Player B","Player C","Player D"],"available":[{"name":"Player E","positions":"SF"}, ...]}}`.
+3. **The calculator does the rest, in code**: it works out whose pick it is from the snake order, shortlists the best players left, and for each one finishes the rest of the draft many times with him on the user's roster and plays out the weeks. It returns Player E at 4.90 expected categories won a week, Player F at 4.89 and Player G at 4.82, with E and F in the `tie_group`.
+4. **Claude gives the answer in two lines, with no opinion of its own**: "Pick 5: Player E, 4.90 categories a week. Player F is as good within the noise (4.89); Player G is next at 4.82."
+5. **The next pick is the same run again**, with every pick made since added to `picks`. If it is not the user's turn, the calculator stops and says which pick is theirs.
+
 ## What you need
 
 1. **League settings** from the league card (or ask): `teams`, `roster_spots` (active spots, not IL), `slots` when the league has positions, `categories` or `scoring`, and `format` (`h2h_each_category` or `h2h_one_win`).
