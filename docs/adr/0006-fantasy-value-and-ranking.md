@@ -17,4 +17,4 @@ The project had several player numbers: a "headline" Fantasy Value (turnovers at
 ## Consequences
 
 - One implementation (`engine/src/scoring.ts`, `rank.ts`); nba_api runs the vendored engine bundle instead of a port.
-- Revisit how FV and FR are used (separate issue).
+- Revisited 2026-12-16 (issue #129, ANA-129, Daniel): the weights table, Minus 1 (worst weighted category, turnovers included) and the FV/FR split stay as decided. FR as a draft list scored 7.5 points of H2H matchup win rate below FV in 3 of 3 seasons, so decisions use FV and FR is for ranking lists only. Nothing from DURANT or DURANT H2H is adopted: FV ties both (-0.6 and +0.5 points). Results: [scoring-formulas.md](../scoring-formulas.md) back-test section. Open, on issue #11: whether draft help's simulated leaguemates draft by FR or FV.

@@ -9,7 +9,7 @@ The project has exactly two player numbers, plus two social scores. Decided with
 | **Social score** | Who had the best night (爆氣榜)? | one box score | own hand-tuned weights, fixed constants | social posts | nba_api `v_player_daily_game_stats_social` |
 | **Cold score** | Who had the worst night (爆胎榜)? | one box score | own hand-tuned weights, fixed constants | social posts | same view |
 
-FV is never used to rank players, and FR is never used inside an analysis. How the two are used is to be revisited (issue: "Revisit how we use Fantasy Value vs Fantasy Ranking").
+FV is never used to rank players, and FR is never used inside an analysis. Decided 2026-12-16 (issue #129, ANA-129): keep both as they are. Fantasy Ranking as a draft list lost 7.5 points of H2H matchup win rate to Fantasy Value in all three back-test seasons, so it stays a ranking only. Still open (tracked on issue #11): whether draft help's simulated leaguemates draft by Fantasy Ranking or Fantasy Value.
 
 **Removed** (2026-12-11): the "headline Fantasy Value" (turnovers at 0.2, `DEFAULT_TO_WEIGHT`), the plain equal-weight sum that ordered players inside the engine, the nightly rankings' Python port, and the frozen-constant per-game `z_score` (means 11.69 / 7.23 ... from the SportsBlaze era).
 
