@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { analyzeLeague, type AnalyzeInput, type PlayerRef, type Scenario } from "../analyze";
 import { renderMatchupCard, type MatchupCard } from "../card";
 import { renderLineupCard, type LineupCard } from "../card-lineup";
+import { finalOf } from "../periodover";
 import type { ScheduleSource } from "../schedule";
 import { resolvePlayer, type Snapshot } from "../snapshot";
 import { markBundled, markStale } from "../stale";
@@ -74,7 +75,9 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
   notes.push(...leagueNotes);
   const today = d.today;
-  if (m.period_end && m.period_end < today) return { found: true, over: true, week: m.week, so_far: m.so_far, games: m.games, notes: [...notes, "This matchup period is over: the live score is the final score."] };
+  // A finished matchup: the final is the categories won and lost on the score as it stands, with nothing to simulate.
+  if (m.period_end && m.period_end < today) return { found: true, over: true, week: m.week, week_start: m.week_start, period_end: m.period_end, opponent_name: m.opponent_name,
+    ...(m.so_far ? { final: finalOf({ league, roster: [], matchup: { so_far: m.so_far } } as unknown as AnalyzeInput) } : {}), so_far: m.so_far, games: m.games, notes: [...notes, "This matchup period is over: the live score is the final score."] };
 
   const plays = new Map((a.plays ?? []).map((x) => [x.name.toLowerCase(), x.plays]));
   const [me, opp] = [await d.reads.roster(a.team_key), await d.reads.roster(oppKey)];

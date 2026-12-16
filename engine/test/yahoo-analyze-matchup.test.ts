@@ -128,13 +128,16 @@ describe("#168 yahoo_analyze_matchup", () => {
     }
   }, 60000);
 
-  test("a period that is over returns the final score and runs nothing", async () => {
+  test("a period that is over returns the category result and the totals, and simulates nothing", async () => {
     setSystemTime(new Date("2026-12-15T17:00:00Z"));
     setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: "2026-12-15", cardDir: () => cards });
     try {
       const out = await run(yahoo());
       expect(out).toMatchObject({ found: true, over: true });
       expect(out.analysis).toBeUndefined();
+      expect(out.final).toMatchObject({ score: "5-4", result: "won" });
+      expect(out.final.categories).toContainEqual({ name: "TO", you: 120, opponent: 110, result: "lost" });
+      expect(out.so_far.you.pts).toBe(997);
     } finally {
       setSystemTime(new Date(`${TODAY}T17:00:00Z`));
       setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
