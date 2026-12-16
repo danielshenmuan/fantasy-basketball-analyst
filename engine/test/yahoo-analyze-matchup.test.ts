@@ -1,0 +1,126 @@
+/**
+ * Issue #168: yahoo_analyze_matchup reads both teams from Yahoo, builds the calculator's request itself and runs it.
+ * Every Yahoo response is made up (Yahoo's shape, no real data); the players are the test data file's.
+ */
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseYahooXml } from "../src/yahoo/vendor/client";
+import { runTool, setMatchupDeps, type Getter } from "../src/yahoo/tools";
+import type { ScheduleSource } from "../src/schedule";
+import { day, mine, nm, other, snapshot as base } from "./daily-moves.fixture";
+
+const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", "yahoo", name), "utf8");
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const POS = ["PG", "SG", "SF", "PF", "C"];
+const SLOTS = ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "UTIL", "UTIL"];
+/** One team's roster in Yahoo's shape: 10 starters in the league's slots, 3 on the bench. `dropPositions` leaves the eligible positions out. */
+function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dropPositions?: boolean; benchFirst?: boolean } = {}): string {
+  const players = idx.map((i, n) => {
+    const slot = n < 10 ? SLOTS[n]! : "BN";
+    const pos = POS[n % POS.length]!;
+    return `<player><player_key>466.p.${i + 1000}</player_key><player_id>${i + 1000}</player_id><name><full>${esc(nm(i))}</full></name>` +
+      `<editorial_team_abbr>X</editorial_team_abbr>${opts.dropPositions ? "" : `<eligible_positions><position>${pos}</position><position>Util</position></eligible_positions>`}` +
+      `<selected_position><position>${slot === "UTIL" ? "Util" : slot}</position></selected_position></player>`;
+  }).join("");
+  return `<fantasy_content><team><team_key>${teamKey}</team_key><name>${teamName}</name><roster><players count="${idx.length}">${players}</players></roster></team></fantasy_content>`;
+}
+
+const TODAY = "2026-12-08";
+function yahoo(opts: { dropOpponentPositions?: boolean } = {}): Getter & { calls: string[] } {
+  const calls: string[] = [];
+  const fixed: [RegExp, string][] = [
+    [/\/league\/466\.l\.1001\/settings/, "settings-full.xml"], [/\/game\/466\/game_weeks/, "game-weeks-full.xml"],
+    [/\/team\/466\.l\.1001\.t\.3\/matchups/, "team-matchups.xml"], [/\/league\/466\.l\.1001\/scoreboard/, "scoreboard-complete.xml"],
+    [/\/stats;type=date/, "day-stats-none.xml"],
+  ];
+  return {
+    calls,
+    async get<T>(path: string): Promise<T> {
+      calls.push(path);
+      if (/\/team\/466\.l\.1001\.t\.3\/roster/.test(path)) return parseYahooXml(rosterXml("466.l.1001.t.3", "Test Team A", mine)) as T;
+      if (/\/team\/466\.l\.1001\.t\.7\/roster/.test(path)) return parseYahooXml(rosterXml("466.l.1001.t.7", "Test Team G", other, { dropPositions: opts.dropOpponentPositions })) as T;
+      const hit = fixed.find(([re]) => re.test(path));
+      if (!hit) throw new Error(`no fixture for ${path}`);
+      return parseYahooXml(fixture(hit[1])) as T;
+    },
+  };
+}
+
+// The period is Nov 30 - Dec 13; both lineups play on staggered teams, so the test schedule covers the whole period.
+const days: Record<string, string[]> = {};
+for (let i = 0; i < 28; i++) days[day(i)] = [0, 2, 4].includes(i % 7) ? ["E1", "E2", "E3"] : ["L1", "L2", "L3"];
+const snapshot = { ...base, schedule: { source: "test", days } };
+const schedule: ScheduleSource & { asked: string[] } = {
+  asked: [],
+  async days(from, to) { this.asked.push(`days ${from} ${to}`); return Object.fromEntries(Object.entries(days).filter(([d]) => d >= from && d <= to)); },
+  async gamesLeft(from, to, today) {
+    this.asked.push(`left ${from} ${to}`);
+    const games: Record<string, number> = {};
+    for (const [d, ts] of Object.entries(days)) if (d >= from && d <= to) for (const t of ts) games[t] = (games[t] ?? 0) + 1;
+    return { games, today: { date: today, state: "not_started" } };
+  },
+};
+
+let home: string, cards: string;
+beforeAll(() => {
+  home = mkdtempSync(join(tmpdir(), "fa-yahoo-am-"));
+  cards = join(home, "cards");
+  process.env.FANTASY_ANALYST_HOME = home;
+  setSystemTime(new Date(`${TODAY}T17:00:00Z`));
+  setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
+});
+afterAll(() => { setSystemTime(); setMatchupDeps(undefined); rmSync(home, { recursive: true, force: true }); });
+
+const run = (y: Getter, extra: Record<string, unknown> = {}) => runTool("yahoo_analyze_matchup", { team_key: "466.l.1001.t.3", weeks: 200, ...extra }, y) as Promise<Record<string, any>>;
+
+describe("#168 yahoo_analyze_matchup", () => {
+  test("reads both teams and runs the calculator; positions reach it, and the real lineups are used", async () => {
+    const y = yahoo();
+    const out = await run(y);
+    expect(out.found).toBe(true);
+    const m = out.analysis.matchup;
+    expect(m.opponent).toBe("roster");
+    expect(m.so_far_counted).toBe(true);
+    // Both teams' lineups were read for every day from today to the period's end (Dec 8 - Dec 13 = 6 days), two reads a day, today's from the first.
+    expect(out.read).toMatchObject({ today: TODAY, week: 7, counted_from: TODAY, set_lineup_days: { you: 6, opponent: 6 } });
+    expect(y.calls.filter((c) => /\/roster;date=2026-12-1[0-3]/.test(c)).length).toBe(8);
+    // A card file was written exactly as the calculator draws it.
+    expect(readFileSync(out.card_files.matchup, "utf8")).toContain("<");
+    expect(schedule.asked.some((s) => s.startsWith("left 2026-12-08 2026-12-13"))).toBe(true);
+  }, 60000);
+
+  test("a player Yahoo sends with no positions stops the run and is named", async () => {
+    await expect(run(yahoo({ dropOpponentPositions: true }))).rejects.toThrow(/positions_missing.*the opponent: /);
+  });
+
+  test("the user's own answers pass through: a scenario shows on the result", async () => {
+    const out = await run(yahoo(), { scenarios: [{ name: nm(other[0]!), side: "opponent", out_until: "2026-12-10" }] });
+    expect(JSON.stringify(out.analysis.matchup)).toContain("assumption");
+  }, 60000);
+
+  test("when every game today is final, the count starts tomorrow", async () => {
+    const final: ScheduleSource = { days: schedule.days.bind(schedule), async gamesLeft(from, to, today) { const r = await schedule.gamesLeft(from, to, today); return { ...r, today: { date: today, state: "final" } }; } };
+    setMatchupDeps({ schedule: final, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => cards });
+    try {
+      const out = await run(yahoo());
+      expect(out.read).toMatchObject({ counted_from: "2026-12-09", today_state: "final", set_lineup_days: { you: 5, opponent: 5 } });
+    } finally {
+      setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
+    }
+  }, 60000);
+
+  test("a period that is over returns the final score and runs nothing", async () => {
+    setSystemTime(new Date("2026-12-15T17:00:00Z"));
+    setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: "2026-12-15", cardDir: () => cards });
+    try {
+      const out = await run(yahoo());
+      expect(out).toMatchObject({ found: true, over: true });
+      expect(out.analysis).toBeUndefined();
+    } finally {
+      setSystemTime(new Date(`${TODAY}T17:00:00Z`));
+      setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
+    }
+  });
+});

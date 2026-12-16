@@ -10,7 +10,7 @@ import { renderStreamingCard, type StreamingCard } from "./card-streaming";
 import { renderRotoStandingsCard, type RotoStandingsCard } from "./card-standings";
 import type { Snapshot } from "./snapshot";
 import { markBundled, markStale } from "./stale";
-import { realpathSync } from "node:fs";
+import { loadSnapshot } from "./snapshot-load";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--input <request.json>]
@@ -30,21 +30,6 @@ A request with "draft" is draft help (snake drafts, head-to-head categories or p
 
 /** The copy of the data bundled with the plugin (skills/team-check/data/snapshot.json, beside this script's folder). */
 const BUNDLED = fileURLToPath(new URL("../data/snapshot.json", import.meta.url));
-const same = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
-
-/** Downloads the data, or reads a file. Issue #75: when the download fails, falls back to the bundled copy and says so. */
-async function loadSnapshot(src: string): Promise<{ snapshot: Snapshot; bundled: boolean }> {
-  if (!src.startsWith("https://")) return { snapshot: JSON.parse(readFileSync(src, "utf8")) as Snapshot, bundled: same(src, BUNDLED) };
-  try {
-    const r = await fetch(src, { signal: AbortSignal.timeout(20000) });
-    if (!r.ok) throw new Error(`could not download the snapshot (HTTP ${r.status})`);
-    return { snapshot: (await r.json()) as Snapshot, bundled: false };
-  } catch (e) {
-    let local: Snapshot;
-    try { local = JSON.parse(readFileSync(BUNDLED, "utf8")) as Snapshot; } catch { throw e; }
-    return { snapshot: local, bundled: true };
-  }
-}
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
@@ -57,7 +42,7 @@ try {
   } else {
     const snapPath = arg("--snapshot");
     if (!snapPath) throw new Error("missing --snapshot <file>");
-    const { snapshot, bundled } = await loadSnapshot(snapPath);
+    const { snapshot, bundled } = await loadSnapshot(snapPath, BUNDLED);
     const inputPath = arg("--input");
     const input = JSON.parse(readFileSync(inputPath ?? 0, "utf8")) as AnalyzeInput;
     const out = analyzeLeague(input, snapshot);

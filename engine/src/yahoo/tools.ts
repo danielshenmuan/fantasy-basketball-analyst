@@ -13,6 +13,10 @@ import {
   dayStats, formatOf, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
+import { analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
+import { espnSchedule } from "../schedule";
+import { loadSnapshot } from "../snapshot-load";
+import { fileURLToPath } from "node:url";
 import { brokerBase, brokerExchange, brokerStartUrl, freshViaBroker } from "./broker";
 import { pendingLoopback, startLoopback, withHandoff } from "./loopback";
 import { appKeys, loadSignIn, readStatus, saveSignIn, signOut, statusPath, writePrivate } from "./session";
@@ -120,6 +124,18 @@ async function withRanks(y: Getter, leagueKey: string, players: YahooPlayer[]): 
     return e ? { ...p, ranks: e.ranks, percent_owned: e.percent_owned, percent_owned_delta: e.percent_owned_delta } : p;
   });
 }
+
+
+const SNAPSHOT_URL = "https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json";
+let depsOverride: Partial<MatchupDeps> | undefined;
+/** Tests inject the schedule, snapshot and card folder. */
+export const setMatchupDeps = (d: Partial<MatchupDeps> | undefined) => { depsOverride = d; };
+const matchupDeps = (): Omit<MatchupDeps, "reads"> => ({
+  schedule: espnSchedule(),
+  snapshot: () => loadSnapshot(SNAPSHOT_URL, fileURLToPath(new URL("../../team-check/data/snapshot.json", import.meta.url))),
+  today: easternToday(),
+  ...depsOverride,
+});
 
 /** ANA-152: how long yahoo_finish_sign_in waits for the hand-off. */
 let WAIT_MS = 120_000;
@@ -289,9 +305,37 @@ export const TOOLS: Tool[] = [
       else if (!m.so_far && m.status !== "preevent") notes.push("Yahoo sent no live stats for this matchup.");
       return {
         found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status, today,
-        opponent_name: m.opponent_name, opponent: opp ? opp.players.map((p) => toPlayerRef(p)) : null,
+        opponent_name: m.opponent_name, opponent_team_key: m.opponent_team_key, opponent: opp ? opp.players.map((p) => toPlayerRef(p)) : null,
         so_far: m.so_far, ...(beforeToday ? { so_far_before_today: beforeToday } : {}), notes,
       };
+    },
+  },
+  {
+    name: "yahoo_analyze_matchup",
+    description: "The whole matchup analysis in one call, done in code (issue #168): reads both rosters with positions, each side's real set lineup for every day left, the live score and the games left from Yahoo and the NBA schedule, runs the calculator, and returns its result plus the card files. Use it for any Yahoo matchup question instead of reading rosters and retyping them into analyze.mjs. `plays` answers the OUT-players question (`analysis.matchup.out_players`); `scenarios`, `lineup` and `availability` are what only the user knows. Show the files in `card_files` exactly as written where the chat app draws visuals. A player with no position stops the run and is named. About 1 Yahoo call a second: 2 calls for each day left, so allow up to half a minute in a two-week period.",
+    inputSchema: obj({
+      team_key: TEAM, week: s("integer", "Matchup week number; default the current week."),
+      scenarios: s("array", "The user's assumptions, e.g. [{\"name\":\"Player\",\"returns\":\"2026-12-18\"}, {\"side\":\"opponent\",\"name\":\"Player\",\"out_until\":\"2026-12-17\"}].", { items: { type: "object" } }),
+      lineup: s("array", "Names of the starters the user sets, when different from the lineup on Yahoo.", { items: { type: "string" } }),
+      availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
+      plays: s("array", "[{name, plays:true|false}] for each OUT player not in an IL slot, after asking the user.", { items: { type: "object" } }),
+      weeks: s("integer", "Simulated weeks (default 10000)."),
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const reads = {
+        matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
+        roster: (t: string, date?: string) => roster(y, t, date),
+        league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes }; },
+      };
+      return analyzeYahooMatchup({
+        team_key: teamKey, league_key: leagueKeyOf(teamKey), ...(Number.isInteger(a.week) ? { week: Number(a.week) } : {}),
+        ...(Array.isArray(a.scenarios) ? { scenarios: a.scenarios } : {}), ...(Array.isArray(a.lineup) ? { lineup: a.lineup.map(String) } : {}),
+        ...(a.availability && typeof a.availability === "object" ? { availability: a.availability } : {}),
+        ...(Array.isArray(a.plays) ? { plays: a.plays.map((p: AnyObj) => ({ name: String(p.name), plays: Boolean(p.plays) })) } : {}),
+        ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
+      }, { reads, ...matchupDeps() });
     },
   },
   {

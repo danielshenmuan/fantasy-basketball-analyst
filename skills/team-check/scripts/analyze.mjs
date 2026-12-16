@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync as readFileSync2, writeFileSync } from "node:fs";
 
 // src/ilroom.ts
 var normTag = (t) => {
@@ -9481,8 +9481,35 @@ function tradeWith(input, snapshot, st) {
   return out;
 }
 
+// src/snapshot-load.ts
+import { readFileSync, realpathSync } from "node:fs";
+var same = (a, b) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+};
+async function loadSnapshot(src, bundledPath) {
+  if (!src.startsWith("https://"))
+    return { snapshot: JSON.parse(readFileSync(src, "utf8")), bundled: same(src, bundledPath) };
+  try {
+    const r = await fetch(src, { signal: AbortSignal.timeout(20000) });
+    if (!r.ok)
+      throw new Error(`could not download the snapshot (HTTP ${r.status})`);
+    return { snapshot: await r.json(), bundled: false };
+  } catch (e) {
+    let local;
+    try {
+      local = JSON.parse(readFileSync(bundledPath, "utf8"));
+    } catch {
+      throw e;
+    }
+    return { snapshot: local, bundled: true };
+  }
+}
+
 // src/cli.ts
-import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 var USAGE = `Usage: analyze.mjs --snapshot <snapshot.json | https://url> [--input <request.json>]
 Reads a request as JSON from --input or stdin:
@@ -9499,31 +9526,6 @@ A request with "draft" is draft help (snake drafts, head-to-head categories or p
   --streaming-card-html <file>  also write the streaming card (an HTML fragment) to <file>: from matchup.daily.stream, else from waiver.adds_left.
   --standings-card-html <file>  also write the roto standings card (an HTML fragment) to <file>, in a roto league.`;
 var BUNDLED = fileURLToPath(new URL("../data/snapshot.json", import.meta.url));
-var same = (a, b) => {
-  try {
-    return realpathSync(a) === realpathSync(b);
-  } catch {
-    return false;
-  }
-};
-async function loadSnapshot(src) {
-  if (!src.startsWith("https://"))
-    return { snapshot: JSON.parse(readFileSync(src, "utf8")), bundled: same(src, BUNDLED) };
-  try {
-    const r = await fetch(src, { signal: AbortSignal.timeout(20000) });
-    if (!r.ok)
-      throw new Error(`could not download the snapshot (HTTP ${r.status})`);
-    return { snapshot: await r.json(), bundled: false };
-  } catch (e) {
-    let local;
-    try {
-      local = JSON.parse(readFileSync(BUNDLED, "utf8"));
-    } catch {
-      throw e;
-    }
-    return { snapshot: local, bundled: true };
-  }
-}
 function arg(name) {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : undefined;
@@ -9535,9 +9537,9 @@ try {
     const snapPath = arg("--snapshot");
     if (!snapPath)
       throw new Error("missing --snapshot <file>");
-    const { snapshot, bundled } = await loadSnapshot(snapPath);
+    const { snapshot, bundled } = await loadSnapshot(snapPath, BUNDLED);
     const inputPath = arg("--input");
-    const input = JSON.parse(readFileSync(inputPath ?? 0, "utf8"));
+    const input = JSON.parse(readFileSync2(inputPath ?? 0, "utf8"));
     const out = analyzeLeague(input, snapshot);
     if (!input.as_of)
       markStale(out, snapshot, new Date().toISOString().slice(0, 10));
