@@ -44,6 +44,8 @@ export interface MatchupArgs {
   plays?: { name: string; side?: "you" | "opponent"; plays: boolean }[];
   /** Dates the user gives for a player's return. */
   return_dates?: { name: string; side?: "you" | "opponent"; return_date: string }[];
+  /** Daily leagues: players to start or sit on given days, as `matchup.daily.start` / `.bench`. */
+  start?: { name: string; days?: string[] }[]; bench?: { name: string; days?: string[] }[];
   /** Also rank streaming pickups: reads the free agents in the categories still open. */
   streaming?: boolean; targets?: string[]; keep?: string[];
   weeks?: number;
@@ -124,15 +126,30 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   // Games left, and what to do about today's games (issue #140).
   let from = m.week_start && m.week_start > today ? m.week_start : today;
   const end: string = m.period_end ?? addDays(from, 6);
-  let gl = await d.schedule.gamesLeft(from, end, today);
-  if (gl.today?.state === "final") { from = addDays(today, 1); gl = await d.schedule.gamesLeft(from, end, today); }
+  const { snapshot, bundled } = await d.snapshot();
+  const periodStart = m.week_start && m.week_start < from ? m.week_start : from;
+  let gl: Awaited<ReturnType<ScheduleSource["gamesLeft"]>>, scheduleDays: Record<string, string[]>;
+  try {
+    gl = await d.schedule.gamesLeft(from, end, today);
+    if (gl.today?.state === "final") { from = addDays(today, 1); gl = await d.schedule.gamesLeft(from, end, today); }
+    scheduleDays = await d.schedule.days(periodStart, end);
+  } catch {
+    const own = snapshot.schedule?.days;
+    if (!own) throw new AnalysisError("The NBA schedule could not be read, and the data file has no day-by-day schedule: try again in a minute.");
+    from = m.week_start && m.week_start > today ? m.week_start : today;
+    scheduleDays = Object.fromEntries(Object.entries(own).filter(([x]) => x >= periodStart && x <= end));
+    const games: Record<string, number> = {};
+    for (const [x, teams] of Object.entries(scheduleDays)) if (x >= from) for (const t of teams) games[t] = (games[t] ?? 0) + 1;
+    gl = { games };
+    notes.push("The live NBA schedule could not be read, so the data file's schedule was used and today's games are counted as still to play.");
+  }
   const beforeToday = m.so_far && m.so_far_before_today && gl.today?.state !== "final";
   let soFar = beforeToday ? fillUntaken(m.so_far_before_today) : m.so_far;
   // The first day of the period, with games being played: nothing is banked before today.
   if (beforeToday && !playedAny(soFar.you) && !playedAny(soFar.opponent)) soFar = null;
 
-  const { snapshot, bundled } = await d.snapshot();
-  const scheduleDays = await d.schedule.days(m.week_start && m.week_start < from ? m.week_start : from, end);
+  // The connector's note on a stat left out of so_far_before_today matters only when that score is the one used.
+  if (!beforeToday) for (let i = notes.length - 1; i >= 0; i--) if (notes[i]!.includes("so_far_before_today leaves")) notes.splice(i, 1);
 
   // The lineup each side has set for every day left. Yahoo shows a day nobody has set as a copy of the day before (checked live
   // Dec 15), so a coming day that is an exact copy is not a set lineup: the best lineup is used for it. Taken as set, an idle
@@ -155,7 +172,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
         else list.push({ date: day, starters: known(players) });
       }
     }
-    if (setOpp.length) notes.push("The opponent's lineup for days to come is what Yahoo shows now; they can still change it.");
+    if (setOpp.some((x) => x.date > today)) notes.push("The opponent's lineup for days to come is what Yahoo shows now; they can still change it.");
     if (unset.you.length || unset.opponent.length)
       notes.push(`Not set on Yahoo yet (the same lineup as the day before), so the best lineup is used: ${[...(unset.you.length ? [`your team ${unset.you.join(", ")}`] : []), ...(unset.opponent.length ? [`the opponent ${unset.opponent.join(", ")}`] : [])].join("; ")}.`);
   }
@@ -173,7 +190,8 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
       opponent_name: m.opponent_name ?? opp.team_name, week_label: `Week ${m.week}`,
       ...(soFar ? { so_far: { ...(soFar as AnyObj), games_left: gl.games } as never } : {}),
       ...(a.scenarios ? { scenarios: a.scenarios } : {}), ...(a.lineup ? { lineup: a.lineup } : {}),
-      ...(daily ? { daily: { from, ...(setMine.length ? { set_lineup: setMine } : {}), ...(setOpp.length ? { opponent_set_lineup: setOpp } : {}) } } : {}),
+      ...(daily ? { daily: { from, ...(setMine.length ? { set_lineup: setMine } : {}), ...(setOpp.length ? { opponent_set_lineup: setOpp } : {}),
+        ...(a.start?.length ? { start: a.start } : {}), ...(a.bench?.length ? { bench: a.bench } : {}) } } : {}),
       ...(a.weeks ? { weeks: a.weeks } : {}),
     },
     ...(a.availability ? { availability: a.availability } : {}),
@@ -194,7 +212,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
       ...(a.targets?.length ? { targets: a.targets } : {}), ...(a.keep?.length ? { keep: a.keep } : {}),
     };
     out = run();
-  } else if (a.streaming) notes.push("This league sets lineups weekly, so there is no day-by-day streaming plan.");
+  } else if (a.streaming && !daily) notes.push("This league sets lineups weekly, so there is no day-by-day streaming plan.");
   markStale(out as never, snapshot, today);
   if (bundled) markBundled(out as never, snapshot);
 

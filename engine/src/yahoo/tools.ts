@@ -370,6 +370,8 @@ export const TOOLS: Tool[] = [
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
       plays: s("array", "[{name, plays:true|false}] for each OUT player not in an IL slot, after asking the user.", { items: { type: "object" } }),
       return_dates: s("array", "[{name, side?: \"you\"|\"opponent\", return_date: \"YYYY-MM-DD\"}] when the user says when a player is back.", { items: { type: "object" } }),
+      start: s("array", "Daily leagues: players to start, [{name, days: [\"YYYY-MM-DD\"]}].", { items: { type: "object" } }),
+      bench: s("array", "Daily leagues: players to sit, same shape.", { items: { type: "object" } }),
       streaming: s("boolean", "true: also read the free agents in the categories still open and rank streaming pickups, with the adds left this week."),
       targets: s("array", "Streaming: categories the user is going for.", { items: { type: "string" } }),
       keep: s("array", "Streaming: players never to drop.", { items: { type: "string" } }),
@@ -397,6 +399,7 @@ export const TOOLS: Tool[] = [
           return { name: String(p.name), ...side(p), return_date: String(p.return_date) };
         }) } : {}),
         ...(a.cards === true ? { cards: true } : {}), ...(a.streaming === true ? { streaming: true } : {}),
+        ...(Array.isArray(a.start) ? { start: a.start } : {}), ...(Array.isArray(a.bench) ? { bench: a.bench } : {}),
         ...(Array.isArray(a.targets) ? { targets: a.targets.map(String) } : {}), ...(Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
       }, { reads, ...matchupDeps() });

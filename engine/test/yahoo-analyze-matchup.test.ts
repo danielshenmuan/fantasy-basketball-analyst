@@ -218,3 +218,22 @@ describe("#168 cards, notes and dates", () => {
     expect(out.analysis.matchup.daily.inputs.as_of).toBe(TODAY); // the data file is from Nov 23
   }, 60000);
 });
+
+describe("#168 when the schedule or the day needs care", () => {
+  const using = async (s: Partial<ScheduleSource>, f: () => Promise<void>) => {
+    const deps = { snapshot: async () => ({ snapshot, bundled: false }), today: TODAY };
+    setMatchupDeps({ ...deps, schedule: { days: schedule.days.bind(schedule), gamesLeft: schedule.gamesLeft.bind(schedule), ...s } });
+    try { await f(); } finally { setMatchupDeps({ ...deps, schedule }); }
+  };
+  test("a live schedule that cannot be read falls back to the data file's, and says so", async () => {
+    await using({ async gamesLeft() { throw new Error("down"); } }, async () => {
+      const out = await run(yahoo());
+      expect(out.analysis.matchup.daily.inputs.games_left).toEqual((await (async () => { setMatchupDeps({ snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, schedule }); return run(yahoo()); })()).analysis.matchup.daily.inputs.games_left);
+      expect(out.notes.join(" ")).toContain("data file's schedule was used");
+    });
+  }, 60000);
+  test("sitting a player is one argument, not a request by hand", async () => {
+    const base = await run(yahoo()), out = await run(yahoo(), { bench: [{ name: nm(mine[0]!), days: ["2026-12-09"] }] });
+    expect(JSON.stringify(out.analysis.matchup.daily)).not.toBe(JSON.stringify(base.analysis.matchup.daily));
+  }, 60000);
+});

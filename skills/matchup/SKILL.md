@@ -11,6 +11,10 @@ Compares the user's roster with their real opponent's for one week. A script doe
 
 This skill is read-only. Never ask for a password and never send adds, drops, trades or lineup changes.
 
+## Games played and other past numbers
+
+For anything that already happened (scores, totals, games played, per-game rates), use only the host's numbers. **Never estimate them, and never rebuild them from game logs or player data** (issue #159). On Yahoo, `games.you` / `games.opponent` give `played` (games actually played by starters), `live`, `remaining` and `per_game_played` (each stat per game played): quote those. `yahoo_completed` also counts starters who sat out, so it can be higher: when it differs, say "Yahoo counts N, including games a starter sat out". For a question about these numbers alone, `yahoo_matchup` with `games_played: true` is enough. If a number is not available, say which one, and give the rest.
+
 ## What you need
 
 1. **League settings**: number of teams, starters (players who count each week) and active roster spots (`roster_spots`: starters plus bench, **not** IL slots; IL slots are `il_slots`). Use the user's **league card** (a pasted "FANTASY LEAGUE CARD", or `~/.fantasy-analyst/league.json`) if there is one; otherwise suggest the `setup` skill, and ask directly in the meantime.
@@ -22,7 +26,7 @@ This skill is read-only. Never ask for a password and never send adds, drops, tr
 
 Read both rosters, the opponent and the live score **in one pass without asking for pasted text**: follow `../analyst/reading-a-league.md` (Yahoo matchup and team pages; ESPN `view=mMatchup` for the opponent and banked stats, and `view=mRoster` for both rosters). Ask the user to paste only when those routes fail. Move on only when the one before fails, and say why in a few words.
 
-0. **Yahoo leagues with the plugin's connector signed in: one call does it all (issue #168).** `yahoo_analyze_matchup` with the user's `team_key` reads both rosters with positions, each side's real set lineup for every day left, the live score and the games left, builds the request and runs the calculator itself, and returns the result (`analysis`), the card files (`card_files`, show them exactly as written) and what it read (`read`). **Do not read rosters and retype them into the request on this route**: Claude never copies a roster, so no position or stat can be lost. Pass only what the user says: `scenarios`, `lineup`, `availability`, and `plays` for the OUT-players question (`analysis.matchup.out_players`, issue #164). A player Yahoo sends without positions stops it by name: look him up with `yahoo_players` and ask the user only if Yahoo has none. Everything below about the request still describes what the calculator reads, and the routes after this one are for leagues the connector does not cover.
+0. **Yahoo leagues with the plugin's connector signed in: one call does it all (issue #168).** `yahoo_analyze_matchup` with the user's `team_key` reads both rosters with positions, each side's real set lineup for every day left, the live score and the games left, builds the request and runs the calculator itself, and returns the result (`analysis`), the games played (`games`), what to pass on (`notes`) and what it read (`read`). Add `cards: true` when the chat app can draw visuals and show each card in `cards_html` exactly as written; never save them to a file. Add `streaming: true` for the streaming plan: it reads the free agents and the adds left itself (`targets`, `keep` when the user names any). **Do not read rosters and retype them into the request on this route**: Claude never copies a roster, so no position or stat can be lost. Pass only what the user says: `scenarios`, `lineup`, `start` / `bench`, `availability`, `return_dates`, and `plays` for the OUT-players question (`analysis.matchup.out_players`, issue #164). A player Yahoo sends without positions stops it by name: look him up with `yahoo_players` and ask the user only if Yahoo has none. A finished matchup comes back with `over: true` and `final` (the categories won and lost): give that result and the totals. An answer with `analyzed: false` has no result: say its `note`. Coming days that nobody has set on Yahoo are named in `notes`, and the best lineup is used for them. Everything below about the request still describes what the calculator reads, and the routes after this one are for leagues the connector does not cover.
 1. A connected league tool for that site. On Yahoo, the plugin's Yahoo connector (the single call above, or piece by piece): `yahoo_roster` for your roster and `yahoo_matchup` for the opponent, his roster, the period dates and the live score with made and attempted shots (exact, not estimated); `yahoo_free_agents` with `free_agents_only: true` for streaming lists. See "Yahoo-linked mode" in `../analyst/reading-a-league.md`.
 2. Claude in Chrome, in the user's own signed-in browser (open the pages in a new tab).
 3. The built-in browser or computer use; if a login is needed, ask the user to sign in themselves.
@@ -30,7 +34,7 @@ Read both rosters, the opponent and the live score **in one pass without asking 
 5. Screenshots of those pages.
 6. The user types the names.
 
-**Before running anything, show both rosters and the league settings and ask the user to confirm.** Misread names are the most likely source of a wrong answer.
+**Before running anything, show both rosters and the league settings and ask the user to confirm** (not after `yahoo_analyze_matchup`, which reads them in code). Misread names are the most likely source of a wrong answer.
 
 ## A week already under way
 
