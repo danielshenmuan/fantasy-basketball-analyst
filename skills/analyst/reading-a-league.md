@@ -56,7 +56,8 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 | Free-agent lists by category | `yahoo_free_agents` with `sorts` (the in-play and swing categories by the league's names, plus `"yahoo_rank"` as the fallback list) and `window` (`last7` = the 7 days through yesterday, `last30` = the 30 days through yesterday, or `season`; checked live, issue #142); `free_agents_only: true` for streaming | `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`, as returned |
 | One player: status, rank, % rostered, who has him | `yahoo_players` | answer text, or `rank` / `pct_rostered` |
 | Standings (and roto totals) | `yahoo_standings` | outlook `standings` and `record`; roto `league.standings` from `roto_totals` (add each team's roster and mark yours `me: true`) |
-| Everything the outlook needs | `yahoo_outlook` | `league`, and `outlook` (record, standings, remaining matchups with opponent rosters, playoffs); add `outlook.so_far` from `yahoo_matchup` |
+| The whole outlook, run in code | `yahoo_analyze_outlook` | nothing: it reads everything and runs the calculator itself (issue #175); pass only `move` by names and `return_dates` |
+| Outlook reads, for a request built by hand | `yahoo_outlook` | `league`, and `outlook` (record, standings, remaining matchups with opponent rosters, playoffs); add `outlook.so_far` from `yahoo_matchup` |
 | Status alerts for your players | `yahoo_status_changes` | answer text (see below) |
 
 What the API does **not** give, and where it still comes from:

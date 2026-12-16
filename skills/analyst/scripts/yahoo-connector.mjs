@@ -14620,6 +14620,168 @@ function trimmed(out, cards) {
   return res;
 }
 
+// src/yahoo/outlook-run.ts
+var stop = (note, extra = {}) => ({ found: true, analyzed: false, note, ...extra });
+async function analyzeYahooOutlook(a, d) {
+  const today = d.today;
+  const lg = await d.reads.league(a.league_key, a.team_key);
+  const league = lg.league;
+  if (league.format === "roto")
+    throw new AnalysisError("This is a roto league: it has no weekly matchups or playoff bracket. Use the team check instead.");
+  const notes = [...lg.notes];
+  const standings = await d.reads.standings(a.league_key);
+  if (standings.length && standings.every((t) => t.wins + t.losses + t.ties === 0 && t.rank === null))
+    return stop("Every team is 0-0 with no rank: the league may not have drafted yet, or it is inactive this season, so there is no outlook to run.");
+  if (!lg.playoffs.teams || !lg.playoffs.first_week)
+    return stop("Yahoo shows no playoffs for this league (no playoff teams or first playoff week), so there is no playoff outlook to run.");
+  const periods = league.matchup_periods ?? [];
+  const endOf = (start) => periods.find((p) => p.start <= start && start <= p.end)?.end ?? addDays3(start, 6);
+  const remaining = lg.remaining.filter((w) => endOf(w.week_start) >= today);
+  if (!remaining.length)
+    return stop("No regular-season matchups are left: the regular season is over.", { playoffs: lg.playoffs });
+  const all = await d.reads.rosters(a.league_key);
+  const mine = all.find((t) => t.team_key === a.team_key);
+  if (!mine?.players.length)
+    return stop("Your team has no players on the roster: the league may not have drafted yet, or it is inactive this season.");
+  const byKey = new Map(all.map((t) => [t.team_key, t]));
+  const { snapshot, bundled } = await d.snapshot();
+  const first = remaining[0];
+  let soFar;
+  let live = "none";
+  if (first.week_start < today) {
+    const m = await d.reads.matchup(a.team_key);
+    if (m.found && m.so_far && m.week_start === first.week_start && m.period_end && today <= m.period_end) {
+      let from = today;
+      let gl = await d.schedule.gamesLeft(from, m.period_end, today).catch(() => null);
+      if (gl?.today?.state === "final") {
+        from = addDays3(today, 1);
+        gl = from <= m.period_end ? await d.schedule.gamesLeft(from, m.period_end, today).catch(() => null) : { games: {} };
+      }
+      if (!gl) {
+        const games = {};
+        for (const [x, teams] of Object.entries(snapshot.schedule?.days ?? {}))
+          if (x >= today && x <= m.period_end)
+            for (const t of teams)
+              games[t] = (games[t] ?? 0) + 1;
+        gl = { games };
+        notes.push("The live NBA schedule could not be read, so the data file's schedule was used and today's games are counted as still to play.");
+      }
+      const beforeToday = m.so_far_before_today && gl.today?.state !== "final";
+      const score = beforeToday ? fillUntaken(m.so_far_before_today) : fillUntaken(m.so_far);
+      if (!beforeToday || playedAny(score.you) || playedAny(score.opponent)) {
+        soFar = { ...score, games_left: gl.games };
+        live = beforeToday ? "so_far_before_today" : "so_far";
+      }
+      for (const n of m.notes ?? [])
+        if (n !== todayNote(today) && (beforeToday || !n.includes("so_far_before_today leaves")))
+          notes.push(n);
+    } else
+      notes.push("Yahoo sent no live score for the week under way, so it is scored from 0-0.");
+  }
+  const end = league.season_end;
+  const own = snapshot.schedule?.days ?? {};
+  const last = Object.keys(own).sort().at(-1);
+  let scheduleDays;
+  if (end && (!last || last < end)) {
+    const from = last && last >= today ? addDays3(last, 1) : today;
+    try {
+      scheduleDays = await d.schedule.days(from, end);
+    } catch {
+      notes.push(`The NBA schedule after ${last ?? today} could not be read: those weeks use an average week of games.`);
+    }
+  }
+  const roster = mine.players.map(refOf2);
+  const idOf = (n) => {
+    const h = resolvePlayer(n, snapshot.players);
+    return h.status === "matched" ? h.player.id : null;
+  };
+  const same = (x, y) => x.toLowerCase() === y.toLowerCase() || idOf(x) !== null && idOf(x) === idOf(y);
+  const onMine = (n, what) => {
+    const hit = roster.find((p) => same(p.name, n));
+    if (!hit)
+      throw new AnalysisError(`${what}: "${n}" is not on your roster.`);
+    return hit.name;
+  };
+  const elsewhere = async (n) => {
+    for (const t of all) {
+      if (t.team_key === a.team_key)
+        continue;
+      const p = t.players.find((x) => same(x.name, n));
+      if (p)
+        return refOf2(p);
+    }
+    const found = await d.reads.search(a.league_key, n);
+    const p = found.find((x) => same(x.name, n)) ?? (found.length === 1 ? found[0] : undefined);
+    if (!p)
+      throw new AnalysisError(`"${n}" was not found in this league on Yahoo${found.length ? ` (closest: ${found.slice(0, 3).map((x) => x.name).join(", ")})` : ""}.`);
+    return refOf2(p);
+  };
+  let move;
+  if (a.move) {
+    const mv = a.move;
+    move = {
+      ...mv.add ? { add: await elsewhere(mv.add) } : {},
+      ...mv.drop ? { drop: onMine(mv.drop, "drop") } : {},
+      ...mv.give?.length ? { give: mv.give.map((n) => onMine(n, "give")) } : {},
+      ...mv.get?.length ? { get: await Promise.all(mv.get.map(elsewhere)) } : {}
+    };
+    if (!move.add && !move.get?.length && !move.drop && !move.give?.length)
+      move = undefined;
+  }
+  for (const r of a.return_dates ?? []) {
+    const hit = [...roster, ...move?.add && typeof move.add === "object" ? [move.add] : [], ...move?.get ?? []].find((p) => same(p.name, r.name));
+    if (!hit)
+      throw new AnalysisError(`return_dates: "${r.name}" is not on your roster or in the move.`);
+    hit.return_date = r.return_date;
+  }
+  const record = standings.find((t) => t.team_key === a.team_key);
+  const request = {
+    league,
+    roster,
+    as_of: today,
+    ...scheduleDays && Object.keys(scheduleDays).length ? { schedule_days: scheduleDays } : {},
+    outlook: {
+      record: record ? { wins: record.wins, losses: record.losses, ties: record.ties } : { wins: 0, losses: 0, ties: 0 },
+      standings: standings.filter((t) => t.team_key !== a.team_key).map((t) => ({ team: t.team, wins: t.wins, losses: t.losses, ties: t.ties })),
+      remaining: remaining.map((w) => {
+        const r = w.opponent_team_key ? byKey.get(w.opponent_team_key) : undefined;
+        return { week_start: w.week_start, ...w.opponent_name ? { opponent_name: w.opponent_name } : {}, ...r?.players.length ? { opponent: r.players.map(refOf2) } : {} };
+      }),
+      playoffs: { teams: lg.playoffs.teams, first_week: lg.playoffs.first_week },
+      ...soFar ? { so_far: soFar } : {},
+      ...move ? { move } : {},
+      ...a.weeks ? { weeks: a.weeks } : {},
+      ...a.runs ? { runs: a.runs } : {}
+    },
+    team_name: mine.team_name
+  };
+  if (!record)
+    notes.push("Your team is not in Yahoo's standings: your record was taken as 0-0.");
+  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
+  const outlook = trimResult({ outlook: out.outlook }).outlook;
+  return {
+    found: true,
+    analyzed: true,
+    team_name: mine.team_name,
+    record: request.outlook.record,
+    outlook,
+    ...a.cards && out.outlook?.card ? { cards_html: { outlook: renderCards({ outlook: out.outlook }).outlook } } : {},
+    warnings: out.warnings ?? [],
+    ...out.stale_data ? { stale_data: out.stale_data } : {},
+    ...bundled ? { snapshot: out.snapshot } : {},
+    notes,
+    read: {
+      today,
+      weeks_left: remaining.length,
+      first_week: first.week_start,
+      live_score: live,
+      opponents_read: request.outlook.remaining.filter((w) => w.opponent).length,
+      ...scheduleDays ? { schedule_read_from_nba: Object.keys(scheduleDays).length } : {},
+      ...move ? { move } : {}
+    }
+  };
+}
+
 // src/schedule.ts
 var FIX = { WSH: "WAS", NY: "NYK", GS: "GSW", NO: "NOP", SA: "SAS", UTAH: "UTA" };
 var dates = (from, to) => {
@@ -15492,8 +15654,51 @@ var TOOLS = [
     }
   },
   {
+    name: "yahoo_analyze_outlook",
+    description: "The whole season outlook in one call, done in code (issue #175): reads the user's record, every team's record, the remaining regular-season matchups with each opponent's roster (positions kept), the playoffs, the live score of the week under way and the NBA schedule, runs the calculator, and returns `outlook` (projected wins, playoff, seed, bye and title chances, each remaining week's win chance). Use it for any Yahoo playoff or outlook question instead of yahoo_outlook plus analyze.mjs. `move` compares a change by names only (add/drop or give/get): every player is read from Yahoo. `return_dates` are what the user says about a player's return. With `cards` true the outlook card comes back as HTML in `cards_html.outlook`: show it exactly as written. A league not started, with no playoffs or with the regular season over returns `analyzed: false` and a plain `note`. A player with no position stops the run and is named. Takes 20 to 90 seconds.",
+    inputSchema: obj({
+      team_key: TEAM,
+      move: s("object", "A change to compare, names only: {add, drop} or {give: [names], get: [names]}.", { properties: { add: { type: "string" }, drop: { type: "string" }, give: { type: "array", items: { type: "string" } }, get: { type: "array", items: { type: "string" } } }, additionalProperties: false }),
+      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when one of their players (or one the move brings in) is back.', { items: { type: "object" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the outlook card as HTML in cards_html.outlook."),
+      weeks: s("integer", "Simulated weeks per remaining week (default 2000)."),
+      runs: s("integer", "Simulated seasons (default 5000).")
+    }, ["team_key"]),
+    yahoo: true,
+    async run(a, y) {
+      const teamKey = assertTeamKey(String(a.team_key));
+      const shared = readsFor(y);
+      const reads = {
+        league: async (leagueKey, t) => {
+          const sched = await y.get(`/team/${assertTeamKey(t)}/matchups`);
+          const { linked } = await leagueOf(y, leagueKey, t, sched);
+          return { league: linked.league, notes: linked.notes, playoffs: { teams: linked.card.playoffs.teams, first_week: linked.card.playoffs.first_week }, remaining: remainingMatchups(sched, t, linked.card.playoffs.start_week) };
+        },
+        standings: async (leagueKey) => linkedStandings(await shared.standings(leagueKey)),
+        rosters: shared.allRosters,
+        matchup: (t) => TOOLS.find((x) => x.name === "yahoo_matchup").run({ team_key: t }, y),
+        search: async (leagueKey, name) => await searchPlayers(y, leagueKey, name) ?? []
+      };
+      const names = (v) => Array.isArray(v) ? v.map(String) : undefined;
+      const mv = a.move && typeof a.move === "object" ? a.move : undefined;
+      return analyzeYahooOutlook({
+        team_key: teamKey,
+        league_key: leagueKeyOf(teamKey),
+        ...mv ? { move: { ...mv.add ? { add: String(mv.add) } : {}, ...mv.drop ? { drop: String(mv.drop) } : {}, ...names(mv.give) ? { give: names(mv.give) } : {}, ...names(mv.get) ? { get: names(mv.get) } : {} } } : {},
+        ...Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p) => {
+          if (!ymd2(p.return_date))
+            throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), return_date: String(p.return_date) };
+        }) } : {},
+        ...a.cards === true ? { cards: true } : {},
+        ...Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {},
+        ...Number.isInteger(a.runs) ? { runs: Number(a.runs) } : {}
+      }, { reads, ...runDeps() });
+    }
+  },
+  {
     name: "yahoo_outlook",
-    description: "Everything the outlook skill reads, in one go: the user's record, every other team's record, the remaining regular-season matchups with each opponent's name and roster, and the playoffs (teams, first week). Send the live score of the current week from yahoo_matchup as outlook.so_far. 5 Yahoo calls.",
+    description: "What the outlook reads, as raw lists, for a request built by hand (pasted or checked by the user): the user's record, every other team's record, the remaining regular-season matchups with each opponent's name and roster, and the playoffs. For the outlook itself use yahoo_analyze_outlook instead. 5 Yahoo calls.",
     inputSchema: obj({ team_key: TEAM }, ["team_key"]),
     yahoo: true,
     async run(a, y) {

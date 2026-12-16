@@ -66,6 +66,8 @@ Run the chosen skill's steps using what you already read; do not read the league
 
 **A Yahoo trade question is one call too**, `yahoo_analyze_trade` (issue #174): `give` and `get` as the user named them, or `search: true` with `partner` for trade ideas. It reads every roster, Yahoo's ranks and (roto) the standings and runs the analysis itself; see "How a run goes" in the `trade` skill.
 
+**A Yahoo playoff or outlook question is one call too**, `yahoo_analyze_outlook` (`cards: true` where visuals can be drawn; `move` by names when the user asks about a pickup or trade): it reads the standings, remaining opponents and live score and runs the outlook itself. See "Yahoo leagues with the plugin's connector" in the `outlook` skill.
+
 **A pickup question in a daily-lineup league** (`lineup: daily` on the card, "who should I pick up", "stream a spot", "how do I use my adds this week") with a known opponent this week: run the `matchup` skill with `matchup.daily.stream` (free agents only, `adds_left`), not the plain waiver ranking. Its streaming plan is the day-by-day answer for this week. Use `waiver` when the question is about the next few weeks or the rest of the season, or in a weekly-lock or roto league.
 
 ## 5. Cards first, without being asked
