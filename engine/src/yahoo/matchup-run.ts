@@ -74,7 +74,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
   notes.push(...leagueNotes);
   const today = d.today;
-  if (m.period_end && m.period_end < today) return { found: true, over: true, week: m.week, so_far: m.so_far, notes: [...notes, "This matchup period is over: the live score is the final score."] };
+  if (m.period_end && m.period_end < today) return { found: true, over: true, week: m.week, so_far: m.so_far, games: m.games, notes: [...notes, "This matchup period is over: the live score is the final score."] };
 
   const plays = new Map((a.plays ?? []).map((x) => [x.name.toLowerCase(), x.plays]));
   const [me, opp] = [await d.reads.roster(a.team_key), await d.reads.roster(oppKey)];
@@ -144,7 +144,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   if (mo.card) { cards.matchup = join(dir(), "matchup.html"); writeFileSync(cards.matchup, renderMatchupCard(mo.card as MatchupCard) + "\n"); }
   if (mo.lineup_card) { cards.lineup = join(dir(), "lineup.html"); writeFileSync(cards.lineup, renderLineupCard(mo.lineup_card as LineupCard) + "\n"); }
   return {
-    found: true, analysis: out, card_files: cards, notes,
+    found: true, so_far: m.so_far, games: m.games, analysis: out, card_files: cards, notes,
     read: { today, week: m.week, period: [m.week_start, m.period_end], counted_from: from, today_state: gl.today?.state ?? null,
       live_score: soFar ? (m.so_far_before_today && soFar === m.so_far_before_today ? "so_far_before_today" : "so_far") : "none",
       set_lineup_days: { you: setMine.length, opponent: setOpp.length }, days_not_set: unset },

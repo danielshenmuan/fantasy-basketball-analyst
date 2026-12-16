@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
+import { gamesPlayed, perGame } from "../src/yahoo/map";
 import { runTool, setMatchupDeps, type Getter } from "../src/yahoo/tools";
 import type { ScheduleSource } from "../src/schedule";
 import { day, mine, nm, other, snapshot as base } from "./daily-moves.fixture";
@@ -16,14 +17,14 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const POS = ["PG", "SG", "SF", "PF", "C"];
 const SLOTS = ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "UTIL", "UTIL"];
 /** One team's roster in Yahoo's shape: 10 starters in the league's slots, 3 on the bench. `dropPositions` leaves the eligible positions out. */
-function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dropPositions?: boolean; swap?: boolean } = {}): string {
+function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dropPositions?: boolean; swap?: boolean; stats?: boolean } = {}): string {
   const players = idx.map((i, n) => {
     // `swap`: the last starter and the first bench player trade places.
     const at = opts.swap && (n === 9 || n === 10) ? 19 - n : n, slot = at < 10 ? SLOTS[at]! : "BN";
     const pos = POS[n % POS.length]!;
     return `<player><player_key>466.p.${i + 1000}</player_key><player_id>${i + 1000}</player_id><name><full>${esc(nm(i))}</full></name>` +
       `<editorial_team_abbr>X</editorial_team_abbr>${opts.dropPositions ? "" : `<eligible_positions><position>${pos}</position><position>Util</position></eligible_positions>`}` +
-      `<selected_position><position>${slot === "UTIL" ? "Util" : slot}</position></selected_position></player>`;
+      `<selected_position><position>${slot === "UTIL" ? "Util" : slot}</position></selected_position>${opts.stats ? `<player_stats><stats><stat><stat_id>9004003</stat_id><value>${n === 1 ? "0/0" : "3/7"}</value></stat><stat><stat_id>17</stat_id><value>0</value></stat></stats></player_stats>` : ""}</player>`;
   }).join("");
   return `<fantasy_content><team><team_key>${teamKey}</team_key><name>${teamName}</name><roster><players count="${idx.length}">${players}</players></roster></team></fantasy_content>`;
 }
@@ -43,8 +44,8 @@ function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponen
       calls.push(path);
       const date = /;date=(\d{4}-\d{2}-\d{2})/.exec(path)?.[1] ?? TODAY;
       const swap = (side: "you" | "opponent") => !opts.idle?.includes(side) && Number(date.slice(8)) % 2 === 1;
-      const you = () => rosterXml("466.l.1001.t.3", "Test Team A", mine, { swap: swap("you") });
-      const them = () => rosterXml("466.l.1001.t.7", "Test Team G", other, { dropPositions: opts.dropOpponentPositions, swap: swap("opponent") });
+      const you = () => rosterXml("466.l.1001.t.3", "Test Team A", mine, { swap: swap("you"), stats: path.includes("/players/stats") });
+      const them = () => rosterXml("466.l.1001.t.7", "Test Team G", other, { dropPositions: opts.dropOpponentPositions, swap: swap("opponent"), stats: path.includes("/players/stats") });
       if (path.startsWith("/teams;team_keys=")) return parseYahooXml(`<fantasy_content><teams count="2">${(you() + them()).replace(/<\/?fantasy_content>/g, "")}</teams></fantasy_content>`) as T;
       if (/\/team\/466\.l\.1001\.t\.3\/roster/.test(path)) return parseYahooXml(you()) as T;
       if (/\/team\/466\.l\.1001\.t\.7\/roster/.test(path)) return parseYahooXml(them()) as T;
@@ -139,4 +140,24 @@ describe("#168 yahoo_analyze_matchup", () => {
       setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
     }
   });
+});
+
+describe("#159 games played, live and left", () => {
+  test("starters with a stat line count; a starter with an all-zero line, the bench and the injured list do not", () => {
+    const of = (xml: string) => gamesPlayed(parseYahooXml(xml));
+    const xml = rosterXml("466.l.1001.t.3", "Test Team A", mine, { stats: true });
+    expect(of(xml)).toBe(9); // 10 starters, one sat out; 3 on the bench
+    expect(of(xml.replace("<position>PG</position></selected_position>", "<position>IL</position></selected_position>"))).toBe(8);
+  });
+  test("per game: counting stats only", () => {
+    expect(perGame({ stl: 70, fg_pct: 0.47, points: 5 }, 56)).toEqual({ stl: 1.25 });
+  });
+  test("the analysis and yahoo_matchup give the games played beside Yahoo's own count, and per-game numbers", async () => {
+    const out = await run(yahoo());
+    expect(out.games.you).toMatchObject({ yahoo_completed: 82, live: 1, remaining: 18, adds_used: 2, played: 81 }); // 9 a day, Nov 30 - Dec 8
+    expect(out.games.you.per_game_played.stl).toBe(0.86); // 70 / 81
+    expect(out.games.opponent).toMatchObject({ yahoo_completed: 90, live: 0, remaining: 20, played: 81 });
+    const plain = (await runTool("yahoo_matchup", { team_key: "466.l.1001.t.3" }, yahoo())) as Record<string, any>;
+    expect(plain.games.you).toEqual({ yahoo_completed: 82, live: 1, remaining: 18, adds_used: 2 });
+  }, 60000);
 });

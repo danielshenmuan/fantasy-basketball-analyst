@@ -4,13 +4,14 @@
  * Nothing is cached; only the sign-in and the user's own players' status codes (for status alerts, 30 days at most) are kept.
  */
 import { categoryCode } from "../anycat";
+import { addDays } from "../availability";
 import { buildAuthorizeUrl, exchangeCode, YahooClient } from "./vendor/client";
 import {
   arr, assertLeagueKey, assertTeamKey, leagueKeyOf, parseAllRosters, parseGameWeeks, parseLeaguePlayers, parseMyLeagues, parseMyTeams,
   isIlSlot, parseRoster, type YahooPlayer,
 } from "./vendor/reader";
 import {
-  dayStats, formatOf, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
+  dayStats, formatOf, gamesBlock, gamesPlayed, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
 import { analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
@@ -106,6 +107,15 @@ async function teamsRoster(y: Getter, teamKeys: string[], date: string): Promise
     const r = parseRoster({ fantasy_content: { team } });
     return [r.team_key, r.players] as const;
   }));
+}
+
+/** Issue #159: actual games played by both sides' starters, day by day. 2 Yahoo calls a day. */
+async function readPlayed(y: Getter, you: string, opponent: string, from: string, to: string): Promise<{ you: number; opponent: number }> {
+  const out = { you: 0, opponent: 0 };
+  for (let day = from; day <= to; day = addDays(day, 1))
+    for (const [side, key] of [["you", you], ["opponent", opponent]] as const)
+      out[side] += gamesPlayed(await y.get<AnyObj>(`/team/${assertTeamKey(key)}/roster;date=${day}/players/stats;type=date;date=${day}`));
+  return out;
 }
 
 /** Every roster in the league for today in Eastern time (issue #141), with the same fallback. */
@@ -283,8 +293,8 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_matchup",
-    description: "The user's matchup for a week (default the current one): opponent name and roster, week_start, period_end (two-week periods), and the live score banked so far for both sides as `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them). When today's games already have stats, also `so_far_before_today` (the score without today): use it, with games_left counted from today, unless every game today is final (games-left.mjs prints `today.state`). games_left still comes from skills/matchup/scripts/games-left.mjs. 2 Yahoo calls (4 during a game day).",
-    inputSchema: obj({ team_key: TEAM, week: s("integer", "Matchup week number; default the current week.") }, ["team_key"]),
+    description: "The user's matchup for a week (default the current one): opponent name and roster, week_start, period_end (two-week periods), and the live score banked so far for both sides as `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them). When today's games already have stats, also `so_far_before_today` (the score without today): use it, with games_left counted from today, unless every game today is final (games-left.mjs prints `today.state`). games_left still comes from skills/matchup/scripts/games-left.mjs. `games`: live and remaining games and Yahoo's completed count, which includes starters who sat out; with games_played true also the games actually played and each stat per game played (2 more calls per day so far). For a win chance use yahoo_analyze_matchup instead. 2 Yahoo calls (4 during a game day).",
+    inputSchema: obj({ team_key: TEAM, week: s("integer", "Matchup week number; default the current week."), games_played: s("boolean", "true: count the games actually played (per-game questions).") }, ["team_key"]),
     yahoo: true,
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
@@ -312,8 +322,10 @@ export const TOOLS: Tool[] = [
       if (opp && opp.players.length === 0 && !m.so_far) notes.push(`${EMPTY_ROSTER} The matchup has no stats yet.`);
       if (m.so_far && m.so_far.you.fgm === undefined && m.so_far.you.fg_pct !== undefined) notes.push("Yahoo sent shooting percentages only: the live score is estimated.");
       else if (!m.so_far && m.status !== "preevent") notes.push("Yahoo sent no live stats for this matchup.");
+      const played = a.games_played && m.so_far && m.opponent_team_key && m.week_start && m.period_end
+        ? await readPlayed(y, teamKey, m.opponent_team_key, m.week_start, today < m.period_end ? today : m.period_end) : null;
       return {
-        found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status, today,
+        found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status, today, games: gamesBlock(m.games, played, m.so_far),
         opponent_name: m.opponent_name, opponent_team_key: m.opponent_team_key, opponent: opp ? opp.players.map((p) => toPlayerRef(p)) : null,
         so_far: m.so_far, ...(beforeToday ? { so_far_before_today: beforeToday } : {}), notes,
       };
@@ -321,7 +333,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_analyze_matchup",
-    description: "The whole matchup analysis in one call, done in code (issue #168): reads both rosters with positions, each side's real set lineup for every day left, the live score and the games left from Yahoo and the NBA schedule, runs the calculator, and returns its result plus the card files. Use it for any Yahoo matchup question instead of reading rosters and retyping them into analyze.mjs. `plays` answers the OUT-players question (`analysis.matchup.out_players`); `scenarios`, `lineup` and `availability` are what only the user knows. Show the files in `card_files` exactly as written where the chat app draws visuals. A player with no position stops the run and is named. About 1 Yahoo call a second: 2 calls for each day left, so allow up to half a minute in a two-week period.",
+    description: "The whole matchup analysis in one call, done in code (issue #168): reads both rosters with positions, each side's real set lineup for every day left, the live score, the games played and the games left from Yahoo and the NBA schedule, runs the calculator, and returns its result plus the card files. `games`: for each side the games actually played, Yahoo's own count (`yahoo_completed`, which includes starters who sat out), live and remaining, and each stat per game played. Use it for any Yahoo matchup question instead of reading rosters and retyping them into analyze.mjs. `plays` answers the OUT-players question (`analysis.matchup.out_players`); `scenarios`, `lineup` and `availability` are what only the user knows. Show the files in `card_files` exactly as written where the chat app draws visuals. A player with no position stops the run and is named. About 1 Yahoo call a second: 2 calls for each day left, so allow up to half a minute in a two-week period.",
     inputSchema: obj({
       team_key: TEAM, week: s("integer", "Matchup week number; default the current week."),
       scenarios: s("array", "The user's assumptions, e.g. [{\"name\":\"Player\",\"returns\":\"2026-12-18\"}, {\"side\":\"opponent\",\"name\":\"Player\",\"out_until\":\"2026-12-17\"}].", { items: { type: "object" } }),
@@ -334,7 +346,7 @@ export const TOOLS: Tool[] = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const reads = {
-        matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
+        matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, games_played: true, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
         roster: (t: string, date?: string) => roster(y, t, date),
         rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
         league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes }; },
