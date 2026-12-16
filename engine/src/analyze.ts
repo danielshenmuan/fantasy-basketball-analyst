@@ -630,6 +630,21 @@ function check(input: AnalyzeInput): void {
   if (!Number.isInteger(roster_spots) || roster_spots < 5 || roster_spots > 20) throw new Error("league.roster_spots must be a whole number from 5 to 20 (active slots, not IL)");
   if (!Array.isArray(input.roster) || input.roster.length === 0) throw new Error("roster must list at least one player");
   if (input.roster.length > 40) throw new Error("roster has more than 40 players");
+  needPositions(input);
+}
+
+/**
+ * Issue #158: in a league with named lineup slots, a matchup player with no positions can only fill UTIL, so his side plays far
+ * too few games and the result is confidently wrong. Such a matchup is not scored: the error names every player. Injured-list
+ * players never play, so they are not asked for.
+ */
+function needPositions(input: AnalyzeInput): void {
+  if (!input.matchup || !input.league.slots?.length || input.basis_horizon) return;
+  const missing = (list: PlayerRef[] | undefined) => (list ?? []).filter((p) => p.status !== "IL" && !parsePositions(p.positions)?.length).map((p) => p.name);
+  const mine = missing(input.roster), theirs = missing(input.matchup.opponent);
+  if (!mine.length && !theirs.length) return;
+  const parts = [...(mine.length ? [`your roster: ${mine.join(", ")}`] : []), ...(theirs.length ? [`opponent: ${theirs.join(", ")}`] : [])];
+  throw new Error(`No result: the league has lineup slots, and these players were sent without positions (${parts.join("; ")}). Look each one up on the league site and send his \`positions\`. Never guess them.`);
 }
 
 /**

@@ -3,26 +3,28 @@
  * backoff on HTTP 999 / 429 / 5xx, manager emails stripped) and answers in the shapes the skills already send to analyze.mjs.
  * Nothing is cached; only the sign-in and the user's own players' status codes (for status alerts, 30 days at most) are kept.
  */
-import { categoryCode } from "../anycat";
 import { buildAuthorizeUrl, exchangeCode, YahooClient } from "./vendor/client";
 import {
-  assertLeagueKey, assertTeamKey, leagueKeyOf, parseAllRosters, parseGameWeeks, parseLeaguePlayers, parseMyLeagues, parseMyTeams,
-  isIlSlot, parseRoster, type YahooPlayer,
+  assertLeagueKey, assertTeamKey, leagueKeyOf, parseAllRosters, parseLeaguePlayers, parseMyLeagues, parseMyTeams,
+  isIlSlot, type YahooPlayer,
 } from "./vendor/reader";
 import {
-  dayStats, formatOf, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
+  dayStats, formatOf, linkedMatchup, playedAny, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
+import { easternToday, freeAgentLists, leagueOf, roster, WINDOWS, type Getter, type Window } from "./read";
+import { analyzeMatchup, gamesBlock, readPlayed } from "./analysis";
 import { brokerBase, brokerExchange, brokerStartUrl, freshViaBroker } from "./broker";
 import { pendingLoopback, startLoopback, withHandoff } from "./loopback";
 import { appKeys, loadSignIn, readStatus, saveSignIn, signOut, statusPath, writePrivate } from "./session";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
-export interface Getter { get<T = unknown>(path: string): Promise<T> }
 
 export const ATTRIBUTION = "Fantasy data provided by Yahoo Fantasy (https://sports.yahoo.com/fantasy/)";
 const REDIRECT = "oob";
+
+export { easternToday, type Getter };
 
 export class NotSignedIn extends Error {}
 
@@ -30,14 +32,6 @@ const NOT_STARTED = "Every team is 0-0 with no rank: the league may not have dra
 const notStarted = (rows: { wins: number; losses: number; ties: number; rank: number | null }[]) =>
   rows.length > 0 && rows.every((t) => t.wins + t.losses + t.ties === 0 && t.rank === null);
 const EMPTY_ROSTER = "No players on this roster: the league may not have drafted yet, or it is inactive this season.";
-
-/** Engine category code -> Yahoo NBA stat id, for sorting the free-agent list by a category. */
-const SORT_STAT: Record<string, number> = {
-  MIN: 2, FGA: 3, FGM: 4, "FG%": 5, FTA: 6, FTM: 7, "FT%": 8, "3PA": 9, "3PM": 10, "3P%": 11, PTS: 12, OREB: 13, DREB: 14, REB: 15,
-  AST: 16, STL: 17, BLK: 18, TO: 19, "A/T": 20, PF: 21, DD: 27, TD: 28,
-};
-const WINDOWS = { last7: "lastweek", last30: "lastmonth", season: "season" } as const;
-type Window = keyof typeof WINDOWS;
 
 interface Tool {
   name: string;
@@ -53,15 +47,6 @@ const obj = (properties: AnyObj, required: string[] = []) => ({ type: "object", 
 const LEAGUE = s("string", "Yahoo league key, e.g. 466.l.12345 (from yahoo_my_teams).");
 const TEAM = s("string", "Yahoo team key, e.g. 466.l.12345.t.3 (from yahoo_my_teams).");
 
-const ymd = (d: unknown) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : undefined);
-/**
- * Issue #141: today in US Eastern time. Yahoo's own "today" turns over on Pacific time (checked live Dec 13: at 1:43 AM ET a
- * roster read with no date came back for the day before), so reads that mean "today" send this date.
- */
-export const easternToday = (now = new Date()): string => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-/** Issue #146: the league's own season's game key ("410" in "410.l.46885"), so a past league reads its own weeks. */
-const gameKeyOf = (leagueKey: string) => leagueKey.split(".l.")[0]!;
-
 async function myTeams(y: Getter) {
   const teams = parseMyTeams(await y.get<AnyObj>("/users;use_login=1/games;game_keys=nba/teams"));
   const leagues = parseMyLeagues(await y.get<AnyObj>("/users;use_login=1/games;game_keys=nba/leagues"));
@@ -71,28 +56,6 @@ async function myTeams(y: Getter) {
     return { league_key: t.league_key, league_name: l?.name ?? t.league_key, team_key: t.team_key, team_name: t.team_name,
       teams: l?.num_teams ?? null, format: formatOf(l?.scoring_type ?? "") ?? l?.scoring_type ?? null, season: l?.season ?? null };
   });
-}
-
-/** Settings and weeks; with the user's team, two-week periods come from that league's own schedule (1 more call). */
-async function leagueOf(y: Getter, leagueKey: string, teamKey?: string, matchups?: AnyObj) {
-  const settings = await y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/settings`);
-  const weeks = parseGameWeeks(await y.get<AnyObj>(`/game/${gameKeyOf(assertLeagueKey(leagueKey))}/game_weeks`));
-  const linked = linkedLeague(settings, weeks);
-  const sched = matchups ?? (teamKey ? await y.get<AnyObj>(`/team/${assertTeamKey(teamKey)}/matchups`) : undefined);
-  if (sched) linked.league.matchup_periods = teamPeriods(sched);
-  else linked.notes.push("Two-week periods are Yahoo's NBA-wide weeks: pass team_key to read this league's own schedule.");
-  return { settings, weeks, linked };
-}
-
-/**
- * One roster for `date` (default: today in Eastern time, issue #141). A league whose season has ended has no roster for
- * today's date, so a default read that fails is retried with Yahoo's own day.
- */
-async function roster(y: Getter, teamKey: string, date?: string) {
-  const path = `/team/${assertTeamKey(teamKey)}/roster`;
-  if (ymd(date)) return parseRoster(await y.get<AnyObj>(`${path};date=${date}`));
-  try { return parseRoster(await y.get<AnyObj>(`${path};date=${easternToday()}`)); }
-  catch { return parseRoster(await y.get<AnyObj>(path)); }
 }
 
 /** Every roster in the league for today in Eastern time (issue #141), with the same fallback. */
@@ -248,7 +211,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_league_rosters",
-    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names, IL, injury tag; no stats). Also lists the team keys, for reading one team with yahoo_roster.",
+    description: "Every other team's roster in the league in one call, as the team check's `league_rosters` (team name, player names, positions, IL, injury tag; no stats). Also lists the team keys, for reading one team with yahoo_roster.",
     inputSchema: obj({ league_key: LEAGUE, my_team_key: TEAM }, ["league_key", "my_team_key"]),
     yahoo: true,
     async run(a, y) {
@@ -258,8 +221,8 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_matchup",
-    description: "The user's matchup for a week (default the current one): opponent name and roster, week_start, period_end (two-week periods), and the live score banked so far for both sides as `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them). When today's games already have stats, also `so_far_before_today` (the score without today): use it, with games_left counted from today, unless every game today is final (games-left.mjs prints `today.state`). games_left still comes from skills/matchup/scripts/games-left.mjs. 2 Yahoo calls (4 during a game day).",
-    inputSchema: obj({ team_key: TEAM, week: s("integer", "Matchup week number; default the current week.") }, ["team_key"]),
+    description: "The user's matchup for a week (default the current one): opponent name and roster, week_start, period_end (two-week periods), and the live score banked so far for both sides as `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them). When today's games already have stats, also `so_far_before_today` (the score without today): use it, with games_left counted from today, unless every game today is final (games-left.mjs prints `today.state`). games_left still comes from skills/matchup/scripts/games-left.mjs. `games`: live and remaining games and Yahoo's completed count, which includes starters who sat out; with games_played true also the games actually played and each stat per game played (2 more calls per day). For a win chance use yahoo_analyze_matchup instead. 2 Yahoo calls (4 during a game day).",
+    inputSchema: obj({ team_key: TEAM, week: s("integer", "Matchup week number; default the current week."), games_played: s("boolean", "true: count the games actually played (per-game questions).") }, ["team_key"]),
     yahoo: true,
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
@@ -287,12 +250,33 @@ export const TOOLS: Tool[] = [
       if (opp && opp.players.length === 0 && !m.so_far) notes.push(`${EMPTY_ROSTER} The matchup has no stats yet.`);
       if (m.so_far && m.so_far.you.fgm === undefined && m.so_far.you.fg_pct !== undefined) notes.push("Yahoo sent shooting percentages only: the live score is estimated.");
       else if (!m.so_far && m.status !== "preevent") notes.push("Yahoo sent no live stats for this matchup.");
+      const played = a.games_played && m.so_far && m.opponent_team_key && m.week_start && m.period_end
+        ? await readPlayed(y, teamKey, m.opponent_team_key, m.week_start, today < m.period_end ? today : m.period_end) : null;
       return {
-        found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status, today,
+        found: true, week: m.week, week_start: m.week_start, period_end: m.period_end, status: m.status, today, games: gamesBlock(m.games, played, m.so_far),
         opponent_name: m.opponent_name, opponent: opp ? opp.players.map((p) => toPlayerRef(p)) : null,
         so_far: m.so_far, ...(beforeToday ? { so_far_before_today: beforeToday } : {}), notes,
       };
     },
+  },
+  {
+    name: "yahoo_analyze_matchup",
+    description: "The user's weekly matchup, worked out in one call (issue #158): reads both rosters with positions, the lineups both managers have set for each day, the live score, the games played and the NBA schedule, and runs the analysis itself. Use this for every Yahoo matchup question: never copy a roster or a score into an analyze.mjs request. `result` is the same output analyze.mjs gives. `games`: games actually played, Yahoo's own count, live and remaining, and each stat per game played. Send only what the user said: `players` (the answer for a player tagged OUT, a return date), `scenarios`, `availability`, `start` / `bench`. Takes 15 to 40 seconds (1 Yahoo call a second).",
+    inputSchema: obj({
+      team_key: TEAM,
+      week: s("integer", "Matchup week number; default the current week."),
+      players: s("array", "What the user said about a player on either roster: plays true (counted for every game) or false (out for the period), or the date he is expected back.", { items: { type: "object", properties: { name: s("string", "Player name."), side: s("string", "Whose player.", { enum: ["you", "opponent"] }), plays: s("boolean", "The user's answer to result.matchup.out_players.question."), return_date: s("string", "YYYY-MM-DD.") }, required: ["name"], additionalProperties: false } }),
+      scenarios: s("array", "What-ifs the user asked for, as matchup.scenarios: {name, side, out_from, out_until, returns}.", { items: { type: "object" } }),
+      availability: s("object", "The user's word on availability: {exclude: [names], doubtful: [names]}."),
+      start: s("array", "Players to start, {name, days}.", { items: { type: "object" } }),
+      bench: s("array", "Players to sit, {name, days}.", { items: { type: "object" } }),
+      streaming: s("boolean", "true: also read the free agents in the categories still open and rank streaming pickups, with the adds left this week."),
+      targets: s("array", "Streaming: categories the user is going for.", { items: { type: "string" } }),
+      keep: s("array", "Streaming: players never to drop.", { items: { type: "string" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html, to show exactly as written."),
+    }, ["team_key"]),
+    yahoo: true,
+    run: analyzeMatchup,
   },
   {
     name: "yahoo_free_agents",
@@ -308,31 +292,7 @@ export const TOOLS: Tool[] = [
       const leagueKey = assertLeagueKey(String(a.league_key));
       const window: Window = a.window in WINDOWS ? a.window : "last7";
       const status = a.free_agents_only ? "FA" : "A";
-      const lists: AnyObj[] = [];
-      const notes: string[] = [];
-      for (const by of (Array.isArray(a.sorts) ? a.sorts : []).slice(0, 10).map(String)) {
-        let sort: string;
-        if (by === "yahoo_rank" || by === "pct_rostered") sort = "AR";
-        else {
-          const code = categoryCode(by);
-          const id = code ? SORT_STAT[code] : undefined;
-          if (id === undefined) { notes.push(`"${by}" is not a category Yahoo can sort by: skipped.`); continue; }
-          sort = String(id);
-          if (code === "TO" || code === "PF") {
-            // Checked live (Dec 13): sorted by fewest, the list is players who have not played. Not a pickup list.
-            notes.push(`${by} is lower-is-better: a list sorted by fewest is players who have not played, so it was skipped (the other lists cover it).`);
-            continue;
-          }
-        }
-        const players = parseLeaguePlayers(await y.get<AnyObj>(
-          `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
-        ));
-        lists.push({
-          by: sort === "AR" ? "yahoo_rank" : by,
-          window,
-          players: players.map((p) => ({ ...toPlayerRef(p, { ranks: true }), ...(p.ownership === "waivers" ? { on_waivers: true } : {}) })),
-        });
-      }
+      const { lists, notes } = await freeAgentLists(y, leagueKey, (Array.isArray(a.sorts) ? a.sorts : []).slice(0, 10).map(String), window, status);
       return { candidate_lists: lists, notes };
     },
   },

@@ -189,8 +189,8 @@ describe("tools", () => {
   test("league rosters exclude the user's team and carry no stats", async () => {
     const out = (await runTool("yahoo_league_rosters", { league_key: "466.l.1001", my_team_key: "466.l.1001.t.3" }, yahoo())) as { league_rosters: unknown[] };
     expect(out.league_rosters).toEqual([
-      { team: "Test Team B", roster: [{ name: "Zeta Player", status: "IL", injury: "INJ" }, { name: "Eta Player", injury: "DTD" }] },
-      { team: "Test Team G", roster: [{ name: "Theta Player" }] },
+      { team: "Test Team B", roster: [{ name: "Zeta Player", positions: ["C"], status: "IL", injury: "INJ" }, { name: "Eta Player", positions: ["SG"], injury: "DTD" }] },
+      { team: "Test Team G", roster: [{ name: "Theta Player", positions: ["SF", "PF"] }] },
     ]);
   });
 

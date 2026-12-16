@@ -39,7 +39,9 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 - Not signed in: call `yahoo_sign_in` and give the user its link and `tell_user` line in one sentence. When it returns `connects_by_itself: true` (Claude runs on the user's own computer), call `yahoo_finish_sign_in` with no code right away: it waits up to 2 minutes for the page to hand the sign-in back by itself (ANA-152). If it comes back `waiting`, or the user pastes a code, call `yahoo_finish_sign_in` with that code. Without the user's own Yahoo app (the usual case) the link goes through the League History site, which swaps the code for the user's sign-in and keeps nothing. This is once per computer; the sign-in stays in `~/.fantasy-analyst`, private to the user. Never ask for a Yahoo password.
 - Signed in: `yahoo_my_teams` lists their NBA teams with `league_key` and `team_key`. Pick the one the user named (the league card's `league_key` and `team_key` when it has them); ask only when it is unclear. Read every `notes` line the tools return and pass on the ones that change an answer. Yahoo gives every league a new key each season: when the card's `league_key` is not in `yahoo_my_teams` (or a call on it fails), match the league by name there, use its new keys and update the card.
 
-**What to call for each item** (about 1 call a second; a team check is 3 to 4 calls, a matchup 2):
+**A matchup is one call: `yahoo_analyze_matchup`** (issue #158). It reads Yahoo and runs the analysis itself, so no roster or score is copied by you. The items below are for the other skills, and for single facts.
+
+**What to call for each item** (about 1 call a second; a team check is 3 to 4 calls):
 
 | Item | Tool | Goes into the request as |
 |---|---|---|
@@ -47,9 +49,10 @@ The plugin ships a Yahoo connector: read-only tools named `yahoo_*` that read th
 | Your roster (today in US Eastern time, or a date) | `yahoo_roster` with your `team_key` | `roster` (positions, IL slot as `"status":"IL"`, injury tag, Yahoo status words, news flag) |
 | Every other team's roster | `yahoo_league_rosters` | `league_rosters` (team check rank), and its `teams` list for a trade partner's `team_key` |
 | A trade partner's roster with rank and % rostered | `yahoo_roster` with `with_ranks: true`, for both teams | `trade.other_roster` and `roster` (`rank`, `pct_rostered` already on each player) |
-| This week's opponent and the live score | `yahoo_matchup` | `matchup.opponent`, `opponent_name`, `week_start`, `period_end`, and `so_far.you` / `so_far.opponent`. Add `games_left` from `skills/matchup/scripts/games-left.mjs` as usual. On a game day with stats already in, also `so_far_before_today`: see "Games being played now" below |
+| This week's opponent and the live score, for a waiver or outlook request (a matchup question: `yahoo_analyze_matchup`) | `yahoo_matchup` | `matchup.opponent`, `opponent_name`, `week_start`, `period_end`, and `so_far.you` / `so_far.opponent`. Add `games_left` from `skills/matchup/scripts/games-left.mjs` as usual. On a game day with stats already in, also `so_far_before_today`: see "Games being played now" below |
 | Free-agent lists by category | `yahoo_free_agents` with `sorts` (the in-play and swing categories by the league's names, plus `"yahoo_rank"` as the fallback list) and `window` (`last7` = the 7 days through yesterday, `last30` = the 30 days through yesterday, or `season`; checked live, issue #142); `free_agents_only: true` for streaming | `waiver.candidate_lists` or `matchup.daily.stream.candidate_lists`, as returned |
 | One player: status, rank, % rostered, who has him | `yahoo_players` | answer text, or `rank` / `pct_rostered` |
+| Games played and per-game numbers in the matchup | `yahoo_matchup` with `games_played: true` | answer text: quote `games` as given, never estimate |
 | Standings (and roto totals) | `yahoo_standings` | outlook `standings` and `record`; roto `league.standings` from `roto_totals` (add each team's roster and mark yours `me: true`) |
 | Everything the outlook needs | `yahoo_outlook` | `league`, and `outlook` (record, standings, remaining matchups with opponent rosters, playoffs); add `outlook.so_far` from `yahoo_matchup` |
 | Status alerts for your players | `yahoo_status_changes` | answer text (see below) |

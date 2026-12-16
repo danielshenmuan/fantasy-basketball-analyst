@@ -120,7 +120,7 @@ export function toPlayerRef(p: YahooPlayer, opts: { ranks?: boolean } = {}): Lin
   return out;
 }
 
-/** Every other team's roster, as the team check's `league_rosters` takes it (names, IL, injury tag only: no stats). */
+/** Every other team's roster, as the team check's `league_rosters` takes it (names, positions, IL, injury tag: no stats). */
 export function toLeagueRosters(rosters: { team_key: string; team_name: string; players: YahooPlayer[] }[], myTeamKey: string): LeagueRosterInput[] {
   return rosters
     .filter((t) => t.team_key !== myTeamKey)
@@ -128,6 +128,9 @@ export function toLeagueRosters(rosters: { team_key: string; team_name: string; 
       team: t.team_name,
       roster: t.players.map((p) => {
         const r: LeagueRosterInput["roster"][number] = { name: p.name };
+        // Issue #158: kept, so a roster from this list can be used as an opponent or a trade partner.
+        const positions = toPlayerRef(p).positions;
+        if (positions) r.positions = positions;
         if (isIlSlot(p.slot) && p.status !== "OK") r.status = "IL";
         const tag = injuryTag(p);
         if (tag) r.injury = tag;
@@ -286,7 +289,40 @@ export interface LinkedMatchup {
   opponent_name: string | null;
   /** Ready for `matchup.so_far.you` / `.opponent` (made and attempted shots when Yahoo sends them, else percentages). */
   so_far: { you: Record<string, number>; opponent: Record<string, number> } | null;
+  /** Issue #159: each side's games as Yahoo counts them, and the user's adds this week. */
+  games: { you: MatchupGames | null; opponent: MatchupGames | null };
   notes: string[];
+}
+
+/**
+ * Yahoo's `team_remaining_games`. `yahoo_completed` also counts a starter who sat out his team's game (checked live Dec 15 on 12
+ * finished teams: completed = games played + starters with an all-zero line), so it is not games played: see `gamesPlayed`.
+ */
+export interface MatchupGames { yahoo_completed: number; live: number; remaining: number; adds_used?: number }
+
+function matchupGames(t: AnyObj | undefined): MatchupGames | null {
+  const g = t?.team_remaining_games?.total;
+  const done = num(g?.completed_games), live = num(g?.live_games), left = num(g?.remaining_games);
+  if (done === null || live === null || left === null) return null;
+  const adds = str(t?.roster_adds?.coverage_type) === "week" ? num(t?.roster_adds?.value) : null;
+  return { yahoo_completed: done, live, remaining: left, ...(adds !== null ? { adds_used: adds } : {}) };
+}
+
+/**
+ * Issue #159: games actually played by the starters on one day, from `/team/{key}/roster;date=D/players/stats;type=date;date=D`
+ * (raw parsed XML): players in a starting slot with any stat above zero. Bench and injured-list players do not count.
+ */
+export function gamesPlayed(parsed: AnyObj): number {
+  return arr<AnyObj>(content(parsed)?.team?.roster?.players?.player).filter((p) => {
+    const slot = str(p?.selected_position?.position);
+    if (!slot || isIlSlot(slot) || /^(BN|NA)$/i.test(slot)) return false;
+    return arr<AnyObj>(p?.player_stats?.stats?.stat).some((st) => /[1-9]/.test(str(st?.value)));
+  }).length;
+}
+
+/** Each counting stat divided by games actually played (percentages and the points total left out), to 2 decimals. */
+export function perGame(stats: Record<string, number>, games: number): Record<string, number> {
+  return Object.fromEntries(Object.entries(stats).filter(([k]) => k !== "points" && !k.endsWith("_pct")).map(([k, v]) => [k, Math.round((v / games) * 100) / 100]));
 }
 
 function teamStats(t: AnyObj): Record<string, number> {
@@ -379,6 +415,7 @@ export function linkedMatchup(parsed: AnyObj, myTeamKey: string, week?: number):
     opponent_team_key: opp ? str(opp?.team_key) : null,
     opponent_name: opp ? str(opp?.name) : null,
     so_far: started && Object.keys(you).length && Object.keys(them).length && !(blank(you) && blank(them)) ? { you, opponent: them } : null,
+    games: { you: matchupGames(me), opponent: matchupGames(opp) },
     notes,
   };
 }

@@ -50,6 +50,8 @@ Follow `../analyst/reading-a-league.md`: read, in one pass and without asking fo
 
 Run the chosen skill's steps using what you already read; do not read the league a second time. Follow that skill's rules for numbers and advice: measured only, no advice of your own, never show Fantasy Value, no punt advice. Draft help only through the `draft` skill (snake drafts, head-to-head categories or points).
 
+**A Yahoo matchup or streaming question is one call**, `yahoo_analyze_matchup` (with `streaming: true` for streaming, `cards: true` where visuals can be drawn): it reads Yahoo and runs the analysis itself. Do not read the rosters first or copy them into a request; see "Yahoo leagues: one call" in the `matchup` skill.
+
 **A pickup question in a daily-lineup league** (`lineup: daily` on the card, "who should I pick up", "stream a spot", "how do I use my adds this week") with a known opponent this week: run the `matchup` skill with `matchup.daily.stream` (free agents only, `adds_left`), not the plain waiver ranking. Its streaming plan is the day-by-day answer for this week. Use `waiver` when the question is about the next few weeks or the rest of the season, or in a weekly-lock or roto league.
 
 ## 5. Cards first, without being asked
