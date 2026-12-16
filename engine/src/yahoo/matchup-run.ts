@@ -128,11 +128,15 @@ export async function prepareYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   const unset = { you: [] as string[], opponent: [] as string[] };
   if (daily && from <= end) {
     const on = async (day: string) => day === today ? new Map([[a.team_key, me.players], [oppKey, opp.players]]) : d.reads.rosters([a.team_key, oppKey], day);
-    const first = from > today ? await on(addDays(from, -1)) : null;
+    // Issue #173: every day's read is sent at once (the client still starts at most one a second; the replies overlap).
+    const range = daysBetween(from, end);
+    const [firstRead, ...dayReads] = await Promise.all([from > today ? on(addDays(from, -1)) : Promise.resolve(null), ...range.map(on)]);
+    const byDay = new Map(range.map((x, i) => [x, dayReads[i]!]));
+    const first = firstRead;
     const before = { you: lineupOf(first?.get(a.team_key) ?? []), opponent: lineupOf(first?.get(oppKey) ?? []) };
     const known = (players: YahooPlayer[]) => starters(players).map((p) => p.name).filter((n) => resolvePlayer(n, snapshot.players).status === "matched");
-    for (const day of daysBetween(from, end)) {
-      const both = await on(day);
+    for (const day of range) {
+      const both = byDay.get(day)!;
       for (const [side, key, list] of [["you", a.team_key, setMine], ["opponent", oppKey, setOpp]] as const) {
         const players = both.get(key) ?? [], now = lineupOf(players), copy = now === before[side];
         before[side] = now;

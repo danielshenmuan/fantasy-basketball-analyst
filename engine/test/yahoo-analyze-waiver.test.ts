@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
 import { runTool, setMatchupDeps, type Getter } from "../src/yahoo/tools";
 import type { ScheduleSource } from "../src/schedule";
-import { day, free, mine, nm, other, snapshot as base } from "./daily-moves.fixture";
+import { day, fixture as all, free, mine, nm, other, snapshot as base } from "./daily-moves.fixture";
+import { buildPool } from "../src/pool";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", "yahoo", name), "utf8");
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -28,8 +29,10 @@ const faXml = (league: string, idx: number[], o: { noPositions?: number; owner?:
   `<fantasy_content><league><league_key>${league}</league_key><players count="${idx.length}">${idx.map((i, n) => playerXml(i, n, null, { noPositions: o.noPositions === i, owner: o.owner })).join("")}</players></league></fantasy_content>`;
 
 const TODAY = "2026-12-08";
+const taken = new Set([...mine, ...other]);
+const BIG = all.map((_, i) => i).filter((i) => !taken.has(i)).slice(40, 100);
 const L = "466.l.1001";
-type Opts = { noMatchup?: boolean; noFaPositions?: number; format?: "points" | "roto"; owned?: boolean; twoMatches?: boolean };
+type Opts = { big?: boolean; noMatchup?: boolean; noFaPositions?: number; format?: "points" | "roto"; owned?: boolean; twoMatches?: boolean };
 function settings(o: Opts): string {
   let x = fixture("settings-full.xml");
   if (o.format === "points") x = x.replace("<scoring_type>head</scoring_type>", "<scoring_type>headpoint</scoring_type>")
@@ -71,7 +74,12 @@ function yahoo(o: Opts = {}): Getter & { calls: string[] } {
         if (o.twoMatches) return parseYahooXml(faXml(L, free.slice(0, 2))) as T;
         return parseYahooXml(faXml(L, hits.slice(0, 1), o.owned ? { owner: `${L}.t.7` } : {})) as T;
       }
-      if (/\/players;status=A;/.test(path)) return parseYahooXml(faXml(L, free, { noPositions: o.noFaPositions })) as T;
+      if (/\/players;status=A;/.test(path)) {
+        if (!o.big) return parseYahooXml(faXml(L, free, { noPositions: o.noFaPositions })) as T;
+        // A deep pool: each sort a different 25 of 60 free agents.
+        const k = Number(/sort=(\d+)/.exec(path)?.[1] ?? 0) % 35;
+        return parseYahooXml(faXml(L, BIG.slice(k, k + 25))) as T;
+      }
       if (path.startsWith("/teams;team_keys=")) return parseYahooXml(`<fantasy_content><teams count="2">${(you() + them()).replace(/<\/?fantasy_content>/g, "")}</teams></fantasy_content>`) as T;
       if (/\/team\/466\.l\.1001\.t\.3\/roster/.test(path)) return parseYahooXml(you()) as T;
       if (/\/team\/466\.l\.1001\.t\.7\/roster/.test(path)) return parseYahooXml(them()) as T;
@@ -163,7 +171,8 @@ describe("#173 yahoo_analyze_waiver", () => {
   test("no matchup this week: every category is sorted and the moves are scored on the weeks to come", async () => {
     const out = await run(yahoo({ noMatchup: true }));
     expect(out.read.matchup).toBe(false);
-    expect(out.read.sorts).toEqual(["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO", "yahoo_rank"].filter((s) => out.read.sorts.includes(s)));
+    expect(out.read.sorts.length).toBe(7); // 6 of the league's categories (never TO) and Yahoo's rank
+    expect(out.read.sorts).not.toContain("TO");
     expect(out.waiver.moves.length + (out.waiver.not_ranked?.length ?? 0)).toBeGreaterThan(0);
     expect(out.category_status).toBeUndefined();
   }, 120000);
@@ -175,6 +184,19 @@ describe("#173 yahoo_analyze_waiver", () => {
     expect(out.waiver).toBeDefined();
   }, 120000);
 
+  test("a deep free-agent pool: at most 6 category lists and 30 candidates, a named player always among them; time is split", async () => {
+    const named = nm(free[13]!);
+    const out = await run(yahoo({ big: true }), { consider: [named], targets: ["BLK"] });
+    expect(out.read.sorts.length).toBeLessThanOrEqual(7);
+    expect(out.read.sorts[0]).toBe("BLK"); // the user's target first
+    expect(out.waiver.pool.simulated).toBe(30);
+    expect(out.waiver.pool.dropped.over_cap).toBeGreaterThan(0);
+    const unranked = (out.waiver.not_ranked ?? []).find((u: any) => u.add === named);
+    expect(out.waiver.moves.some((m: any) => m.add === named) || Boolean(unranked)).toBe(true);
+    expect(out.read.seconds.calculator).toBeGreaterThan(0);
+    expect(out.read.seconds.reading).toBeGreaterThanOrEqual(0);
+  }, 120000);
+
   test("a roto league reads every team's totals and roster, and ranks pickups by roto points", async () => {
     const y = yahoo({ format: "roto" });
     const out = await run(y);
@@ -184,4 +206,20 @@ describe("#173 yahoo_analyze_waiver", () => {
     expect(out.waiver.baseline).toBeDefined();
     expect(out.read.adds_left).toBeUndefined();
   }, 120000);
+});
+
+describe("#173 pool: players asked by name and a smaller cap", () => {
+  const list = (by: string, names: string[]) => ({ by, players: names.map((name) => ({ name })) });
+  const many = Array.from({ length: 15 }, (_, i) => `Player ${String.fromCharCode(65 + i)}`);
+  test("a list marked asked comes first and the cap never cuts it", () => {
+    const { candidates, info } = buildPool([list("PTS", many), list("REB", many.slice().reverse()), { ...list("asked", ["Asked One"]), asked: true }], { cap: 5 });
+    expect(candidates.length).toBe(5);
+    expect(candidates[0]!.name).toBe("Asked One");
+    expect(info.sorts).toContain("asked by name");
+    expect(info.dropped.over_cap).toBeGreaterThan(0);
+  });
+  test("without a cap the pool still stops at 60", () => {
+    const lists = ["PTS", "REB", "AST", "STL", "BLK"].map((c, k) => list(c, Array.from({ length: 15 }, (_, i) => `P${k}-${i}`)));
+    expect(buildPool(lists, {}).candidates.length).toBe(60);
+  });
 });

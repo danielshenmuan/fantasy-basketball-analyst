@@ -44,6 +44,11 @@ export interface WaiverArgs {
 /** Lists the user names in `consider` go in as one extra list; buildPool keeps its first 5 (the fallback share). */
 export const MAX_CONSIDER = 5;
 const POINTS_SORTS = 3;
+/**
+ * Live check (Dec 16): 58 candidates and every open category took 48 to 83 seconds, past what a chat app waits for one tool.
+ * The one call reads at most this many category lists and simulates at most POOL_ONE_CALL candidates (the named ones always).
+ */
+export const MAX_CATEGORY_SORTS = 6, POOL_ONE_CALL = 30;
 
 /** The positions check, before anything runs (#158): with named slots, every active player and candidate needs his positions. */
 function positionsCheck(league: AnyObj, roster: PlayerRef[], candidates: { name: string; positions?: unknown }[]): void {
@@ -56,13 +61,18 @@ function positionsCheck(league: AnyObj, roster: PlayerRef[], candidates: { name:
 }
 
 /** The sorts to read: the categories still open in the matchup (all of the league's without one), then Yahoo's rank. */
-function sortsFor(league: AnyObj, open: string[] | null): string[] {
+function sortsFor(league: AnyObj, open: string[] | null, targets: string[]): string[] {
   if (league.format === "points") {
     const w = Object.entries((league.scoring ?? {}) as Record<string, number>).filter(([k, v]) => v > 0 && categoryCode(k)).sort((a, b) => b[1] - a[1]);
     return [...w.slice(0, POINTS_SORTS).map(([k]) => k), "yahoo_rank"];
   }
-  const cats = open ?? ((league.categories ?? []) as string[]);
-  return [...cats.slice(0, 9), "yahoo_rank"];
+  // The user's targets first, then the open categories in the order given (closest first), never a lower-is-better one (TO, PF:
+  // Yahoo's list sorted by fewest is players who have not played).
+  const code = (c: string) => categoryCode(c);
+  const want = new Set(targets.map(code));
+  const cats = (open ?? ((league.categories ?? []) as string[])).filter((c) => !["TO", "PF"].includes(code(c) ?? ""));
+  const ordered = [...cats.filter((c) => want.has(code(c))), ...cats.filter((c) => !want.has(code(c)))];
+  return [...ordered.slice(0, MAX_CATEGORY_SORTS), "yahoo_rank"];
 }
 
 /** Players the user named: each must be one player Yahoo finds, and available in this league. */
@@ -80,7 +90,7 @@ async function considered(d: WaiverDeps, leagueKey: string, names: string[], not
     if (p.owner !== null) { notes.push(`${p.name} is not available in this league (already on a roster), so he was not checked.`); continue; }
     players.push({ name: p.name, ...(p.positions?.length ? { positions: p.positions } : {}), ...(p.injury ? { injury: p.injury } : {}), ...(p.on_waivers ? { on_waivers: true } : {}) });
   }
-  return players.length ? { by: "asked by the user", players } : null;
+  return players.length ? { by: "asked by the user", asked: true, players } : null;
 }
 
 /**
@@ -97,6 +107,11 @@ function trimWaiver(w: AnyObj, asked: Set<string>): AnyObj {
 
 export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<AnyObj> {
   const today = d.today;
+  // Where the time goes (issue #173: a chat app may stop waiting near a minute): the calculator, and everything else (Yahoo,
+  // the schedule and the data file).
+  const t0 = performance.now();
+  let calcMs = 0;
+  const calc = (r: AnalyzeInput, snap: Parameters<typeof runEngine>[1]) => { const t = performance.now(); try { return runEngine(r, snap); } finally { calcMs += performance.now() - t; } };
   let leagueRead: Awaited<ReturnType<MatchupReads["league"]>> | undefined;
   const reads: WaiverReads = { ...d.reads, league: async (lk, tk) => (leagueRead ??= await d.reads.league(lk, tk)) };
   const { league, notes: leagueNotes, weekly_add_limit } = await reads.league(a.league_key, a.team_key);
@@ -115,9 +130,11 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     const used = prepared.m.games?.you?.adds_used;
     if (typeof weekly_add_limit === "number" && used !== undefined) adds_left = Math.max(0, weekly_add_limit - used);
     // First run: which categories are still open this matchup (issue #48 sorts the lists by them).
-    const first = runEngine(request, snapshot);
-    const cats = (first.matchup?.category_status?.categories ?? []) as { category: string; status: string }[];
-    if (cats.length) open = cats.filter((c) => c.status !== "decided").map((c) => c.category);
+    const first = calc(request, snapshot);
+    const cats = (first.matchup?.category_status?.categories ?? []) as { category: string; status: string; win_pct?: number }[];
+    // Swing categories first, then the closest in play.
+    const close = (c: { status: string; win_pct?: number }) => (c.status === "swing" ? -1 : Math.abs((c.win_pct ?? 50) - 50));
+    if (cats.length) open = cats.filter((c) => c.status !== "decided").sort((x, y) => close(x) - close(y)).map((c) => c.category);
   } else {
     if (prepared && !prepared.ready) {
       const r = prepared.result;
@@ -143,11 +160,10 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
   }
 
   // The free-agent lists (players on waivers too: a waiver claim is a move), plus the players the user named.
-  const sorts = sortsFor(league, open);
-  const fa = await reads.freeAgents(a.league_key, sorts);
-  notes.push(...fa.notes);
+  const sorts = sortsFor(league, open, a.targets ?? []);
+  const [fa, asked] = await Promise.all([reads.freeAgents(a.league_key, sorts), considered(d, a.league_key, a.consider ?? [], notes)]);
+  notes.unshift(...fa.notes);
   const lists: AnyObj[] = [...fa.lists];
-  const asked = await considered(d, a.league_key, a.consider ?? [], notes);
   if (asked) lists.push(asked);
   positionsCheck(league, request.roster, lists.flatMap((l) => l.players));
 
@@ -157,9 +173,11 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     ...(a.targets?.length ? { targets: a.targets } : {}), ...(a.punt?.length ? { punt: a.punt } : {}),
     ...(a.horizon_weeks ? { horizon_weeks: a.horizon_weeks } : {}), ...(a.top ? { top: a.top } : {}),
     ...(a.rank_by ? { rank_by: a.rank_by } : {}), ...(a.weeks ? { weeks: a.weeks } : {}),
+    pool_cap: POOL_ONE_CALL,
   };
   request.waiver = waiver;
-  const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
+  const out = finishOut(calc(request, snapshot), snapshot, bundled, today);
+  const total = performance.now() - t0;
   const w = (out.waiver ?? {}) as AnyObj;
   // Only the waiver's own cards: the matchup run alongside it is context, its cards belong to the matchup skill.
   const cards = a.cards ? renderCards({ waiver: w }) : {};
@@ -173,6 +191,7 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     ...(out.snapshot?.source ? { snapshot: out.snapshot } : {}),
     ...(a.cards ? { cards_html: cards } : {}),
     notes,
-    read: { ...read, window, sorts: fa.lists.map((l) => l.by), ...(asked ? { asked: asked.players.map((p: AnyObj) => p.name) } : {}), ...(adds_left !== undefined ? { adds_left } : {}) },
+    read: { ...read, window, sorts: fa.lists.map((l) => l.by), ...(asked ? { asked: asked.players.map((p: AnyObj) => p.name) } : {}), ...(adds_left !== undefined ? { adds_left } : {}),
+      seconds: { reading: Math.round((total - calcMs) / 100) / 10, calculator: Math.round(calcMs / 100) / 10 } },
   };
 }

@@ -148,8 +148,8 @@ async function withRanks(y: Getter, leagueKey: string, players: YahooPlayer[]): 
 
 /** The league's available players, one list per sort (a category, or "yahoo_rank"): 25 players and 1 Yahoo call each. */
 async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], window: Window, status: "FA" | "A"): Promise<{ lists: AnyObj[]; notes: string[] }> {
-  const lists: AnyObj[] = [];
   const notes: string[] = [];
+  const asked: { by: string; sort: string }[] = [];
   for (const by of sorts) {
     let sort: string;
     if (by === "yahoo_rank" || by === "pct_rostered") sort = "AR";
@@ -164,15 +164,19 @@ async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], win
         continue;
       }
     }
+    asked.push({ by, sort });
+  }
+  // Issue #173: sent together. The client still starts at most one Yahoo call a second; the replies overlap instead of queueing.
+  const lists = await Promise.all(asked.map(async ({ by, sort }) => {
     const players = parseLeaguePlayers(await y.get<AnyObj>(
       `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
     ));
-    lists.push({
+    return {
       by: sort === "AR" ? "yahoo_rank" : by,
       window,
       players: players.map((p) => ({ ...toPlayerRef(p, { ranks: true }), ...(p.ownership === "waivers" ? { on_waivers: true } : {}) })),
-    });
-  }
+    } as AnyObj;
+  }));
   return { lists, notes };
 }
 
@@ -427,7 +431,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_analyze_waiver",
-    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Takes 20 to 60 seconds (1 Yahoo call a second).",
+    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Reads at most 6 category lists and simulates the best 30 candidates (named players always), so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
     inputSchema: obj({
       team_key: TEAM,
       targets: s("array", "Categories the user says they are going for.", { items: { type: "string" } }),

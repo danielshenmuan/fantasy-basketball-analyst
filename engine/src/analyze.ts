@@ -209,6 +209,8 @@ export interface WaiverInput extends MoveCommon {
    * matchup's number, when the user asks about this matchup only.
    */
   rank_by?: "horizon" | "this_matchup";
+  /** Issue #173: simulate at most this many candidates from `candidate_lists` (default and most 60). Fewer is faster. */
+  pool_cap?: number;
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -1780,7 +1782,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   let poolInfo: PoolInfo | undefined;
   if (w.candidate_lists) {
     const built = buildPool(w.candidate_lists, {
-      targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [], exclude: avail.excludeKeys,
+      targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [], exclude: avail.excludeKeys, ...(w.pool_cap ? { cap: w.pool_cap } : {}),
       games: (c) => {
         if (!w0first.start) return undefined;
         const h = resolvePlayer(c.name, snapshot.players);

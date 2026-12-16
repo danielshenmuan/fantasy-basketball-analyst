@@ -305,7 +305,7 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
     let poolInfo: PoolInfo | undefined;
     if (w.candidate_lists) {
       const built = buildPool(w.candidate_lists, {
-        targets: parseTargets(w.targets, codes) ?? [], exclude: avail.excludeKeys,
+        targets: parseTargets(w.targets, codes) ?? [], exclude: avail.excludeKeys, ...(w.pool_cap ? { cap: w.pool_cap } : {}),
         games: (c) => {
           const h = resolvePlayer(c.name, snapshot.players);
           const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;

@@ -22,6 +22,11 @@ export interface CandidateList {
   /** The stat view the sort used, when the host has a choice: "last7", "last15", "last30" or "season". */
   window?: "last7" | "last15" | "last30" | "season";
   players: PoolCandidate[];
+  /**
+   * Issue #173: players the user asked about by name (at most FALLBACK). They always enter the pool, before every list, and the
+   * cap never cuts them.
+   */
+  asked?: boolean;
 }
 /** How the pool was built (issue #48): in the JSON output only, never in the answer unless the user asks. */
 export interface PoolInfo {
@@ -55,7 +60,8 @@ export function parseTargets(targets: unknown, codes: readonly string[]): string
  * Merge the host's sorted free-agent lists into one pool. `games(c)`: the candidate's games that matter (games left in the
  * period, or on open-slot days when streaming); undefined when unknown (no drop, no preference). `exclude`: name keys.
  */
-export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined }): { candidates: PoolCandidate[]; info: PoolInfo } {
+export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined; /** Issue #173: a smaller cap than POOL_CAP. */ cap?: number }): { candidates: PoolCandidate[]; info: PoolInfo } {
+  const cap = Math.max(1, Math.min(POOL_CAP, Math.floor(o.cap ?? POOL_CAP)));
   if (!Array.isArray(lists) || lists.length === 0) throw new Error("candidate_lists must list at least one sorted free-agent list");
   const targets = new Set(o.targets ?? []);
   const kinds = lists.map((l) => {
@@ -73,7 +79,7 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
       read++;
       const key = nameKey(c.name ?? "");
       if (!key) return;
-      const round = k.target ? Math.floor(i / 2) : i;
+      const round = k.l.asked ? -1 : k.target ? Math.floor(i / 2) : i;
       const had = seen.get(key);
       if (!had || round < had.round) seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
     });
@@ -88,9 +94,9 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
     kept.push({ ...x, g: g ?? 0 });
   }
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
-  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
-  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
-  const sorts = order.map((k) => `${k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
+  dropped.over_cap = Math.max(0, kept.length - cap);
+  const candidates = kept.slice(0, cap).map((x) => x.c);
+  const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, simulated: candidates.length } };
 }
 
