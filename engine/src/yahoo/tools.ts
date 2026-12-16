@@ -11,7 +11,7 @@ import {
   isIlSlot, parseRoster, type YahooPlayer,
 } from "./vendor/reader";
 import {
-  dayStats, formatOf, gamesBlock, gamesPlayed, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
+  dayStats, formatOf, gamesBlock, gamesPlayed, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, todayNote, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
 import { AnalysisError, analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
@@ -176,7 +176,7 @@ async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], win
 
 const SNAPSHOT_URL = "https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json";
 let depsOverride: Partial<MatchupDeps> | undefined;
-/** Tests inject the schedule, snapshot and card folder. */
+/** Tests inject the schedule, the snapshot and today. */
 export const setMatchupDeps = (d: Partial<MatchupDeps> | undefined) => { depsOverride = d; };
 const matchupDeps = (): Omit<MatchupDeps, "reads"> => ({
   schedule: espnSchedule(),
@@ -343,7 +343,7 @@ export const TOOLS: Tool[] = [
         if (playedAny(tYou) || playedAny(tOpp)) {
           const a = withoutToday(m.so_far.you, tYou), b = withoutToday(m.so_far.opponent, tOpp);
           beforeToday = { you: a.stats, opponent: b.stats };
-          notes.push(`Today's games (${today}) have stats in the live score. Unless every game today is final, use so_far_before_today with games_left counted from today.`);
+          notes.push(todayNote(today));
           const lost = [...new Set([...a.lost, ...b.lost])];
           if (lost.length) notes.push(`Yahoo sent only ${lost.join(", ")} (no made/attempted), so so_far_before_today leaves ${lost.length === 1 ? "it" : "them"} out.`);
         }
@@ -362,7 +362,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_analyze_matchup",
-    description: "The whole matchup analysis in one call, done in code (issue #168): reads both rosters with positions, each side's real set lineup for every day left, the live score, the games played and the games left from Yahoo and the NBA schedule, runs the calculator, and returns its result plus the card files. `games`: for each side the games actually played, Yahoo's own count (`yahoo_completed`, which includes starters who sat out), live and remaining, and each stat per game played. Use it for any Yahoo matchup question instead of reading rosters and retyping them into analyze.mjs. `plays` answers the OUT-players question (`analysis.matchup.out_players`); `scenarios`, `lineup` and `availability` are what only the user knows. Show the files in `card_files` exactly as written where the chat app draws visuals. A player with no position stops the run and is named. About 1 Yahoo call a second: 2 calls for each day left, so allow up to half a minute in a two-week period.",
+    description: "The whole matchup analysis in one call, done in code (issue #168): reads both rosters with positions, each side's real set lineup for every day left, the live score, the games played and the games left from Yahoo and the NBA schedule, runs the calculator, and returns its result. `games`: for each side the games actually played, Yahoo's own count (`yahoo_completed`, which includes starters who sat out), live and remaining, and each stat per game played. Use it for any Yahoo matchup question instead of reading rosters and retyping them into analyze.mjs. `plays` answers the OUT-players question (`analysis.matchup.out_players`); `scenarios`, `lineup` and `availability` are what only the user knows. With `cards` true the drawn cards come back as HTML in `cards_html`: show each exactly as written. A finished matchup returns `final` (the categories won and lost) and the totals. A player with no position stops the run and is named. Coming days not set on Yahoo yet are named in `notes` and use the best lineup. Takes 15 to 45 seconds (1 Yahoo call a second).",
     inputSchema: obj({
       team_key: TEAM, week: s("integer", "Matchup week number; default the current week."),
       scenarios: s("array", "The user's assumptions, e.g. [{\"name\":\"Player\",\"returns\":\"2026-12-18\"}, {\"side\":\"opponent\",\"name\":\"Player\",\"out_until\":\"2026-12-17\"}].", { items: { type: "object" } }),
@@ -373,6 +373,7 @@ export const TOOLS: Tool[] = [
       streaming: s("boolean", "true: also read the free agents in the categories still open and rank streaming pickups, with the adds left this week."),
       targets: s("array", "Streaming: categories the user is going for.", { items: { type: "string" } }),
       keep: s("array", "Streaming: players never to drop.", { items: { type: "string" } }),
+      cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html."),
       weeks: s("integer", "Simulated weeks (default 10000)."),
     }, ["team_key"]),
     yahoo: true,
@@ -395,7 +396,7 @@ export const TOOLS: Tool[] = [
           if (!ymd(p.return_date)) throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
           return { name: String(p.name), ...side(p), return_date: String(p.return_date) };
         }) } : {}),
-        ...(a.streaming === true ? { streaming: true } : {}),
+        ...(a.cards === true ? { cards: true } : {}), ...(a.streaming === true ? { streaming: true } : {}),
         ...(Array.isArray(a.targets) ? { targets: a.targets.map(String) } : {}), ...(Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
       }, { reads, ...matchupDeps() });

@@ -3,7 +3,7 @@
  * Every Yahoo response is made up (Yahoo's shape, no real data); the players are the test data file's.
  */
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseYahooXml } from "../src/yahoo/vendor/client";
@@ -31,12 +31,12 @@ function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dro
 
 const TODAY = "2026-12-08";
 /** `idle`: that side never touches a lineup after today, so every later day is a copy. Otherwise two players swap every day. */
-function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponent")[]; empty?: boolean } = {}): Getter & { calls: string[] } {
+function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponent")[]; empty?: boolean; playingToday?: boolean } = {}): Getter & { calls: string[] } {
   const calls: string[] = [];
   const fixed: [RegExp, string][] = [
     [/\/league\/466\.l\.1001\/settings/, "settings-full.xml"], [/\/game\/466\/game_weeks/, "game-weeks-full.xml"],
     [/\/team\/466\.l\.1001\.t\.3\/matchups/, "team-matchups.xml"], [/\/league\/466\.l\.1001\/scoreboard/, "scoreboard-complete.xml"],
-    [/\/stats;type=date/, "day-stats-none.xml"], [/\/players;status=FA;/, "free-agents.xml"],
+    [/\/stats;type=date/, opts.playingToday ? "day-stats.xml" : "day-stats-none.xml"], [/\/players;status=FA;/, "free-agents.xml"],
   ];
   return {
     calls,
@@ -71,13 +71,12 @@ const schedule: ScheduleSource & { asked: string[] } = {
   },
 };
 
-let home: string, cards: string;
+let home: string;
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), "fa-yahoo-am-"));
-  cards = join(home, "cards");
   process.env.FANTASY_ANALYST_HOME = home;
   setSystemTime(new Date(`${TODAY}T17:00:00Z`));
-  setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
+  setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY });
 });
 afterAll(() => { setSystemTime(); setMatchupDeps(undefined); rmSync(home, { recursive: true, force: true }); });
 
@@ -94,8 +93,6 @@ describe("#168 yahoo_analyze_matchup", () => {
     // Both teams' lineups were read for every day from today to the period's end (Dec 8 - Dec 13 = 6 days), one read a day, today's from the first.
     expect(out.read).toMatchObject({ today: TODAY, week: 7, counted_from: TODAY, set_lineup_days: { you: 6, opponent: 6 } });
     expect(y.calls.filter((c) => c.startsWith("/teams;") && /\/roster;date=2026-12-(09|1[0-3])$/.test(c)).length).toBe(5);
-    // A card file was written exactly as the calculator draws it.
-    expect(readFileSync(out.card_files.matchup, "utf8")).toContain("<");
     expect(schedule.asked.some((s) => s.startsWith("left 2026-12-08 2026-12-13"))).toBe(true);
   }, 60000);
 
@@ -119,18 +116,18 @@ describe("#168 yahoo_analyze_matchup", () => {
 
   test("when every game today is final, the count starts tomorrow", async () => {
     const final: ScheduleSource = { days: schedule.days.bind(schedule), async gamesLeft(from, to, today) { const r = await schedule.gamesLeft(from, to, today); return { ...r, today: { date: today, state: "final" } }; } };
-    setMatchupDeps({ schedule: final, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => cards });
+    setMatchupDeps({ schedule: final, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY });
     try {
       const out = await run(yahoo());
       expect(out.read).toMatchObject({ counted_from: "2026-12-09", today_state: "final", set_lineup_days: { you: 5, opponent: 5 } });
     } finally {
-      setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
+      setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY });
     }
   }, 60000);
 
   test("a period that is over returns the category result and the totals, and simulates nothing", async () => {
     setSystemTime(new Date("2026-12-15T17:00:00Z"));
-    setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: "2026-12-15", cardDir: () => cards });
+    setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: "2026-12-15" });
     try {
       const out = await run(yahoo());
       expect(out).toMatchObject({ found: true, over: true });
@@ -140,7 +137,7 @@ describe("#168 yahoo_analyze_matchup", () => {
       expect(out.so_far.you.pts).toBe(997);
     } finally {
       setSystemTime(new Date(`${TODAY}T17:00:00Z`));
-      setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY, cardDir: () => { const d = join(home, "cards"); require("node:fs").mkdirSync(d, { recursive: true }); return d; } });
+      setMatchupDeps({ schedule, snapshot: async () => ({ snapshot, bundled: false }), today: TODAY });
     }
   });
 });
@@ -192,4 +189,32 @@ describe("#168 streaming, return dates and leagues with nothing to analyse", () 
     expect(out).toMatchObject({ found: true, analyzed: false });
     expect(out.note).toContain("may not have drafted yet");
   });
+});
+
+describe("#168 cards, notes and dates", () => {
+  test("cards come back as HTML, with nothing written to disk, and only when asked", async () => {
+    const before = readdirSync(tmpdir()).filter((f) => f.startsWith("fantasy-analyst-cards-")).length;
+    const out = await run(yahoo(), { cards: true });
+    expect(out.cards_html.matchup).toContain("<div");
+    expect(out.cards_html.lineup).toContain("<");
+    expect(out.card_files).toBeUndefined();
+    expect(out.analysis.matchup.lineup_card).toBeUndefined();
+    expect(readdirSync(tmpdir()).filter((f) => f.startsWith("fantasy-analyst-cards-")).length).toBe(before);
+    expect((await run(yahoo())).cards_html).toBeUndefined();
+  }, 60000);
+
+  test("games in progress: the score without today is used, and no note asks which score to use", async () => {
+    const out = await run(yahoo({ playingToday: true }));
+    expect(out.read.live_score).toBe("so_far_before_today");
+    expect(out.analysis.matchup.daily.inputs.live_score.you.pts).toBe(961); // 997 less today's 36
+    expect(out.notes.join(" ")).not.toContain("Unless every game today is final");
+    expect(out.notes.join(" ")).toContain("they can still change it");
+    const hand = (await runTool("yahoo_matchup", { team_key: "466.l.1001.t.3" }, yahoo({ playingToday: true }))) as Record<string, any>;
+    expect(hand.notes.join(" ")).toContain("Unless every game today is final");
+  }, 60000);
+
+  test("the calculator counts from today, not from the data file's date", async () => {
+    const out = await run(yahoo());
+    expect(out.analysis.matchup.daily.inputs.as_of).toBe(TODAY); // the data file is from Nov 23
+  }, 60000);
 });

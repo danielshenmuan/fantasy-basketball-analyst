@@ -4,19 +4,17 @@
  * the games left, builds the calculator's request itself and runs it. Claude passes the question and what only the user knows
  * (scenarios, a lineup, who plays), then explains the result.
  */
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { analyzeLeague, type AnalyzeInput, type PlayerRef, type Scenario } from "../analyze";
 import { renderMatchupCard, type MatchupCard } from "../card";
 import { renderLineupCard, type LineupCard } from "../card-lineup";
+import { renderStreamingCard, type StreamingCard } from "../card-streaming";
 import { finalOf } from "../periodover";
 import type { ScheduleSource } from "../schedule";
 import { resolvePlayer, type Snapshot } from "../snapshot";
 import { markBundled, markStale } from "../stale";
 import type { YahooPlayer } from "./vendor/reader";
 import { isIlSlot } from "./vendor/reader";
-import { playedAny, toPlayerRef } from "./map";
+import { playedAny, todayNote, toPlayerRef } from "./map";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -37,8 +35,6 @@ export interface MatchupDeps {
   schedule: ScheduleSource;
   snapshot: () => Promise<{ snapshot: Snapshot; bundled: boolean }>;
   today: string;
-  /** Where card files go (default: a new temp folder). */
-  cardDir?: () => string;
 }
 export interface MatchupArgs {
   team_key: string; league_key: string; week?: number;
@@ -51,6 +47,8 @@ export interface MatchupArgs {
   /** Also rank streaming pickups: reads the free agents in the categories still open. */
   streaming?: boolean; targets?: string[]; keep?: string[];
   weeks?: number;
+  /** Also return the drawn cards as HTML. */
+  cards?: boolean;
 }
 
 const addDays = (d: string, n: number) => { const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
@@ -102,16 +100,17 @@ const starters = (players: YahooPlayer[]) => players.filter((p) => p.slot && !/^
 const lineupOf = (players: YahooPlayer[]) => starters(players).map((p) => `${p.player_key}:${p.slot}`).sort().join("|");
 
 export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promise<AnyObj> {
+  const today = d.today;
   const { league, notes: leagueNotes, weekly_add_limit } = await d.reads.league(a.league_key, a.team_key);
   if (league.format === "roto") throw new AnalysisError("This is a roto league: it has no weekly matchup. Use the team check instead.");
   const m = await d.reads.matchup(a.team_key, a.week);
   if (!m.found) return m;
   if (m.so_far) m.so_far = fillUntaken(m.so_far);
-  const notes: string[] = [...(m.notes ?? [])];
+  // yahoo_matchup's advice on which live score to use is for requests built by hand: here the score is already chosen.
+  const notes: string[] = (m.notes ?? []).filter((n: string) => n !== todayNote(today));
   const oppKey: string | undefined = m.opponent_team_key;
   if (!oppKey) return { found: true, note: "Yahoo names no opponent for this matchup, so there is nothing to analyse.", ...m };
   notes.push(...leagueNotes);
-  const today = d.today;
   // A finished matchup: the final is the categories won and lost on the score as it stands, with nothing to simulate.
   if (m.period_end && m.period_end < today) return { found: true, over: true, week: m.week, week_start: m.week_start, period_end: m.period_end, opponent_name: m.opponent_name,
     ...(m.so_far ? { final: finalOf({ league, roster: [], matchup: { so_far: m.so_far } } as unknown as AnalyzeInput) } : {}), so_far: m.so_far, games: m.games, notes: [...notes, "This matchup period is over: the live score is the final score."] };
@@ -156,7 +155,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
         else list.push({ date: day, starters: known(players) });
       }
     }
-    if (setOpp.length) notes.push("The opponent's lineup for days to come is what Yahoo shows now; he can still change it.");
+    if (setOpp.length) notes.push("The opponent's lineup for days to come is what Yahoo shows now; they can still change it.");
     if (unset.you.length || unset.opponent.length)
       notes.push(`Not set on Yahoo yet (the same lineup as the day before), so the best lineup is used: ${[...(unset.you.length ? [`your team ${unset.you.join(", ")}`] : []), ...(unset.opponent.length ? [`the opponent ${unset.opponent.join(", ")}`] : [])].join("; ")}.`);
   }
@@ -166,6 +165,7 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   const request: AnalyzeInput = {
     league: league as AnalyzeInput["league"],
     roster: mine,
+    as_of: today,
     schedule_days: scheduleDays,
     matchup: {
       opponent: theirs,
@@ -198,15 +198,19 @@ export async function analyzeYahooMatchup(a: MatchupArgs, d: MatchupDeps): Promi
   markStale(out as never, snapshot, today);
   if (bundled) markBundled(out as never, snapshot);
 
-  // Cards go to files, exactly as the calculator draws them; the chat app shows them untouched.
-  const mo = (out as AnyObj).matchup ?? {};
-  const cards: Record<string, string> = {};
-  const dir = () => (dirPath ??= (d.cardDir ? d.cardDir() : mkdtempSync(join(tmpdir(), "fantasy-analyst-cards-"))));
-  let dirPath: string | undefined;
-  if (mo.card) { cards.matchup = join(dir(), "matchup.html"); writeFileSync(cards.matchup, renderMatchupCard(mo.card as MatchupCard) + "\n"); }
-  if (mo.lineup_card) { cards.lineup = join(dir(), "lineup.html"); writeFileSync(cards.lineup, renderLineupCard(mo.lineup_card as LineupCard) + "\n"); }
+  // Cards come back as HTML in the answer, never as files: Yahoo's terms do not allow storing its data. The card data itself and
+  // the team check's blocks are left out, so the answer stays small enough for a chat app.
+  const mo = (out.matchup ?? {}) as AnyObj;
+  const cards: Record<string, string> = a.cards ? {
+    ...(mo.card ? { matchup: renderMatchupCard(mo.card as MatchupCard) } : {}),
+    ...(mo.lineup_card ? { lineup: renderLineupCard(mo.lineup_card as LineupCard) } : {}),
+    ...(mo.streaming_card ? { streaming: renderStreamingCard(mo.streaming_card as StreamingCard) } : {}),
+  } : {};
+  const { lineup_card: _l, streaming_card: _s, ...shown } = mo;
+  const { players: _p, team_card: _t, categories: _c, ...rest } = out;
+  const analysis: AnyObj = { ...rest, matchup: a.cards ? shown : mo };
   return {
-    found: true, so_far: m.so_far, games: m.games, analysis: out, card_files: cards, notes,
+    found: true, so_far: m.so_far, games: m.games, analysis, ...(a.cards ? { cards_html: cards } : {}), notes,
     read: { today, week: m.week, period: [m.week_start, m.period_end], counted_from: from, today_state: gl.today?.state ?? null,
       live_score: soFar ? (beforeToday ? "so_far_before_today" : "so_far") : "none",
       set_lineup_days: { you: setMine.length, opponent: setOpp.length }, days_not_set: unset },

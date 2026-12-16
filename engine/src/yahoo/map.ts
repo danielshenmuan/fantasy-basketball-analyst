@@ -326,6 +326,9 @@ export function perGame(stats: Record<string, number>, games: number): Record<st
   return Object.fromEntries(Object.entries(stats).filter(([k]) => k !== "points" && !k.endsWith("_pct")).map(([k, v]) => [k, Math.round((v / games) * 100) / 100]));
 }
 
+/** Issue #140, for requests built by hand from yahoo_matchup. */
+export const todayNote = (today: string) => `Today's games (${today}) have stats in the live score. Unless every game today is final, use so_far_before_today with games_left counted from today.`;
+
 /** Yahoo's own games count beside the games actually played, and each stat per game played. */
 export function gamesBlock(games: { you: MatchupGames | null; opponent: MatchupGames | null }, played: { you: number; opponent: number } | null, soFar: { you: Record<string, number>; opponent: Record<string, number> } | null) {
   const side = (k: "you" | "opponent") => ({
