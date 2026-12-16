@@ -14,7 +14,7 @@ import {
   dayStats, formatOf, gamesBlock, gamesPlayed, linkedLeague, linkedMatchup, playedAny, teamPeriods, withoutToday, linkedStandings, remainingMatchups, rotoTotals, scoredCategories, statusChanges, toLeagueRosters,
   toPlayerRef, type StatusState,
 } from "./map";
-import { analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
+import { AnalysisError, analyzeYahooMatchup, type MatchupDeps } from "./matchup-run";
 import { espnSchedule } from "../schedule";
 import { loadSnapshot } from "../snapshot-load";
 import { fileURLToPath } from "node:url";
@@ -144,6 +144,35 @@ async function withRanks(y: Getter, leagueKey: string, players: YahooPlayer[]): 
   });
 }
 
+/** The league's available players, one list per sort (a category, or "yahoo_rank"): 25 players and 1 Yahoo call each. */
+async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], window: Window, status: "FA" | "A"): Promise<{ lists: AnyObj[]; notes: string[] }> {
+  const lists: AnyObj[] = [];
+  const notes: string[] = [];
+  for (const by of sorts) {
+    let sort: string;
+    if (by === "yahoo_rank" || by === "pct_rostered") sort = "AR";
+    else {
+      const code = categoryCode(by);
+      const id = code ? SORT_STAT[code] : undefined;
+      if (id === undefined) { notes.push(`"${by}" is not a category Yahoo can sort by: skipped.`); continue; }
+      sort = String(id);
+      if (code === "TO" || code === "PF") {
+        // Checked live (Dec 13): sorted by fewest, the list is players who have not played. Not a pickup list.
+        notes.push(`${by} is lower-is-better: a list sorted by fewest is players who have not played, so it was skipped (the other lists cover it).`);
+        continue;
+      }
+    }
+    const players = parseLeaguePlayers(await y.get<AnyObj>(
+      `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
+    ));
+    lists.push({
+      by: sort === "AR" ? "yahoo_rank" : by,
+      window,
+      players: players.map((p) => ({ ...toPlayerRef(p, { ranks: true }), ...(p.ownership === "waivers" ? { on_waivers: true } : {}) })),
+    });
+  }
+  return { lists, notes };
+}
 
 const SNAPSHOT_URL = "https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json";
 let depsOverride: Partial<MatchupDeps> | undefined;
@@ -340,6 +369,10 @@ export const TOOLS: Tool[] = [
       lineup: s("array", "Names of the starters the user sets, when different from the lineup on Yahoo.", { items: { type: "string" } }),
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
       plays: s("array", "[{name, plays:true|false}] for each OUT player not in an IL slot, after asking the user.", { items: { type: "object" } }),
+      return_dates: s("array", "[{name, side?: \"you\"|\"opponent\", return_date: \"YYYY-MM-DD\"}] when the user says when a player is back.", { items: { type: "object" } }),
+      streaming: s("boolean", "true: also read the free agents in the categories still open and rank streaming pickups, with the adds left this week."),
+      targets: s("array", "Streaming: categories the user is going for.", { items: { type: "string" } }),
+      keep: s("array", "Streaming: players never to drop.", { items: { type: "string" } }),
       weeks: s("integer", "Simulated weeks (default 10000)."),
     }, ["team_key"]),
     yahoo: true,
@@ -349,13 +382,21 @@ export const TOOLS: Tool[] = [
         matchup: (t: string, week?: number) => TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, games_played: true, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
         roster: (t: string, date?: string) => roster(y, t, date),
         rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
-        league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes }; },
+        league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit }; },
+        freeAgents: (leagueKey: string, sorts: string[]) => freeAgentLists(y, leagueKey, sorts, "last7", "FA"),
       };
+      const side = (p: AnyObj) => (p.side === "you" || p.side === "opponent" ? { side: p.side as "you" | "opponent" } : {});
       return analyzeYahooMatchup({
         team_key: teamKey, league_key: leagueKeyOf(teamKey), ...(Number.isInteger(a.week) ? { week: Number(a.week) } : {}),
         ...(Array.isArray(a.scenarios) ? { scenarios: a.scenarios } : {}), ...(Array.isArray(a.lineup) ? { lineup: a.lineup.map(String) } : {}),
         ...(a.availability && typeof a.availability === "object" ? { availability: a.availability } : {}),
-        ...(Array.isArray(a.plays) ? { plays: a.plays.map((p: AnyObj) => ({ name: String(p.name), plays: Boolean(p.plays) })) } : {}),
+        ...(Array.isArray(a.plays) ? { plays: a.plays.map((p: AnyObj) => ({ name: String(p.name), ...side(p), plays: Boolean(p.plays) })) } : {}),
+        ...(Array.isArray(a.return_dates) ? { return_dates: a.return_dates.map((p: AnyObj) => {
+          if (!ymd(p.return_date)) throw new AnalysisError(`return_dates: "${String(p.return_date)}" is not a date (YYYY-MM-DD).`);
+          return { name: String(p.name), ...side(p), return_date: String(p.return_date) };
+        }) } : {}),
+        ...(a.streaming === true ? { streaming: true } : {}),
+        ...(Array.isArray(a.targets) ? { targets: a.targets.map(String) } : {}), ...(Array.isArray(a.keep) ? { keep: a.keep.map(String) } : {}),
         ...(Number.isInteger(a.weeks) ? { weeks: Number(a.weeks) } : {}),
       }, { reads, ...matchupDeps() });
     },
@@ -374,31 +415,7 @@ export const TOOLS: Tool[] = [
       const leagueKey = assertLeagueKey(String(a.league_key));
       const window: Window = a.window in WINDOWS ? a.window : "last7";
       const status = a.free_agents_only ? "FA" : "A";
-      const lists: AnyObj[] = [];
-      const notes: string[] = [];
-      for (const by of (Array.isArray(a.sorts) ? a.sorts : []).slice(0, 10).map(String)) {
-        let sort: string;
-        if (by === "yahoo_rank" || by === "pct_rostered") sort = "AR";
-        else {
-          const code = categoryCode(by);
-          const id = code ? SORT_STAT[code] : undefined;
-          if (id === undefined) { notes.push(`"${by}" is not a category Yahoo can sort by: skipped.`); continue; }
-          sort = String(id);
-          if (code === "TO" || code === "PF") {
-            // Checked live (Dec 13): sorted by fewest, the list is players who have not played. Not a pickup list.
-            notes.push(`${by} is lower-is-better: a list sorted by fewest is players who have not played, so it was skipped (the other lists cover it).`);
-            continue;
-          }
-        }
-        const players = parseLeaguePlayers(await y.get<AnyObj>(
-          `/league/${leagueKey}/players;status=${status};sort=${sort};sort_type=${WINDOWS[window]};count=25;out=percent_owned,ranks,ownership`,
-        ));
-        lists.push({
-          by: sort === "AR" ? "yahoo_rank" : by,
-          window,
-          players: players.map((p) => ({ ...toPlayerRef(p, { ranks: true }), ...(p.ownership === "waivers" ? { on_waivers: true } : {}) })),
-        });
-      }
+      const { lists, notes } = await freeAgentLists(y, leagueKey, (Array.isArray(a.sorts) ? a.sorts : []).slice(0, 10).map(String), window, status);
       return { candidate_lists: lists, notes };
     },
   },

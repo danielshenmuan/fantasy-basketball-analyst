@@ -4,6 +4,7 @@
  * tools/list and tools/call. Never writes anything but protocol messages to stdout, and never logs Yahoo responses.
  */
 import { createInterface } from "node:readline";
+import { AnalysisError } from "./matchup-run";
 import { NotSignedIn, runTool, TOOLS } from "./tools";
 
 // Not named as a Yahoo product: it is Fantasy Analyst's reader of the user's own Yahoo leagues.
@@ -40,7 +41,7 @@ export async function handle(m: Msg): Promise<void> {
         const out = await runTool(name, (m.params?.arguments as Record<string, unknown>) ?? {});
         return reply(m.id, { content: [{ type: "text", text: JSON.stringify(out) }] });
       } catch (e) {
-        const text = e instanceof NotSignedIn ? e.message : `Yahoo read failed: ${errorText(e)}. Fall back to reading Yahoo pages (reading-a-league.md).`;
+        const text = e instanceof NotSignedIn || e instanceof AnalysisError ? e.message : `Yahoo read failed: ${errorText(e)}. Fall back to reading Yahoo pages (reading-a-league.md).`;
         return reply(m.id, { content: [{ type: "text", text }], isError: true });
       }
     }

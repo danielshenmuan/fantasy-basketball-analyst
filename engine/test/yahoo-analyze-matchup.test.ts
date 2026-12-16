@@ -31,12 +31,12 @@ function rosterXml(teamKey: string, teamName: string, idx: number[], opts: { dro
 
 const TODAY = "2026-12-08";
 /** `idle`: that side never touches a lineup after today, so every later day is a copy. Otherwise two players swap every day. */
-function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponent")[] } = {}): Getter & { calls: string[] } {
+function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponent")[]; empty?: boolean } = {}): Getter & { calls: string[] } {
   const calls: string[] = [];
   const fixed: [RegExp, string][] = [
     [/\/league\/466\.l\.1001\/settings/, "settings-full.xml"], [/\/game\/466\/game_weeks/, "game-weeks-full.xml"],
     [/\/team\/466\.l\.1001\.t\.3\/matchups/, "team-matchups.xml"], [/\/league\/466\.l\.1001\/scoreboard/, "scoreboard-complete.xml"],
-    [/\/stats;type=date/, "day-stats-none.xml"],
+    [/\/stats;type=date/, "day-stats-none.xml"], [/\/players;status=FA;/, "free-agents.xml"],
   ];
   return {
     calls,
@@ -44,8 +44,8 @@ function yahoo(opts: { dropOpponentPositions?: boolean; idle?: ("you" | "opponen
       calls.push(path);
       const date = /;date=(\d{4}-\d{2}-\d{2})/.exec(path)?.[1] ?? TODAY;
       const swap = (side: "you" | "opponent") => !opts.idle?.includes(side) && Number(date.slice(8)) % 2 === 1;
-      const you = () => rosterXml("466.l.1001.t.3", "Test Team A", mine, { swap: swap("you"), stats: path.includes("/players/stats") });
-      const them = () => rosterXml("466.l.1001.t.7", "Test Team G", other, { dropPositions: opts.dropOpponentPositions, swap: swap("opponent"), stats: path.includes("/players/stats") });
+      const you = () => rosterXml("466.l.1001.t.3", "Test Team A", opts.empty ? [] : mine, { swap: swap("you"), stats: path.includes("/players/stats") });
+      const them = () => rosterXml("466.l.1001.t.7", "Test Team G", opts.empty ? [] : other, { dropPositions: opts.dropOpponentPositions, swap: swap("opponent"), stats: path.includes("/players/stats") });
       if (path.startsWith("/teams;team_keys=")) return parseYahooXml(`<fantasy_content><teams count="2">${(you() + them()).replace(/<\/?fantasy_content>/g, "")}</teams></fantasy_content>`) as T;
       if (/\/team\/466\.l\.1001\.t\.3\/roster/.test(path)) return parseYahooXml(you()) as T;
       if (/\/team\/466\.l\.1001\.t\.7\/roster/.test(path)) return parseYahooXml(them()) as T;
@@ -163,4 +163,33 @@ describe("#159 games played, live and left", () => {
     const plain = (await runTool("yahoo_matchup", { team_key: "466.l.1001.t.3" }, yahoo())) as Record<string, any>;
     expect(plain.games.you).toEqual({ yahoo_completed: 82, live: 1, remaining: 18, adds_used: 2 });
   }, 60000);
+});
+
+describe("#168 streaming, return dates and leagues with nothing to analyse", () => {
+  test("streaming reads the free agents itself, with the adds left worked out from Yahoo", async () => {
+    const y = yahoo();
+    const out = await run(y, { streaming: true });
+    const sorts = y.calls.filter((c) => c.includes("/players;status=FA;"));
+    expect(sorts.some((c) => c.includes("sort=AR"))).toBe(true);
+    expect(sorts.length).toBeGreaterThan(1); // at least one category still open
+    expect(out.analysis.matchup.daily.streaming ?? out.analysis.matchup.streaming).toBeDefined();
+    expect(JSON.stringify(out.analysis.matchup)).toContain('"adds_left":2'); // 4 a week, 2 used
+    const plain = yahoo();
+    await run(plain);
+    expect(plain.calls.some((c) => c.includes("/players;status="))).toBe(false);
+  }, 60000);
+
+  test("a return date the user gives is applied to the player by name, on either side", async () => {
+    const games = (o: Record<string, any>) => o.analysis.matchup.daily.inputs.games_left.opponent as number;
+    const all = await run(yahoo()), later = await run(yahoo(), { return_dates: [{ name: nm(other[0]!), return_date: "2026-12-13" }] });
+    expect(games(later)).toBeLessThan(games(all));
+    await expect(run(yahoo(), { return_dates: [{ name: "Nobody Atall", return_date: "2026-12-12" }] })).rejects.toThrow('"Nobody Atall" is not on either roster');
+    await expect(run(yahoo(), { return_dates: [{ name: nm(other[0]!), return_date: "Friday" }] })).rejects.toThrow("is not a date");
+  }, 60000);
+
+  test("a league with empty rosters gives a plain reason, not an error", async () => {
+    const out = await run(yahoo({ empty: true }));
+    expect(out).toMatchObject({ found: true, analyzed: false });
+    expect(out.note).toContain("may not have drafted yet");
+  });
 });
