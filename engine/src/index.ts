@@ -1,6 +1,6 @@
 export * from "./types";
 export { ENGINE_VERSION, categoryZ, fantasyValue } from "./fantasyValue";
-export { FV_WEIGHTS, FV_METHOD, FR_METHOD, fvWeight, contributions, fantasyValueOf, fantasyRankingOf, minusOne } from "./scoring";
+export { FV_WEIGHTS, FV_METHOD, FR_METHOD, fvWeight, contributions, fantasyValueOf, fantasyRankingOf, minusOne, squashZ } from "./scoring";
 export { buildBaseline, blendBaselines, blendWeight, BLEND_K } from "./baseline";
 export { estimateForm, splitsFor, FORM_WEIGHTS, PAST_SEASON, ROLE_CHANGE_MPG, type Horizon, type PlayerBasis, type RoleChange, type SnapshotRecent } from "./recent";
 export { shootingPct } from "./shooting";

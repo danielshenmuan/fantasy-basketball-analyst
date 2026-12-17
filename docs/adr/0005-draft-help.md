@@ -1,6 +1,6 @@
 # ADR 0005: Draft help measures each pick by finishing the draft
 
-Status: accepted (issue #11, ANA-11, Daniel approved the plan on 2026-12-10). Method and back-test: [docs/draft-help.md](../draft-help.md).
+Status: accepted (issue #11, ANA-11, Daniel approved the plan on 2026-12-10). Method and back-test: [docs/draft-help.md](../draft-help.md). Since 2026-12-10 the values below were replaced by Fantasy Value and Fantasy Ranking (ADR 0006: shortlist and your own picks by FV, leaguemates by FR); where this ADR says "measured" or "plain" value, read FV and FR. Leaguemates by FR or FV is still open (issue #11).
 
 ## Context
 

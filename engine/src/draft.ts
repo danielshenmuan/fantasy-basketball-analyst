@@ -8,7 +8,7 @@ import {
   simulateAny, simulatePoints, STANDARD_NINE, untrackedScoring, type AnyPlayer, type AnyTotals, type Baseline, type BaseKey,
   type PlayerBase, type Weights,
 } from "./anycat";
-import { fvWeight, minusOne } from "./scoring";
+import { fvWeight, minusOne, squashZ } from "./scoring";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { DEFAULT_PICK_WEIGHTS, mulberry32, pickIndex } from "./simulate";
 import { formatOf } from "./eachcat";
@@ -145,7 +145,7 @@ export function draftValues(input: Pick<DraftInput, "league" | "reference">, sna
     weights = Object.fromEntries(codes.map((c) => [c, fvWeight(c)]));
     players = est.map((x) => {
       const k = codes.map((c) => weights![c]! * zOf(x.base, c, bl));
-      return { id: x.id, name: x.name, base: x.base, fv: k.reduce((s, v) => s + v, 0), fr: minusOne(k) };
+      return { id: x.id, name: x.name, base: x.base, fv: k.reduce((s, v) => s + v, 0), fr: minusOne(codes.map((c) => weights![c]! * squashZ(zOf(x.base, c, bl)))) };
     });
   }
   return {

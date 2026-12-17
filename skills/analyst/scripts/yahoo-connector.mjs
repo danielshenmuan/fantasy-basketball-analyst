@@ -1873,6 +1873,7 @@ var FV_WEIGHTS = {
   "FT%": 0.7,
   TO: 0.7
 };
+var squashZ = (z) => z > 1 ? 1 + Math.log(z) : z;
 var fvWeight = (code) => FV_WEIGHTS[code] ?? 1;
 function fantasyValueOf(z) {
   let t = 0;
@@ -6571,7 +6572,7 @@ function draftValues(input, snapshot) {
     weights = Object.fromEntries(codes.map((c) => [c, fvWeight(c)]));
     players = est.map((x) => {
       const k = codes.map((c) => weights[c] * zOf(x.base, c, bl));
-      return { id: x.id, name: x.name, base: x.base, fv: k.reduce((s, v) => s + v, 0), fr: minusOne(k) };
+      return { id: x.id, name: x.name, base: x.base, fv: k.reduce((s, v) => s + v, 0), fr: minusOne(codes.map((c) => weights[c] * squashZ(zOf(x.base, c, bl)))) };
     });
   }
   return {

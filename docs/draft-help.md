@@ -7,7 +7,7 @@ Issue #11 (ANA-11). Decision: [ADR 0005](adr/0005-draft-help.md). Code: `engine/
 At your pick in a snake draft:
 
 1. **Shortlist.** The best 10 available players by **Fantasy Value** (FV, [scoring-formulas.md](scoring-formulas.md) section 1): category z-scores times the fixed weights PTS/REB/AST 1.0, 3PM/BLK 0.9, STL/FG%/FT%/TO 0.7 (custom categories 1). Points leagues: fantasy points per game in the league's scoring.
-2. **Finish the draft** 120 times per candidate with him on your roster. Leaguemates take one of the best 5 left by **Fantasy Ranking** (FR, section 2: FV minus the worst weighted category, what a ranking list shows them; points: points per game), the 1st 45% of the time down to the 5th 5% (`DEFAULT_PICK_WEIGHTS`, as in the team-check benchmark). Your later picks take one of the best 5 by FV. Every candidate sees the same random draws.
+2. **Finish the draft** 120 times per candidate with him on your roster. Leaguemates take one of the best 5 left by **Fantasy Ranking** (FR, section 2: FV of the squashed z minus the worst weighted category, what a ranking list shows them; points: points per game), the 1st 45% of the time down to the 5th 5% (`DEFAULT_PICK_WEIGHTS`, as in the team-check benchmark). Your later picks take one of the best 5 by FV. Every candidate sees the same random draws.
 3. **Score** each finished league: your lineup (by the league's slots when every player's positions are known, else the best N) against the other teams over 150 simulated weeks at 3.4 games per player, with the measured weekly luck. One-win and points leagues: week win chance; each-category leagues: expected categories won a week.
 4. **Report** each candidate's number, its gap to the best and the gap's standard error (paired by finished draft). Candidates within two standard errors of the best form the **tie group**.
 
@@ -15,7 +15,7 @@ Runs in about one second for 10 candidates. Rookies (no NBA line) are not valued
 
 ## Back-test
 
-The numbers below are from 2026-12-10, before Fantasy Value and Fantasy Ranking (issue #127): there "measured" meant the then measured weights (REB 1.00 ... STL 0.55) and "plain" equal weights. FV's fixed table was rounded from those measured weights. Re-run the script for current numbers.
+The numbers below are from 2026-12-10, before Fantasy Value and Fantasy Ranking (issue #127): there "measured" meant the then measured weights (REB 1.00 ... STL 0.55) and "plain" equal weights. FV's fixed table was rounded from those measured weights. Re-run the script for current numbers. Open decision (Daniel, 2026-12-16, issue #11): whether the simulated leaguemates draft by Fantasy Ranking (today) or Fantasy Value. In a separate back-test (6 teams by one list, 6 by the other) FR as a draft list scored 7.5 points of matchup win rate below FV, which supports FV for your own picks; it says nothing yet about how real drafters pick.
 
 `bun scripts/draft-backtest.ts <snapshot.json> 48 [points]`. For each season pair (Y, Y+1) in the bundled data: players valued as on opening night of Y+1 (seasons up to Y only). 48 twelve-team, 13-spot leagues per pair; eleven leaguemates take one of the best 5 by plain value; the twelfth team (a different seat each league) drafts by one of three methods with the same random draws:
 

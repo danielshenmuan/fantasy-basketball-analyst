@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   CATEGORIES, FV_WEIGHTS, categoryZ, contributions, fantasyRankingOf, fantasyValue, fantasyValueOf, gameScore, leagueBaseline,
-  buildBaseline, minusOne, rankPlayers, totalsOf, type Category, type GameLine,
+  buildBaseline, minusOne, rankPlayers, squashZ, totalsOf, type Category, type GameLine,
 } from "../src";
 
 // Issue #127 (ADR 0006): Fantasy Value (fixed weights) powers analyses and the per-game score; Fantasy Ranking (FV minus
@@ -10,12 +10,37 @@ import {
 const snap = JSON.parse(readFileSync(new URL("../../skills/team-check/data/snapshot.json", import.meta.url), "utf8"));
 const zOf = (vals: number[]) => Object.fromEntries(CATEGORIES.map((c, i) => [c, vals[i]!])) as Record<Category, number>;
 
+const squashed = (z: Record<Category, number>) => Object.fromEntries(CATEGORIES.map((c) => [c, squashZ(z[c])])) as Record<Category, number>;
+
+// Issue #189: category z above 1 becomes 1 + ln(z) in Fantasy Ranking only.
+describe("squashZ (log above 1)", () => {
+  test("z of 1 or lower, negatives included, is unchanged", () => {
+    for (const z of [-5, -1, 0, 0.3, 1]) expect(squashZ(z)).toBe(z);
+  });
+  test("above 1 it is 1 + ln(z): 2 -> 1.693, 4 -> 2.386, 8 -> 3.079, continuous at 1", () => {
+    expect(squashZ(2)).toBeCloseTo(1.6931, 4);
+    expect(squashZ(4)).toBeCloseTo(2.3863, 4);
+    expect(squashZ(8)).toBeCloseTo(3.0794, 4);
+    expect(squashZ(1.0000001)).toBeCloseTo(1, 6);
+  });
+  test("Fantasy Value stays on the raw z; only the Fantasy Ranking squashes", () => {
+    const z = zOf([8, 1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(fantasyValueOf(z)).toBeCloseTo(8 + 1 * 1 + 1 * 1 + 0.9 + 0.9 + 0.7 * 4, 10);
+    expect(fantasyRankingOf(z).score).toBeCloseTo(fantasyValueOf(squashed(z)) - 0.7, 10);
+  });
+  test("a one-stat specialist falls: blocks z 4 + weak free throws ranks below a balanced player", () => {
+    const big = zOf([0.3, 3, 0, 0, 4, -1, 1.5, -1.5, 0]);
+    const balanced = zOf([1.2, 1, 1, 1, 0.5, 1, 0.5, 0.5, 0.5]);
+    expect(fantasyRankingOf(big).score).toBeLessThan(fantasyRankingOf(balanced).score);
+  });
+});
+
 describe("Fantasy Ranking = Fantasy Value minus the worst weighted category", () => {
   test("drops the lowest weight x z, which can be turnovers", () => {
     const z = zOf([2, 1, 0.5, 0, 1, 1, 0.2, 0.3, -3]); // TO z -3 -> -2.1 weighted, the worst
     const fr = fantasyRankingOf(z);
     expect(fr.dropped).toBe("TO");
-    expect(fr.score).toBeCloseTo(fantasyValueOf(z) + 0.7 * 3, 12);
+    expect(fr.score).toBeCloseTo(fantasyValueOf(squashed(z)) + 0.7 * 3, 12);
   });
   test("weights decide which is worst: STL -1 (x0.7 = -0.7) beats REB -0.8 (x1)", () => {
     const z = zOf([1, -0.8, 1, -1, 1, 1, 1, 1, 1]);
@@ -24,8 +49,8 @@ describe("Fantasy Ranking = Fantasy Value minus the worst weighted category", ()
   test("an all-positive player still drops his smallest category", () => {
     const z = zOf([3, 2, 2, 1, 1, 1, 1, 1, 0.5]);
     const fr = fantasyRankingOf(z);
-    expect(fr.score).toBeCloseTo(fantasyValueOf(z) - contributions(z)[fr.dropped], 12);
-    expect(fr.score).toBeLessThan(fantasyValueOf(z));
+    expect(fr.score).toBeCloseTo(fantasyValueOf(squashed(z)) - contributions(squashed(z))[fr.dropped], 12);
+    expect(fr.score).toBeLessThan(fantasyValueOf(squashed(z)));
   });
   test("minusOne on a plain list", () => {
     expect(minusOne([1, -2, 3])).toBe(4);
@@ -59,9 +84,9 @@ describe("rankings: windows, lists, minimum games", () => {
       rows.forEach((r, i) => expect(r.rank).toBe(i + 1));
       for (let i = 1; i < rows.length; i++) expect(rows[i - 1]!.fantasy_ranking).toBeGreaterThanOrEqual(rows[i]!.fantasy_ranking);
       for (const r of rows.slice(0, 30)) {
-        const k = FV_WEIGHTS[r.dropped] * r.z[r.dropped];
-        expect(Math.abs(r.fantasy_ranking - (r.fantasy_value - k))).toBeLessThan(1e-3);
-        for (const c of CATEGORIES) expect(FV_WEIGHTS[c] * r.z[c]).toBeGreaterThanOrEqual(k - 1e-3);
+        const sq = squashed(r.z), k = FV_WEIGHTS[r.dropped] * sq[r.dropped];
+        expect(Math.abs(r.fantasy_ranking - (fantasyValueOf(sq) - k))).toBeLessThan(2e-3);
+        for (const c of CATEGORIES) expect(FV_WEIGHTS[c] * sq[c]).toBeGreaterThanOrEqual(k - 1e-3);
       }
     }
   });

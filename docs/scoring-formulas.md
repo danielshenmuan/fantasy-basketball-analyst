@@ -5,11 +5,11 @@ The project has exactly two player numbers, plus two social scores. Decided with
 | Name | Question it answers | Built from | Weights | Used for | Lives in |
 |---|---|---|---|---|---|
 | **Fantasy Value (FV)** | How much does this player help a team? | per-game averages (analyses: rest-of-season form; one game: the box score) | fixed table, below | every analysis: matchups, team check, trades, waivers, lineups, draft help; the per-game `z_score` | engine `scoring.ts` (`FV_WEIGHTS`, `fantasyValueOf`) |
-| **Fantasy Ranking (FR)** | Who has been best over this stretch? | the games inside a window only | FV minus the worst category | the ranking lists (1D, 7D, 14D, 30D, season; average and total); draft help's simulated leaguemates | engine `rank.ts`; nba_api `rankings.json`, `nba_data.player_rankings` |
+| **Fantasy Ranking (FR)** | Who has been best over this stretch? | the games inside a window only | FV of the squashed z (above 1: 1 + ln z) minus the worst category | the ranking lists (1D, 7D, 14D, 30D, season; average and total); draft help's simulated leaguemates | engine `rank.ts`; nba_api `rankings.json`, `nba_data.player_rankings` |
 | **Social score** | Who had the best night (爆氣榜)? | one box score | own hand-tuned weights, fixed constants | social posts | nba_api `v_player_daily_game_stats_social` |
 | **Cold score** | Who had the worst night (爆胎榜)? | one box score | own hand-tuned weights, fixed constants | social posts | same view |
 
-FV is never used to rank players, and FR is never used inside an analysis. How the two are used is to be revisited (issue: "Revisit how we use Fantasy Value vs Fantasy Ranking").
+FV is never used to rank players, and FR is never used inside an analysis. Decided 2026-12-16 (issue #129, ANA-129): keep both as they are. Fantasy Ranking as a draft list lost 7.5 points of H2H matchup win rate to Fantasy Value in all three back-test seasons, so it stays a ranking only. Still open (tracked on issue #11): whether draft help's simulated leaguemates draft by Fantasy Ranking or Fantasy Value.
 
 **Removed** (2026-12-11): the "headline Fantasy Value" (turnovers at 0.2, `DEFAULT_TO_WEIGHT`), the plain equal-weight sum that ordered players inside the engine, the nightly rankings' Python port, and the frozen-constant per-game `z_score` (means 11.69 / 7.23 ... from the SportsBlaze era).
 
@@ -42,8 +42,12 @@ FV = 1.0 x zPTS + 1.0 x zREB + 1.0 x zAST + 0.9 x z3PM + 0.9 x zBLK + 0.7 x zSTL
 ## 2. Fantasy Ranking (FR)
 
 ```
-FR = FV - min over the nine categories of (weight x z)        ("Minus 1"; turnovers can be the one dropped)
+FR = FV(squashed z) - min over the nine categories of (weight x squashed z)        ("Minus 1"; turnovers can be the one dropped)
+squashed z = z                 if z <= 1        (negatives unchanged)
+           = 1 + ln(z)         if z > 1         ("log above 1", issue #189, Daniel 2026-12-17)
 ```
+
+**The squash is for Fantasy Ranking only.** Fantasy Value and every analysis use the raw z. Why: one rare stat should not carry a player. Examples: z 1.5 becomes 1.41, z 2 becomes 1.69, z 4 becomes 2.39, z 8 becomes 3.08. A shot-blocking centre with a blocks z of 3.94 counts 2.37 (x 0.9 = 2.13) instead of 3.94 (x 0.9 = 3.55). The listed `z` columns and `fantasy_value` stay raw; `fantasy_ranking` uses the squashed z. Chosen from the options compared with DURANT and DURANT H2H: closest of the simple squashes to both (average rank gap 2.4 to DURANT H2H, 4.5 to DURANT, from 6.8 and 7.7) and +6.7 points of matchup win rate against plain FV in the draft back-test (one season carries most of the gain).
 
 **Backward-looking only.** Only the games inside the window count: no last-season blend, no projection. A player with no game in the window is not listed.
 
@@ -118,4 +122,14 @@ Lowest first. **Filters** (`/v1/daily_leaders?mode=worst&rank_by=cold`; values f
 
 ## Back-test behind the choice
 
-From "Our ranking vs DURANT" (https://claude.ai/artifact/UaLgCdB3i9xQ9GLNt6MMjM; scripts in the project files, `analysis/durant-backtest/`): over three season pairs in a simulated H2H draft, measured weights gained about 13 points of matchup win rate over equal weights. Measured weights plus Minus 1 gained about 4. Daniel kept Minus 1 for the ranking because it matches how players are judged (a great player with one weak category), and kept FV without it for every analysis.
+Final comparison, 2026-12-16 (issue #129, ANA-129). Simulated 12-team H2H drafts: 6 teams draft by one list, 6 by the other, 200 leagues for each of three season pairs (rank on seasons up to Y, score on Y+1). Numbers are the other list minus ours, in points of H2H matchup win rate, averaged over the three seasons. Scripts and raw output: project files `analysis/durant-backtest/final-2026-12-16/`.
+
+| Draft list | vs Fantasy Value | vs Fantasy Ranking |
+|---|---|---|
+| DURANT (rebuilt from the article) | -0.6 (a tie; swings -7 to +11 by season) | +2.6 |
+| DURANT H2H | +0.5 (a tie) | +5.2 |
+| Fantasy Ranking | -7.5 (below in 3 of 3) | - |
+| Old equal weights | -11.8 | |
+| Unrounded measured weights | +2.0 | |
+
+Reading: Fantasy Value ties DURANT and DURANT H2H, so nothing from DURANT is adopted. Fantasy Ranking is a ranking, not a draft list: dropping the worst category hides a weakness the team still has to carry, so decisions use Fantasy Value. Daniel kept Minus 1 for the ranking because it matches how players are judged (a great player with one weak category). DURANT publishes no data, so its numbers are our rebuild from the article.
