@@ -25,7 +25,7 @@ It turns your league's rosters into plain answers: where your team is strong and
 
 Every number is measured: a move's value is the difference between two simulations. The skills add no advice that was not measured.
 
-There are two player numbers. **Fantasy Value** (category z-scores times one fixed weight table) is used in every analysis. **Fantasy Ranking** (Fantasy Value minus the player's worst category) orders the ranking lists. Both are defined in [docs/scoring-formulas.md](docs/scoring-formulas.md), and no other method exists in the code.
+There are two player numbers. **Fantasy Value** (category z-scores times one fixed weight table) is used in every analysis. **Fantasy Ranking** (Fantasy Value with each category z above 1 squashed to 1 + ln z, minus the player's worst category) orders the ranking lists. Both are defined in [docs/scoring-formulas.md](docs/scoring-formulas.md), and no other method exists in the code.
 
 ## Limits, stated plainly
 
