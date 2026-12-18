@@ -42,9 +42,11 @@ export interface LeagueRank {
   /** How lineups were counted: day by day (whole roster, `slots` starters a day) or every active player all week. */
   lineup: "daily" | "weekly";
   slots: number;
-  /** First day and number of weeks counted. */
+  /** First day and number of weeks counted (calendar weeks; a shorter schedule gives a fraction). */
   from: string;
   weeks: number;
+  /** Issue #208: `you` and `league_avg` are an average week (the span's totals divided by its weeks). */
+  unit: "per_week";
   categories: LeagueRankCategory[];
   /** Against a leaguemate (or typical team) drawn at random: expected categories won a week (each-category) or the week win chance in percent. */
   headline: {
@@ -121,7 +123,11 @@ export function leagueRank(
   const from = mondayOf(input.as_of ?? snapshot.generated_at.slice(0, 10));
   const sched = scheduleDays(snapshot, from, weeks);
   if (!sched) return undefined;
-  const weeksCounted = Math.round((sched.days.length / 7) * 10) / 10;
+  // Issue #208: every number is an average week. The calendar span from the first day to the last scheduled day is the divisor
+  // (a day with no NBA games still belongs to its week), so 4 weeks with an empty Christmas Eve are 4 weeks, not 3.9.
+  const lastSched = sched.days[sched.days.length - 1]!;
+  const spanDays = Math.round((Date.parse(lastSched) - Date.parse(from)) / 86400000) + 1;
+  const weeksCounted = Math.round((spanDays / 7) * 10) / 10;
   const daily = input.league.lineup_lock === "daily";
   const reference = input.reference ?? snapshot.reference_season;
   const current = seasonLabel(startYear(reference) + 1);
@@ -221,7 +227,7 @@ export function leagueRank(
       }
       t = acc ?? { t: zeroBase(), ddGames: [], tdGames: [] };
     }
-    return scaledAny(t, 7 / sched.days.length);
+    return scaledAny(t, 7 / spanDays);
   };
 
   const youName = input.team_name ?? "Your team";
@@ -267,10 +273,11 @@ export function leagueRank(
     headline.rank = 1 + table.filter((x) => !x.you && x.value > round(you.all)).length;
     if (headline.punt) headline.punt.rank = 1 + table.filter((x) => !x.you && x.punt_value! > round(you.kept!)).length;
   }
+  const weeksText = Number.isInteger(weeksCounted) ? `${weeksCounted} week${weeksCounted === 1 ? "" : "s"}` : `${spanDays} days`;
   const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `every active player's games each week, bench included`;
   const say = real
-    ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`
-    : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`;
+    ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksText} of the real schedule. Every number is per week: the average week over that span.`
+    : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksText} of the real schedule. Every number is per week: the average week over that span.`;
   // Issue #117: one line naming your injured players and the day each is counted from.
   const backIL = il.filter((x) => x.mine && !x.season).map((x) => ({ name: x.name, date: x.date!, source: x.source! }));
   const seasonOut = il.filter((x) => x.mine && x.season).map((x) => x.name);
@@ -284,7 +291,7 @@ export function leagueRank(
     ].join(" ")
     : undefined;
   return {
-    source: real ? "leaguemates" : "simulated", teams: real ? field.length + 1 : field.length, lineup: daily ? "daily" : "weekly", slots, from, weeks: weeksCounted,
+    source: real ? "leaguemates" : "simulated", teams: real ? field.length + 1 : field.length, lineup: daily ? "daily" : "weekly", slots, from, weeks: weeksCounted, unit: "per_week",
     categories, headline, ...(table ? { table } : {}), ...(leftOut.length ? { left_out: leftOut } : {}),
     ...(backIL.length ? { back_from_il: backIL } : {}), ...(seasonOut.length ? { out_for_season: seasonOut } : {}),
     ...(mateAssumed ? { leaguemates_assumed_back: mateAssumed } : {}), ...(ilNote ? { il_note: ilNote } : {}), say,
