@@ -292,6 +292,8 @@ export interface WaiverOutput {
     add_basis?: PlayerBasis;
     /** Not given for points leagues (no categories): see `expected_week_points_delta`. */
     categories_delta_points?: MoveCategoryDelta;
+    /** Issue #218: each category's chance to win before → after (whole percent), over the same weeks. */
+    categories_pct?: Record<string, [number, number]>;
     /** Points leagues only: change in expected fantasy points for the week against the roster as it stands. */
     expected_week_points_delta?: number;
     /** When you stated a punt: this move's week win chance and change with the punted categories counted as lost, and the change in each category not punted. */
@@ -365,7 +367,7 @@ export interface NotRanked {
   /** Plain-words sentence to relay, including the model limit. */
   explanation: string;
 }
-export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
+export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Issue #218: each category's chance to win before → after, whole percent. */ categories_pct?: Record<string, [number, number]>; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
   /** Daily-lock leagues: what the roster-size rule does because of the trade. `dropped`: players left off for being past the roster spots (lowest-valued first out); `filled`: open roster spots, each valued as a streaming spot (issue #72). Absent when it does nothing. */
   roster_rule?: { dropped: string[]; filled: number };
   /** Issue #81, daily-lock leagues: injured-list players back during the horizon (`back`), and the players who then sit (`sit`, lowest-valued first; `over` of them). Until each return day the bench and any open spot play. */
@@ -1818,10 +1820,15 @@ export const eachPuntFit = (b: Score, a: Score, punted: string[]): EachPuntFit =
   const x = keptScore(b, punted), y = keptScore(a, punted);
   return { punted, kept, before_expected_categories: r2(x), after_expected_categories: r2(y), delta_categories: r2(y - x) };
 };
+/** Issue #218: each category's chance to win before → after, whole percent (the card shows these, not a bare change). */
+const catPct = (b: Score, a: Score): { categories_pct?: Record<string, [number, number]> } => {
+  const k = Object.keys(a.categories ?? {}).filter((c) => b.categories?.[c] !== undefined);
+  return k.length ? { categories_pct: Object.fromEntries(k.map((c) => [c, [Math.round(b.categories[c]! * 100), Math.round(a.categories[c]! * 100)] as [number, number]])) } : {};
+};
 const side = (b: Score, a: Score, delta: number, cd: Record<string, number>, empty: string[] = [], pointsDelta?: number, punted?: string[]): TradeSide => ({
   before_week_win_pct: Math.round(b.weekWin * 100), after_week_win_pct: Math.round(a.weekWin * 100), delta_points: pct1(a.each ? a.weekWin - b.weekWin : delta),
   ...(a.each && b.each ? { before_expected_categories: r2(b.each.score), after_expected_categories: r2(a.each.score), delta_categories: r2(delta), categories_delta: eachCatDelta(a, b, a.each.tieValue) } : {}),
-  ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd) }),
+  ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd), ...catPct(b, a) }),
   ...(empty.length ? { empty_slots: empty } : {}),
   ...(punted && a.each && b.each ? { each_punt_fit: eachPuntFit(b, a, punted) } : {}),
   ...(punted && b.puntWeekWin !== undefined && a.puntWeekWin !== undefined ? {
@@ -2170,7 +2177,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
           categories_delta: eachCatDelta(m.after, base, m.after.each.tieValue),
         }
         : { delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta) }),
-      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.add.basis ? { add_basis: m.add.basis } : {}), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
+      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.add.basis ? { add_basis: m.add.basis } : {}), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta), ...catPct(base, m.after) }),
       ...(eachPuntOf(m.after) ? { each_punt_fit: eachPuntOf(m.after)! } : {}),
       ...(riskById.has(m.add.id) ? { risk: questionableRisk(m.add.name, riskById.get(m.add.id)!) } : {}),
       ...(punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after)!, categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}),

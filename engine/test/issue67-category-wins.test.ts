@@ -32,7 +32,7 @@ describe("issue #67: trade card in an each-category league", () => {
     expect(html).toContain("Next 2 matchups");
     expect(html).toContain("+0.04");
     expect(card.other_team!.category_wins).toBe(-0.03);
-    expect(html).toContain("Other team <b>−0.03</b>");
+    expect(html).toContain("Other team <b>−0.03 category wins</b>");
   });
   test("category rows are whole points of win chance that add up to the weekly change ×100", () => {
     const rows = card.categories!;
