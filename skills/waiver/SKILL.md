@@ -63,6 +63,7 @@ Read all three in one pass without asking for pasted text: follow `../analyst/re
 
 Apply what the user says, and ask nothing about it:
 - "He is not playing", "he's out of the rotation", "don't suggest X": put the name in `availability.exclude` (top level of the request). He is left out of every candidate list and of the category test, and never appears in a move.
+- **Injury tags from the league page (issue #215, the owner's rule):** a free agent listed Doubtful is never suggested (`doubtful_skipped` names them; say so in one line). A suggested player listed Questionable carries `risk`: always say it beside him. In this week's matchup only, a rostered Questionable player counts at 50% and a Doubtful one at 0%.
 - "X is doubtful", "might sit": put him in `availability.doubtful`. He is counted at half his games (the user's assumption; the output says so).
 - The engine knows only the host's injury tags and the measured minutes change (`role_change`). A player benched or out of the rotation without a tag is not known to it: say so once when you show pickups, in one short line, so the user can name any to leave out.
 

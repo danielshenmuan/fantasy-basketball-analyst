@@ -727,6 +727,9 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     if (flagged.length) notes.push(reviewLine(flagged[0]!.trade_review, true));
     // Issue #60: a player with few games this season, in a listed offer (include_low_confidence) or held out of the offers.
     for (const x of (o.offers ?? []).slice(0, 5)) for (const l of x.low_confidence ?? []) notes.push(`${l}.`);
+    // Issue #215: a Questionable player in a listed offer: the risk, once each.
+    for (const l of new Set((o.offers ?? []).slice(0, 5).flatMap((x) => x.risk ?? []))) notes.push(`Risk: ${l}`);
+    for (const a of o.assumptions ?? []) if (a.startsWith("Not suggested because the league page lists")) notes.push(a);
     const held = (o.near_misses ?? []).filter((x) => x.reason === "low_confidence");
     for (const x of held) notes.push(`Not offered: ${x.give} → ${x.get} (${x.low_confidence?.[0]?.replace(/^[^:]+: /, "") ?? "few games this season"}).`);
     return {

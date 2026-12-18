@@ -8,7 +8,7 @@ import type { Entry } from "./moves";
 import { looker, vetoNote } from "./veto";
 import { buildRotoTradeCard, buildRotoWaiverCard } from "./card-roto";
 import { expectedShare, prepareRoto, rotoPoints, type RotoPlayer, type RotoResult, type RotoTeam, type RotoBanked } from "./roto";
-import { buildPool, parseTargets, resolveAvailability, type PoolCandidate, type PoolInfo } from "./pool";
+import { buildPool, doubtfulSkipNote, parseTargets, questionableRisk, resolveAvailability, taggedQuestionable, withoutDoubtful, type PoolCandidate, type PoolInfo } from "./pool";
 import { gameDays, resolvePlayer, type Snapshot, type SnapshotPlayer } from "./snapshot";
 import type { Band, SeasonAverages } from "./types";
 
@@ -48,6 +48,8 @@ export interface RotoMove {
   add: string; drop: string | null; expected_points: number; delta_expected_points: number; delta_first_pct: number; delta_top_pct: number;
   /** Change in expected roto points by category (code -> points). */
   categories_delta: Record<string, number>;
+  /** Issue #215: the added player is listed Questionable (or a game-time decision): the risk, in one line. */
+  risk?: string;
   /** When you stated a punt: expected roto points with the punted categories left out of your total, and the change. */
   punt_fit?: { expected_points: number; delta_expected_points: number };
 }
@@ -77,7 +79,7 @@ export interface RotoOutput {
     /** Free agents actually scored (issue #107). 0 means none were: the card says so instead of "no pickup raises...". */
     scored: number;
     /** With `candidate_lists` (issue #48, #107): how the pool was built. JSON only. */
-    pool?: PoolInfo; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number }; /** The numbers the roto waiver card shows (see card-roto.ts); `--waiver-card-html <file>` renders it. */ card?: import("./card-roto").RotoWaiverCard };
+    pool?: PoolInfo; /** Issue #215: free agents left out because the league page lists them Doubtful. */ doubtful_skipped?: string[]; /** When you stated a punt: your expected roto points as it stands, punted categories left out. */ punt_fit?: { punted: string[]; baseline_expected_points: number }; /** The numbers the roto waiver card shows (see card-roto.ts); `--waiver-card-html <file>` renders it. */ card?: import("./card-roto").RotoWaiverCard };
   /** The numbers the team-check card shows (see card.ts). */
   team_card?: import("./card").TeamCheckCard;
   /** The roto standings card: every team's expected finish from `team_check.table` (see card-standings.ts); `--standings-card-html <file>` renders it. */
@@ -315,6 +317,11 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
       candList = built.candidates;
       poolInfo = built.info;
     }
+    // Issue #215: a Doubtful player is never suggested; a Questionable one only with the risk stated.
+    const dq = withoutDoubtful(candList);
+    candList = dq.kept;
+    const doubtfulSkipped = [...new Set([...(poolInfo?.doubtful ?? []), ...dq.doubtful])];
+    if (doubtfulSkipped.length) assumptions.push(doubtfulSkipNote(doubtfulSkipped));
     const mineIds = new Set(mine.map((e) => e.id));
     const seen = new Set<number>();
     for (const cand of candList) {
@@ -334,13 +341,14 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
         };
         if (!best || mv.delta_expected_points > best.delta_expected_points) best = mv;
       }
+      if (best && cand.injury && taggedQuestionable(cand.injury)) best.risk = questionableRisk(ce.name, cand.injury);
       if (best) moves.push(best);
     }
     names.push(...wNames);
     moves.sort((a, b) => b.delta_expected_points - a.delta_expected_points);
     out.waiver = {
       baseline: finish(moveBase, meIdx), moves: moves.slice(0, Math.max(1, w.top ?? 8)), none_improve: moves.length > 0 && moves.every((m) => m.delta_expected_points <= 0), scored: moves.length,
-      ...(poolInfo ? { pool: { ...poolInfo, simulated: moves.length } } : {}), ...(wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {}) };
+      ...(poolInfo ? { pool: { ...poolInfo, simulated: moves.length } } : {}), ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}), ...(wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r1(withoutPunt(moveBase, meIdx, wPunt)) } } : {}) };
   }
 
   let tradeNames: { give: string[]; get: string[] } | undefined;

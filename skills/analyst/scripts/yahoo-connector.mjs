@@ -861,6 +861,73 @@ function unmatchedName(input, m) {
   return m.status === "ambiguous" ? { input, status: "ambiguous", candidates: m.candidates.map(nameRef) } : { input, status: "not_found", ...m.closest.length ? { closest: m.closest.map(nameRef) } : {} };
 }
 
+// src/availability.ts
+var DEFAULT_RAMP = { games: 3, share: 0.8 };
+var DAY = 86400000;
+var addDays = (date, n) => new Date(Date.parse(date + "T00:00:00Z") + n * DAY).toISOString().slice(0, 10);
+var diffDays = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
+function evenDates(weekStart, n, len = 7) {
+  return Array.from({ length: n }, (_, i) => addDays(weekStart, Math.min(len - 1, Math.floor((i + 0.5) * len / n))));
+}
+function gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd = addDays(weekStart, 6)) {
+  const real = team ? gameDays(snapshot, team, weekStart, weekEnd) : null;
+  const approximate = !real || real.length === 0 && teamGames > 0;
+  const dates = !approximate ? real : evenDates(weekStart, Math.round(teamGames), diffDays(weekStart, weekEnd) + 1);
+  const back = av?.returnDate ?? null;
+  let played = 0;
+  if (av && back && av.ramp && back < weekStart && team) {
+    const priorDates = gameDays(snapshot, team, back, addDays(weekStart, -1));
+    played = priorDates ? priorDates.length : Math.round(teamGames * diffDays(back, weekStart) / 7);
+  }
+  const games = dates.map((date) => {
+    if (!av || date >= av.outFrom && (back === null || date < back))
+      return { date, w: av ? 0 : 1 };
+    const inRamp = !!(av.ramp && back && date >= back && played < av.ramp.games);
+    played++;
+    return { date, w: inRamp ? av.ramp.share : 1 };
+  });
+  return { games, approximate };
+}
+function gamesWithAvailability(snapshot, team, weekStart, teamGames, av, weekEnd) {
+  if (!av || !team)
+    return { games: teamGames, teamGames, approximate: false };
+  const { games, approximate } = gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd);
+  const sum = games.reduce((s, g) => s + g.w, 0);
+  return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
+}
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var shortDate = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var nextMonday = (asOf) => addDays(asOf, 7 - (new Date(asOf + "T00:00:00Z").getUTCDay() + 6) % 7);
+var OUT_A_MONTH_DAYS = 28;
+var outNoDate = (tag, returnDate) => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return !returnDate && (t === "OUT" || t === "O" || t === "INJ" || t === "IL");
+};
+var outForSeason = (tag) => {
+  const t = (tag ?? "").trim().toUpperCase();
+  return t === "OFS" || /\bSEASON\b/.test(t);
+};
+function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period) {
+  const t = (tag ?? "").trim().toUpperCase();
+  if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY")
+    return { flag: `${t}: counted as playing (status as read from the league page)` };
+  if (t === "PROBABLE")
+    return { flag: "Probable: counted as playing (status as read from the league page)" };
+  if (t === "DOUBTFUL")
+    return { flag: "Doubtful (Yahoo): counted as playing here; this week's matchup counts him at 0% (issue #215)" };
+  if (outForSeason(tag) && !returnDate)
+    return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
+  if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
+    return {};
+  if (returnDate)
+    return { av: { outFrom: asOf, returnDate, ...ramp ? { ramp } : {} } };
+  if (period && period.start <= asOf && period.end >= asOf && addDays(period.end, 1) > nextMonday(asOf)) {
+    return { av: { outFrom: asOf, returnDate: addDays(period.end, 1), ...ramp ? { ramp } : {}, assumedReturn: true }, flag: `OUT, no return date: counted out for this matchup (through ${shortDate(period.end)})` };
+  }
+  const next = nextMonday(asOf);
+  return { av: { outFrom: asOf, returnDate: next, ...ramp ? { ramp } : {}, assumedReturn: true }, flag: "OUT with no return date: counted as out for the rest of this week and back next week (assumption)" };
+}
+
 // src/scoring.ts
 var FV_WEIGHTS = {
   PTS: 1,
@@ -1400,6 +1467,19 @@ var FALLBACK = 5;
 var POOL_CAP = 60;
 var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
 var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
+var taggedDoubtful = (injury) => ["DOUBTFUL", "D"].includes((injury ?? "").trim().toUpperCase());
+var taggedQuestionable = (injury) => ["Q", "QUESTIONABLE", "GTD", "DTD", "DAY-TO-DAY"].includes((injury ?? "").trim().toUpperCase());
+var questionableRisk = (name, injury) => `${name} is listed ${injury.trim().toUpperCase() === "Q" || injury.trim().toUpperCase() === "QUESTIONABLE" ? "Questionable" : `${injury.trim().toUpperCase()} (game-time decision)`} on the league page: he may miss games, and the numbers count him as playing.`;
+var doubtfulSkipNote = (names) => `Not suggested because the league page lists ${names.length === 1 ? "him" : "them"} Doubtful: ${names.join(", ")}.`;
+function withoutDoubtful(list) {
+  const kept = [], doubtful = [];
+  for (const c of list)
+    if (taggedDoubtful(c.injury))
+      doubtful.push(c.name);
+    else
+      kept.push(c);
+  return { kept, doubtful: [...new Set(doubtful)] };
+}
 var nameKey = (n) => nameTokens(n).join(" ");
 var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
 var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
@@ -1439,11 +1519,17 @@ function buildPool(lists, o) {
         seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
     });
   });
-  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const dropped = { tagged_out: 0, doubtful: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const doubtful = [];
   const kept = [];
   for (const x of seen.values()) {
     if (taggedOut(x.c.injury)) {
       dropped.tagged_out++;
+      continue;
+    }
+    if (taggedDoubtful(x.c.injury)) {
+      dropped.doubtful++;
+      doubtful.push(x.c.name);
       continue;
     }
     if (o.exclude?.has(nameKey(x.c.name))) {
@@ -1461,9 +1547,11 @@ function buildPool(lists, o) {
   dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
   const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
+  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, ...doubtful.length ? { doubtful } : {}, simulated: candidates.length } };
 }
 var DOUBTFUL_SHARE = 0.5;
+var MATCHUP_QUESTIONABLE_SHARE = 0.5;
+var MATCHUP_DOUBTFUL_SHARE = 0;
 function resolveAvailability(a, players) {
   const out = { exclude: new Set, excludeKeys: new Set, doubtful: new Set, notes: [] };
   if (!a)
@@ -1542,74 +1630,8 @@ function scaleEntry(e, k) {
   return { ...e, averages, ...base ? { base } : {} };
 }
 
-// src/availability.ts
-var DEFAULT_RAMP = { games: 3, share: 0.8 };
-var DAY = 86400000;
-var addDays = (date, n) => new Date(Date.parse(date + "T00:00:00Z") + n * DAY).toISOString().slice(0, 10);
-var diffDays = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
-function evenDates(weekStart, n, len = 7) {
-  return Array.from({ length: n }, (_, i) => addDays(weekStart, Math.min(len - 1, Math.floor((i + 0.5) * len / n))));
-}
-function gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd = addDays(weekStart, 6)) {
-  const real = team ? gameDays(snapshot, team, weekStart, weekEnd) : null;
-  const approximate = !real || real.length === 0 && teamGames > 0;
-  const dates = !approximate ? real : evenDates(weekStart, Math.round(teamGames), diffDays(weekStart, weekEnd) + 1);
-  const back = av?.returnDate ?? null;
-  let played = 0;
-  if (av && back && av.ramp && back < weekStart && team) {
-    const priorDates = gameDays(snapshot, team, back, addDays(weekStart, -1));
-    played = priorDates ? priorDates.length : Math.round(teamGames * diffDays(back, weekStart) / 7);
-  }
-  const games = dates.map((date) => {
-    if (!av || date >= av.outFrom && (back === null || date < back))
-      return { date, w: av ? 0 : 1 };
-    const inRamp = !!(av.ramp && back && date >= back && played < av.ramp.games);
-    played++;
-    return { date, w: inRamp ? av.ramp.share : 1 };
-  });
-  return { games, approximate };
-}
-function gamesWithAvailability(snapshot, team, weekStart, teamGames, av, weekEnd) {
-  if (!av || !team)
-    return { games: teamGames, teamGames, approximate: false };
-  const { games, approximate } = gameWeights(snapshot, team, weekStart, teamGames, av, weekEnd);
-  const sum = games.reduce((s, g) => s + g.w, 0);
-  return { games: approximate ? sum * (teamGames / (games.length || 1)) : sum, teamGames, approximate };
-}
-var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var shortDate = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
-var nextMonday = (asOf) => addDays(asOf, 7 - (new Date(asOf + "T00:00:00Z").getUTCDay() + 6) % 7);
-var OUT_A_MONTH_DAYS = 28;
-var outNoDate = (tag, returnDate) => {
-  const t = (tag ?? "").trim().toUpperCase();
-  return !returnDate && (t === "OUT" || t === "O" || t === "INJ" || t === "IL");
-};
-var outForSeason = (tag) => {
-  const t = (tag ?? "").trim().toUpperCase();
-  return t === "OFS" || /\bSEASON\b/.test(t);
-};
-function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period) {
-  const t = (tag ?? "").trim().toUpperCase();
-  if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY")
-    return { flag: `${t}: counted as playing (status as read from the league page)` };
-  if (t === "PROBABLE")
-    return { flag: "Probable: counted as playing (status as read from the league page)" };
-  if (t === "DOUBTFUL")
-    return { flag: `Doubtful (Yahoo): counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of his output, your assumption, for this week's matchup only (issue #197)` };
-  if (outForSeason(tag) && !returnDate)
-    return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
-  if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
-    return {};
-  if (returnDate)
-    return { av: { outFrom: asOf, returnDate, ...ramp ? { ramp } : {} } };
-  if (period && period.start <= asOf && period.end >= asOf && addDays(period.end, 1) > nextMonday(asOf)) {
-    return { av: { outFrom: asOf, returnDate: addDays(period.end, 1), ...ramp ? { ramp } : {}, assumedReturn: true }, flag: `OUT, no return date: counted out for this matchup (through ${shortDate(period.end)})` };
-  }
-  const next = nextMonday(asOf);
-  return { av: { outFrom: asOf, returnDate: next, ...ramp ? { ramp } : {}, assumedReturn: true }, flag: "OUT with no return date: counted as out for the rest of this week and back next week (assumption)" };
-}
-
 // src/sideutil.ts
+var matchupStatusNote = (status, share) => `${status} on the league page: counted at ${Math.round(share * 100)}% of his output in this week's matchup only (your rule); other tools count him as normal.`;
 var countedGames = (x) => x.counted?.games ?? x.games;
 var countedLeft = (x) => x.counted?.left ?? x.left;
 var isOutTag = (tag) => {
@@ -1680,8 +1702,11 @@ function resolveSide(list, label, side, ctx) {
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
     const out = outAsk && !scen ? { out: { answer: outAsk, ...r.return_date ? { return_date: r.return_date } : {} } } : {};
-    const doubtful = r.status !== "IL" && !scen && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL";
-    rows.push({ entry: doubtful ? { ...scaleEntry(e, DOUBTFUL_SHARE), value: e.value * DOUBTFUL_SHARE } : e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {}, ...out });
+    const tag = r.status !== "IL" && !scen ? (r.injury ?? "").trim().toUpperCase() : "";
+    const share = tag === "DOUBTFUL" || tag === "D" ? MATCHUP_DOUBTFUL_SHARE : tag === "Q" || tag === "QUESTIONABLE" ? MATCHUP_QUESTIONABLE_SHARE : 1;
+    if (share < 1)
+      note = matchupStatusNote(tag === "D" || tag === "DOUBTFUL" ? "Doubtful" : "Questionable", share);
+    rows.push({ entry: share < 1 ? { ...scaleEntry(e, share), value: e.value * share } : e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {}, ...out });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
@@ -2305,6 +2330,11 @@ function buildTradeCard(o, c) {
     for (const x of (o.offers ?? []).slice(0, 5))
       for (const l of x.low_confidence ?? [])
         notes.push(`${l}.`);
+    for (const l of new Set((o.offers ?? []).slice(0, 5).flatMap((x) => x.risk ?? [])))
+      notes.push(`Risk: ${l}`);
+    for (const a of o.assumptions ?? [])
+      if (a.startsWith("Not suggested because the league page lists"))
+        notes.push(a);
     const held = (o.near_misses ?? []).filter((x) => x.reason === "low_confidence");
     for (const x of held)
       notes.push(`Not offered: ${x.give} → ${x.get} (${x.low_confidence?.[0]?.replace(/^[^:]+: /, "") ?? "few games this season"}).`);
@@ -2865,6 +2895,8 @@ function buildWaiverCard(o, c) {
     notes.push(`Punting ${c.eachPunt.join(", ")}: moves are ranked on every category; "with your stated punt" counts the ${o.each_punt_fit?.kept ?? "kept"} kept categories only.`);
   if (o.schedule_incomplete)
     notes.push(TBD_NOTE);
+  if (o.doubtful_skipped?.length)
+    notes.push(doubtfulSkipNote(o.doubtful_skipped));
   const n = c.periodWeeks.length || 1;
   const rows = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add,
@@ -2876,6 +2908,7 @@ function buildWaiverCard(o, c) {
     ...o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {},
     ...c.points ? m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {} : each && m.categories_delta ? { categories: topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats) } : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...punted ?? [], ...decidedCats]) } : {},
     ...m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {},
+    ...m.risk ? { risk: m.risk } : {},
     ...live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}
   }));
   const full = live && rows.length > 0 && rows.every((r) => r.this_matchup && r.this_matchup.counted === 0);
@@ -2929,6 +2962,7 @@ var WAIVER_CSS = `
 `;
 var STATUS_CSS = `
 .fa-card .fa-role{color:var(--fa-loss)}
+.fa-card .fa-risk{color:var(--fa-loss)}
 .fa-card .fa-cstat{font-size:12px;color:var(--fa-muted);margin-top:12px;border-top:1px solid var(--fa-line);padding-top:10px;line-height:1.5}
 .fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
 `;
@@ -2963,6 +2997,8 @@ function renderWaiverCard(card) {
         meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ")}</span>`);
       if (r.role_change)
         meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
+      if (r.risk)
+        meta.push(`<span class="fa-risk">Risk: ${esc(r.risk)}</span>`);
       if (r.punt_categories)
         meta.push(`<span>With your stated punt <b class="${dir(r.punt_categories.delta)}">${signed2(r.punt_categories.delta)}</b> of ${r.punt_categories.kept}</span>`);
       if (r.punt_delta_points !== undefined)
@@ -3000,6 +3036,7 @@ var statusParts = (status) => {
   const decided = decidedLines(status), gaps = liveGaps(status);
   return { ...decided.length ? { decided } : {}, ...gaps.length ? { live_gaps: gaps } : {} };
 };
+var riskNotes = (s, risks) => [...new Set(risks.filter((x) => Boolean(x)).map((x) => `Risk: ${x}`)), ...s.doubtful_skipped?.length ? [doubtfulSkipNote(s.doubtful_skipped)] : []];
 function buildDailyStreamingCard(d, c) {
   const s = d.streaming;
   if (!s)
@@ -3020,6 +3057,7 @@ function buildDailyStreamingCard(d, c) {
     notes.push(s.il_full);
   notes.push(...d.gtd_lines ?? []);
   notes.push(...c.notes ?? []);
+  notes.push(...riskNotes(s, top ? [top.risk] : []));
   return {
     kind: "streaming",
     source: "daily",
@@ -3046,6 +3084,7 @@ function buildPlanCard(d, sp, helping, c, each = false) {
     notes.push(s.il_full);
   notes.push(...d.gtd_lines ?? []);
   notes.push(...c.notes ?? []);
+  notes.push(...riskNotes(s, sp.steps.map((x) => x.risk)));
   const two = sp.timeline.length > 7;
   const e = each ? sp.each : undefined;
   return {
@@ -4563,6 +4602,8 @@ function searchTrades(mine, theirs, env, opts = {}) {
       return;
     if (gives.some((p) => p.il) || gets.some((p) => p.il))
       return;
+    if (opts.skipGet && gets.some((p) => opts.skipGet.has(p.id)))
+      return;
     if (giveSet && !gives.some((p) => giveSet.has(p.id)))
       return;
     if (getSet && !gets.some((p) => getSet.has(p.id)))
@@ -5095,12 +5136,20 @@ function runDaily(input, snapshot, m, a) {
     const found = [];
     const pool = [];
     let simulated = 0;
+    const doubtfulSkipped = new Set(poolInfo?.doubtful ?? []);
+    const riskOf = new Map;
     for (const c of candidates) {
+      if (taggedDoubtful(c.injury)) {
+        doubtfulSkipped.add(c.name);
+        continue;
+      }
       const h = resolvePlayer(c.name, snapshot.players);
       if (h.status !== "matched") {
         notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`);
         continue;
       }
+      if (c.injury && taggedQuestionable(c.injury))
+        riskOf.set(h.player.id, questionableRisk(h.player.name, c.injury));
       if (avail.exclude.has(h.player.id))
         continue;
       const e0 = a.estimated.get(h.player.id);
@@ -5110,7 +5159,7 @@ function runDaily(input, snapshot, m, a) {
       const w = leftOnly(e.team, gameWeights(snapshot, e.team, a.weekStart, a.gamesFor(e.team), undefined, weekEnd).games);
       const row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
       const own = typeof c.pct_rostered === "number" || typeof c.pct_change === "number" ? { ...typeof c.pct_rostered === "number" ? { pct_rostered: c.pct_rostered } : {}, ...typeof c.pct_change === "number" ? { pct_change: c.pct_change } : {} } : undefined;
-      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...own ? { ownership: own } : {} });
+      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...own ? { ownership: own } : {}, ...riskOf.has(e.id) ? { risk: riskOf.get(e.id) } : {} });
       if (row.dates.size === 0)
         continue;
       simulated++;
@@ -5202,11 +5251,15 @@ function runDaily(input, snapshot, m, a) {
         ...effectOf(f.outcome, refOutcome),
         ...pickInfo(f.f.c.entry, f.days_played),
         timing: f.timing,
-        ...f.info
+        ...f.info,
+        ...riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id) } : {}
       })),
+      ...doubtfulSkipped.size ? { doubtful_skipped: [...doubtfulSkipped] } : {},
       ...poolInfo ? { pool: { ...poolInfo, simulated } } : {},
       ...dropOptions ? { drop_options: dropOptions } : {}
     };
+    if (doubtfulSkipped.size)
+      notes.push(doubtfulSkipNote([...doubtfulSkipped]));
     {
       const worst = bestAny;
       if (found.length === 0 && simulated > 0 && !s.open_spot && worst && worst.score > refScore)
@@ -5525,6 +5578,7 @@ function streamPlan(p) {
       ...i === 0 ? p.dropInfo(x.c) : later ? { drop_cost: later } : {},
       ...forGames.has(x.c.entry.id) ? { for_games: true } : {},
       ...p.pool.find((q) => q.entry.id === x.c.entry.id)?.ownership ? { ownership: p.pool.find((q) => q.entry.id === x.c.entry.id).ownership } : {},
+      ...p.pool.find((q) => q.entry.id === x.c.entry.id)?.risk ? { risk: p.pool.find((q) => q.entry.id === x.c.entry.id).risk } : {},
       ...p.extras !== false && dayOf(x.start) > p.firstAdd ? { provisional: true } : {}
     });
     outs.push(outcome);
@@ -6942,7 +6996,7 @@ function buildRotoWaiverCard(o, teamName) {
     more: Math.max(0, helping.length - rows.length),
     ...noGain && rows.length ? { left_out: `${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.` } : {},
     ...w.scored === 0 ? { none: NONE_SCORED } : w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {},
-    notes: notesOf(o)
+    notes: [...notesOf(o), ...helping.slice(0, MAX_ROWS2).flatMap((m) => m.risk ? [`Risk: ${m.risk}`] : []), ...w.doubtful_skipped?.length ? [doubtfulSkipNote(w.doubtful_skipped)] : []]
   };
 }
 var ROTO_CSS = `
@@ -7510,6 +7564,11 @@ function analyzeRoto(input, snapshotIn) {
       candList = built.candidates;
       poolInfo = built.info;
     }
+    const dq = withoutDoubtful(candList);
+    candList = dq.kept;
+    const doubtfulSkipped = [...new Set([...poolInfo?.doubtful ?? [], ...dq.doubtful])];
+    if (doubtfulSkipped.length)
+      assumptions.push(doubtfulSkipNote(doubtfulSkipped));
     const mineIds = new Set(mine.map((e) => e.id));
     const seen = new Set;
     for (const cand of candList) {
@@ -7535,6 +7594,8 @@ function analyzeRoto(input, snapshotIn) {
         if (!best || mv.delta_expected_points > best.delta_expected_points)
           best = mv;
       }
+      if (best && cand.injury && taggedQuestionable(cand.injury))
+        best.risk = questionableRisk(ce.name, cand.injury);
       if (best)
         moves.push(best);
     }
@@ -7546,6 +7607,7 @@ function analyzeRoto(input, snapshotIn) {
       none_improve: moves.length > 0 && moves.every((m) => m.delta_expected_points <= 0),
       scored: moves.length,
       ...poolInfo ? { pool: { ...poolInfo, simulated: moves.length } } : {},
+      ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
       ...wPunt ? { punt_fit: { punted: wPunt, baseline_expected_points: r13(withoutPunt(moveBase, meIdx, wPunt)) } } : {}
     };
   }
@@ -9716,7 +9778,20 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     candList = built.candidates;
     poolInfo = built.info;
     if (candList.length === 0)
-      throw new Error("waiver.candidate_lists left no candidate (all tagged Out, excluded or without games)");
+      throw new Error("waiver.candidate_lists left no candidate (all tagged Out, Doubtful, excluded or without games)");
+  }
+  const dq = withoutDoubtful(candList);
+  candList = dq.kept;
+  const doubtfulSkipped = [...new Set([...poolInfo?.doubtful ?? [], ...dq.doubtful])];
+  if (candList.length === 0)
+    throw new Error(`waiver: no candidate left to suggest (${doubtfulSkipNote(doubtfulSkipped)})`);
+  const riskById = new Map;
+  for (const c of candList) {
+    if (!c.injury || !taggedQuestionable(c.injury))
+      continue;
+    const h = resolvePlayer(c.name, snapshot.players);
+    if (h.status === "matched")
+      riskById.set(h.player.id, c.injury);
   }
   const cands = resolveList(candList, snapshot, st.estimated, names, " (available)", ctx).filter((p) => !mine.has(p.id) && !avail.exclude.has(p.id)).map((p) => avail.doubtful.has(p.id) ? scaleEntry(p, DOUBTFUL_SHARE) : p);
   if (roster.length === 0)
@@ -9862,6 +9937,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       ...m.add.basis ? { add_basis: m.add.basis } : {},
       ...m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) },
       ...eachPuntOf(m.after) ? { each_punt_fit: eachPuntOf(m.after) } : {},
+      ...riskById.has(m.add.id) ? { risk: questionableRisk(m.add.name, riskById.get(m.add.id)) } : {},
       ...punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after), categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}
     })),
     ...punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {},
@@ -9874,8 +9950,9 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
+    ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
@@ -10068,6 +10145,17 @@ function tradeWith(input, snapshot, st) {
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
     const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    const injuryOf = new Map;
+    for (const r of t.other_roster ?? []) {
+      if (typeof r === "string" || !r.injury)
+        continue;
+      const h = resolvePlayer(r.name, snapshot.players);
+      if (h.status === "matched")
+        injuryOf.set(h.player.id, r.injury);
+    }
+    const skipGet = new Set(theirs.filter((p) => taggedDoubtful(injuryOf.get(p.id)) && !getIds?.includes(p.id)).map((p) => p.id));
+    const doubtfulNote = skipGet.size ? [doubtfulSkipNote(theirs.filter((p) => skipGet.has(p.id)).map((p) => p.name))] : [];
+    const riskOf = (gets) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)));
     const puntScore = eachPunt ? (x) => keptScore(x, eachPunt) : punted ? (x) => x.puntWeekWin ?? x.weekWin : undefined;
     const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
       ...puntScore ? { score: puntScore } : {},
@@ -10079,6 +10167,7 @@ function tradeWith(input, snapshot, st) {
       nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100,
       fairCost: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+      ...skipGet.size ? { skipGet } : {},
       ...t.include_low_confidence ? {} : { holdOut: isLowConfidence }
     });
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
@@ -10102,7 +10191,8 @@ function tradeWith(input, snapshot, st) {
             const L = outAMonth(outs, monthBack);
             return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(evaluateTrade(L(mine), L(o.gives), L(o.gets), env), punted ?? eachPunt), other_team: sideOf(evaluateTrade(L(theirs), L(o.gets), L(o.gives), env)) } };
           })(),
-          ...lowConfidence(o.gets).length ? { low_confidence: lowConfidence(o.gets) } : {}
+          ...lowConfidence(o.gets).length ? { low_confidence: lowConfidence(o.gets) } : {},
+          ...riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}
         };
       }),
       explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
@@ -10111,6 +10201,7 @@ function tradeWith(input, snapshot, st) {
         ...horizonNote,
         ...slotNote,
         ...sharedNote,
+        ...doubtfulNote,
         each ? `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your expected categories won by at least ${MIN_GAIN_CATEGORIES} a week, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_CATEGORIES} a week; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.` : `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your weekly win chance by at least ${MIN_GAIN_POINTS} point, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_POINTS} points; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`,
         ...punted ? [puntNote(punted)] : [],
         ...puntScore ? [`Issue #120: with your stated punt (${(eachPunt ?? punted).join(", ")}), offers are chosen and ranked by ${eachPunt ? "expected categories won over your kept categories" : "your week win chance with the punted categories counted as lost"} (\`${eachPunt ? "each_punt_fit" : "punt_fit"}\`); the overall change (every category) stays beside it.`] : [],

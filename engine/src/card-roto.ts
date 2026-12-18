@@ -1,3 +1,4 @@
+import { doubtfulSkipNote } from "./pool";
 import { CSS, SHOOTING_NOTE, TEAM_CSS, cap, esc, num, short, signed, unresolvedQuestion } from "./card";
 import type { RotoFinish, RotoOutput } from "./analyzeRoto";
 
@@ -115,7 +116,7 @@ export function buildRotoWaiverCard(o: RotoOutput, teamName?: string): RotoWaive
     more: Math.max(0, helping.length - rows.length),
     ...(noGain && rows.length ? { left_out: `${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.` } : {}),
     ...(w.scored === 0 ? { none: NONE_SCORED } : w.none_improve || rows.length === 0 ? { none: "No pickup raises your expected roto points." } : {}),
-    notes: notesOf(o),
+    notes: [...notesOf(o), ...helping.slice(0, MAX_ROWS).flatMap((m) => (m.risk ? [`Risk: ${m.risk}`] : [])), ...(w.doubtful_skipped?.length ? [doubtfulSkipNote(w.doubtful_skipped)] : [])],
   };
 }
 
