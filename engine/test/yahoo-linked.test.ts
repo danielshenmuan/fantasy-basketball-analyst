@@ -78,7 +78,7 @@ describe("league settings -> league card", () => {
       teams: 12, roster_spots: 13, slots: ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "UTIL", "UTIL"], il_slots: 3,
       il_eligible_statuses: ["OUT", "INJ"], format: "h2h_each_category",
       categories: ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"], lineup_lock: "daily",
-      matchup_periods: [{ start: "2026-11-30", end: "2026-12-13" }], season_end: "2027-03-28",
+      matchup_periods: [{ start: "2026-11-30", end: "2026-12-13" }], season_end: "2027-03-28", season_start: "2026-10-20",
       playoffs: { first_week: "2027-03-08", teams: 6 }, trade_review: "league_vote",
     });
     expect(l.card).toMatchObject({ starters: 10, bench_spots: 3, weekly_add_limit: 4, trade_deadline: "2027-02-20", playoffs: { start_week: 20, weeks: 3 } });
