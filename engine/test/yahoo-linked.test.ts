@@ -54,7 +54,11 @@ describe("players", () => {
     expect(ref.il_slot_but_healthy).toBe(true);
   });
   test("unknown status codes are questionable", () => {
-    expect(injuryTag({ status: "Q", status_code: "P" })).toBe("GTD");
+    expect(injuryTag({ status: "Q", status_code: "NEWCODE" })).toBe("GTD");
+    // Issue #191: Yahoo's own P / D / OFS codes are kept apart
+    expect(injuryTag({ status: "Q", status_code: "P" })).toBe("PROBABLE");
+    expect(injuryTag({ status: "Q", status_code: "D" })).toBe("DOUBTFUL");
+    expect(injuryTag({ status: "Q", status_code: "OFS" })).toBe("OFS");
     expect(injuryTag({ status: "Q", status_code: "DTD" })).toBe("DTD");
     expect(injuryTag({ status: "O", status_code: "O" })).toBe("OUT");
     expect(injuryTag({ status: "OK", status_code: "" })).toBeUndefined();
