@@ -50,6 +50,12 @@ const POINTS_SORTS = 3;
  * the best SCREEN_TO are measured in full (`waiver.screen_to`).
  */
 export const MAX_CATEGORY_SORTS = 8, SCREEN_TO = 30;
+/**
+ * Issue #222: the whole run (reading plus calculating) aims to answer within this many milliseconds: a live run once took past a
+ * minute and the chat app stopped waiting. Whatever reading leaves is the calculator's budget (`waiver.time_budget_ms`, at least
+ * MIN_CALC_MS): past it the optional parts are skipped and listed in `waiver.partial`; the ranked moves are always measured in full.
+ */
+export const RUN_BUDGET_MS = 45_000, MIN_CALC_MS = 5_000;
 
 /** The positions check, before anything runs (#158): with named slots, every active player and candidate needs his positions. */
 function positionsCheck(league: AnyObj, roster: PlayerRef[], candidates: { name: string; positions?: unknown }[]): void {
@@ -176,6 +182,7 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     ...(a.horizon_weeks ? { horizon_weeks: a.horizon_weeks } : {}), ...(a.top ? { top: a.top } : {}),
     ...(a.rank_by ? { rank_by: a.rank_by } : {}), ...(a.weeks ? { weeks: a.weeks } : {}),
     screen_to: SCREEN_TO,
+    time_budget_ms: Math.max(MIN_CALC_MS, RUN_BUDGET_MS - (performance.now() - t0)),
   };
   request.waiver = waiver;
   const out = finishOut(calc(request, snapshot), snapshot, bundled, today);

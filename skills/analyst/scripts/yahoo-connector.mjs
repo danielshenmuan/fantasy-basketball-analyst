@@ -2167,7 +2167,7 @@ function buildTeamCheckCard(o, teamName) {
     };
   }
   const order = custom ? o.categories_used : [...CATEGORIES];
-  const byCat = new Map(o.ranking.map((r) => [r.category, r]));
+  const byCat = new Map((o.ranking ?? []).map((r) => [r.category, r]));
   return {
     kind: "team-check",
     header: { team: teamName ?? "Your team", format: `${order.length} categories` },
@@ -2901,6 +2901,7 @@ function buildWaiverCard(o, c) {
     notes.push(TBD_NOTE);
   if (o.doubtful_skipped?.length)
     notes.push(doubtfulSkipNote(o.doubtful_skipped));
+  notes.push(...o.partial ?? []);
   const n = c.periodWeeks.length || 1;
   const rows = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add,
@@ -8805,6 +8806,8 @@ function analyzeLeague(inputIn, snapshotIn) {
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  if (out.league_rank?.source === "leaguemates")
+    leaguematesOnly(out);
   if (espnLine)
     out.team_card.notes.push(espnLine);
   if (overText)
@@ -8812,6 +8815,27 @@ function analyzeLeague(inputIn, snapshotIn) {
   if (input.as_of)
     markStale(out, snapshotIn, input.as_of);
   return out;
+}
+var SIMULATED_ONLY = /^(Benchmark: |Bands by percentile|Season-long strength|Daily lineup limits are not modelled|FG% and FT% are ranked by the team's rate|Your stated punt )/;
+function leaguematesOnly(out) {
+  delete out.categories;
+  delete out.ranking;
+  delete out.percentile_basis;
+  delete out.matchup;
+  const lr = out.league_rank;
+  const pv = out.punt_view;
+  if (pv) {
+    delete pv.ranking;
+    delete pv.week;
+  }
+  const assumptions = out.assumptions.filter((a) => !SIMULATED_ONLY.test(a));
+  if (pv)
+    assumptions.push(`Your stated punt (${pv.punted.join(", ")}): \`punt_view.league\` counts the team over the ${pv.kept.length} kept categories only, against your leaguemates; the overall numbers count every category. This is your stated strategy, not a finding.`);
+  assumptions.push(lr.say);
+  out.assumptions = assumptions;
+  for (const p of out.players ?? []) {
+    p.note = p.note.replace("On IL: not in the percentiles; the league rank counts him", "On IL: the league rank counts him");
+  }
 }
 function outlookFor(input, snapshot) {
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
@@ -9926,6 +9950,10 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
+  const t0 = performance.now();
+  const budget = typeof w.time_budget_ms === "number" && w.time_budget_ms >= 0 ? w.time_budget_ms : undefined;
+  const overBudget = () => budget !== undefined && performance.now() - t0 > budget;
+  const partial = [];
   const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...screen ? { screen } : {} });
   const winPct = (x) => Math.round(x * 100);
@@ -9939,7 +9967,20 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
   const w0 = st.env.weeks[0];
   const gamesFirst = (e) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse;
-  if (w.adds_left !== undefined) {
+  const liveScores = [];
+  if (live) {
+    for (let i = 0;i < moves.length; i++) {
+      if (overBudget()) {
+        partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name)));
+        break;
+      }
+      const e = moves[i].add;
+      liveScores.push(live.score({ name: e.name, ...e.positions ? { positions: e.positions } : {} }, moves[i].drop?.name ?? null));
+    }
+  }
+  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
+    partial.push(PARTIAL_GROUP);
+  } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0)
       throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0)
@@ -10053,8 +10094,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
   if (live) {
     out.this_matchup_baseline = live.baseline;
     for (let i = 0;i < out.moves.length; i++) {
-      const e = moves[i].add;
-      const t = live.score({ name: e.name, ...e.positions ? { positions: e.positions } : {} }, out.moves[i].drop);
+      const t = liveScores[i];
       if (t)
         out.moves[i].this_matchup = t;
     }
@@ -10064,6 +10104,8 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     }
     out.assumptions.unshift(LIVE_WAIVER_NOTE);
   }
+  if (partial.length)
+    out.partial = partial;
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked)
@@ -10170,6 +10212,8 @@ function inheritRefs(list, roster, snapshot) {
 var FORCED_OPTIONS = 5;
 var SCREEN_WEEKS = 600;
 var GROUP_FROM = 12;
+var PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+var partialMatchup = (adds) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 var PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 var openSpotWording = (a) => a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
 var streamWording = (a, st) => st && st.openSpot === st.env.replacement ? a : a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));
@@ -14724,6 +14768,8 @@ var MAX_CONSIDER = 5;
 var POINTS_SORTS = 3;
 var MAX_CATEGORY_SORTS = 8;
 var SCREEN_TO = 30;
+var RUN_BUDGET_MS = 45000;
+var MIN_CALC_MS = 5000;
 function positionsCheck(league, roster, candidates) {
   if (!Array.isArray(league.slots) || !league.slots.length)
     return;
@@ -14853,7 +14899,8 @@ async function analyzeYahooWaiver(a, d) {
     ...a.top ? { top: a.top } : {},
     ...a.rank_by ? { rank_by: a.rank_by } : {},
     ...a.weeks ? { weeks: a.weeks } : {},
-    screen_to: SCREEN_TO
+    screen_to: SCREEN_TO,
+    time_budget_ms: Math.max(MIN_CALC_MS, RUN_BUDGET_MS - (performance.now() - t0))
   };
   request.waiver = waiver;
   const out = finishOut(calc(request, snapshot), snapshot, bundled, today);
@@ -14931,11 +14978,15 @@ async function analyzeYahooTeamCheck(a, d) {
     request.league.standings = totals.map((t) => t.team_key === a.team_key ? { team: t.team, me: true, totals: t.totals } : { team: t.team, totals: t.totals, roster: byKey.get(t.team_key)?.roster ?? [] });
     request.team_name = totals.find((t) => t.team_key === a.team_key).team;
   } else {
-    const d0 = new Date(today + "T00:00:00Z");
-    d0.setUTCDate(d0.getUTCDate() - (d0.getUTCDay() + 6) % 7);
-    request.matchup = { week_start: d0.toISOString().slice(0, 10) };
-    if (others.length)
+    if (others.length >= 2 && !league.scoring)
       request.league_rosters = others;
+    else {
+      const d0 = new Date(today + "T00:00:00Z");
+      d0.setUTCDate(d0.getUTCDate() - (d0.getUTCDay() + 6) % 7);
+      request.matchup = { week_start: d0.toISOString().slice(0, 10) };
+      if (others.length)
+        request.league_rosters = others;
+    }
   }
   const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
   const cards = a.cards ? renderCards(out) : undefined;

@@ -442,7 +442,7 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
     };
   }
   const order: string[] = custom ? o.categories_used : [...CATEGORIES];
-  const byCat = new Map<string, { band: Band; percentile: number }>(o.ranking.map((r) => [r.category as string, r]));
+  const byCat = new Map<string, { band: Band; percentile: number }>((o.ranking ?? []).map((r) => [r.category as string, r]));
   return {
     kind: "team-check",
     header: { team: teamName ?? "Your team", format: `${order.length} categories` },

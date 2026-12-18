@@ -216,6 +216,12 @@ export interface WaiverInput extends MoveCommon {
    * a deep pool; the others are listed as not ranked. Default: every candidate in full.
    */
   screen_to?: number;
+  /**
+   * Issue #222: the calculator's time, in milliseconds, before the optional parts are skipped so the answer arrives before the host
+   * stops waiting: the best group of adds and this matchup's number for each move, in that order of what is cut first. The ranked
+   * moves are always measured in full. What was skipped is listed in `waiver.partial`. Default: no limit.
+   */
+  time_budget_ms?: number;
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -333,6 +339,8 @@ export interface WaiverOutput {
   pool?: PoolInfo;
   /** Issue #215: free agents left out because the league page lists them Doubtful (never suggested). */
   doubtful_skipped?: string[];
+  /** Issue #222: optional parts skipped to answer within the time budget, one line each. */
+  partial?: string[];
 }
 /**
  * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
@@ -623,7 +631,10 @@ export interface NameResult {
   closest?: { id: number; name: string; latest_season: string }[];
 }
 
-export interface AnalyzeOutput extends TeamAssessment {
+/** Issue #210: with the leaguemates' rosters read, the simulated-draft fields (`categories`, `ranking`, `percentile_basis`) are left out. */
+export interface AnalyzeOutput extends Omit<TeamAssessment, "categories"> {
+  /** Season strength per category against simulated drafts. Absent when `league_rank.source` is "leaguemates" (issue #210). */
+  categories?: TeamAssessment["categories"];
   /** Issue #118: players given ESPN's published return date (Yahoo gives none). Say "ESPN return date" with each. */
   espn_return_dates?: import("./espn-return").EspnReturn[];
   /** `source` "bundled": the download failed and the copy bundled with the plugin was used (issue #75). */
@@ -636,10 +647,10 @@ export interface AnalyzeOutput extends TeamAssessment {
   names: NameResult[];
   /** Players left out because their name was not found or could be more than one player. Mention these first, ahead of any number. */
   warnings: string[];
-  /** Plain list for the agent to speak from: strongest to weakest by percentile. */
-  ranking: { category: Category; band: Band; percentile: number }[];
-  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. */
-  percentile_basis: PercentileBasis;
+  /** Plain list for the agent to speak from: strongest to weakest by percentile. Absent with leaguemates (issue #210). */
+  ranking?: { category: Category; band: Band; percentile: number }[];
+  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. Absent with leaguemates (issue #210). */
+  percentile_basis?: PercentileBasis;
   matchup?: MatchupOutput;
   waiver?: WaiverOutput;
   trade?: TradeOutput;
@@ -776,11 +787,36 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  // Issue #210: the leaguemates were read, so the team check compares only with them: the simulated-draft percentiles and the
+  // week against typical opponents are left out of the output (the card already shows the leaguemate ranks).
+  if (out.league_rank?.source === "leaguemates") leaguematesOnly(out as unknown as Record<string, unknown>);
   if (espnLine) out.team_card.notes.push(espnLine);
   if (overText) out.team_card.notes = out.team_card.notes.map((n) => (n === `WARNING: ${overText}` ? overText : n));
   // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
   if (input.as_of) markStale(out, snapshotIn, input.as_of);
   return out;
+}
+
+/** Assumptions that describe only the simulated-draft comparison (assess.ts, the punt line), dropped with leaguemates (issue #210). */
+const SIMULATED_ONLY = /^(Benchmark: |Bands by percentile|Season-long strength|Daily lineup limits are not modelled|FG% and FT% are ranked by the team's rate|Your stated punt )/;
+
+/**
+ * Issue #210: with the leaguemates' rosters read, every comparison is with the real teams in the league (`league_rank`). The
+ * simulated-draft fields (`categories`, `ranking`, `percentile_basis`), the weekly simulation against typical opponents
+ * (`matchup`) and the punt view's percentiles go; the player notes and the assumptions stop mentioning percentiles.
+ */
+function leaguematesOnly(out: Record<string, unknown>): void {
+  delete out.categories; delete out.ranking; delete out.percentile_basis; delete out.matchup;
+  const lr = out.league_rank as import("./leaguerank").LeagueRank;
+  const pv = out.punt_view as import("./teampunt").TeamPuntView | undefined;
+  if (pv) { delete pv.ranking; delete pv.week; }
+  const assumptions = (out.assumptions as string[]).filter((a) => !SIMULATED_ONLY.test(a));
+  if (pv) assumptions.push(`Your stated punt (${pv.punted.join(", ")}): \`punt_view.league\` counts the team over the ${pv.kept.length} kept categories only, against your leaguemates; the overall numbers count every category. This is your stated strategy, not a finding.`);
+  assumptions.push(lr.say);
+  out.assumptions = assumptions;
+  for (const p of (out.players as { status: string; note: string }[] | undefined) ?? []) {
+    p.note = p.note.replace("On IL: not in the percentiles; the league rank counts him", "On IL: the league rank counts him");
+  }
 }
 
 /** Rest of season and playoffs: each week's win chance from the weekly simulation, then the season played out (outlook.ts). */
@@ -2000,6 +2036,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
+  // Issue #222: past the time budget, the optional parts are skipped and listed in `partial`.
+  const t0 = performance.now();
+  const budget = typeof w.time_budget_ms === "number" && w.time_budget_ms >= 0 ? w.time_budget_ms : undefined;
+  const overBudget = () => budget !== undefined && performance.now() - t0 > budget;
+  const partial: string[] = [];
   const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...(screen ? { screen } : {}) });
   const winPct = (x: number) => Math.round(x * 100);
@@ -2013,7 +2054,19 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const w0 = st.env.weeks[0]!;
   const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse: WaiverOutput["best_use_of_adds"];
-  if (w.adds_left !== undefined) {
+  // Issue #68: this matchup's number for each ranked move, from the live streaming model (never blended with the horizon's).
+  // Issue #222: worked out before the group of adds, moves in rank order; past the budget the rest go without it.
+  const liveScores: (ThisMatchup | undefined)[] = [];
+  if (live) {
+    for (let i = 0; i < moves.length; i++) {
+      if (overBudget()) { partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name))); break; }
+      const e = moves[i]!.add;
+      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
+    }
+  }
+  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
+    partial.push(PARTIAL_GROUP);
+  } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
     else {
@@ -2107,8 +2160,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
     out.this_matchup_baseline = live.baseline;
     for (let i = 0; i < out.moves.length; i++) {
-      const e = moves[i]!.add;
-      const t = live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, out.moves[i]!.drop);
+      const t = liveScores[i];
       if (t) out.moves[i]!.this_matchup = t;
     }
     if (w.rank_by === "this_matchup") {
@@ -2117,6 +2169,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     }
     out.assumptions.unshift(LIVE_WAIVER_NOTE);
   }
+  if (partial.length) out.partial = partial;
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked) n.explanation = eachWording(n.explanation);
@@ -2228,6 +2281,9 @@ const FORCED_OPTIONS = 5;
 const SCREEN_WEEKS = 600;
 /** Issue #173: with a screen, the group of adds is chosen among the best this many screened candidates (each step re-ranks them). */
 const GROUP_FROM = 12;
+/** Issue #222: the lines for what the time budget skipped. */
+export const PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+export const partialMatchup = (adds: string[]) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 /** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */
