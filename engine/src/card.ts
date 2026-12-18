@@ -583,6 +583,8 @@ export interface TradeCard {
     roster_rule?: string;
     /** Issue #226: who the trade is judged against (real schedule, league average, or typical opponents). */
     against?: string;
+    /** Evaluate, issue #227: Yahoo % rostered of the players moved, and which side the other owner may favour. */
+    market?: string;
   };
   /**
    * Evaluate: the change in the user's week win chance over the headline horizon, with before and after. Each-category leagues
@@ -689,6 +691,9 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     notes.push(`With your stated punt (${anyFit.punted.join(", ")}), the numbers count ${kept !== undefined ? `your ${kept} kept categories` : "the categories you kept"}; "overall" counts every category.`);
   } else if (c.each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
+  // Issue #227: how the other owner may see the deal, by Yahoo % rostered.
+  const pcts = (ps: { name: string; pct_rostered?: number }[]) => ps.map((p) => `${p.name} ${p.pct_rostered}%`).join(", ");
+  const market = o.market?.leans ? `Yahoo % rostered: you give ${pcts(o.market.give)}; you get ${pcts(o.market.get)}${o.market.leans === "them" ? " (more appealing to them)" : o.market.leans === "you" ? " (they may be slow to accept)" : ""}` : undefined;
   // Issue #226: who the trade is judged against, on the header.
   const against = o.opponents === "schedule" ? "Against your real opponent each week (league schedule)" : o.opponents === "league_average" ? "Against your league's other teams (average)" : o.opponents === "typical" ? "Against typical opponents (league rosters not read)" : undefined;
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
@@ -749,7 +754,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const rule = rosterRuleLine(you, o.other_team);
   const card: TradeCard = {
     kind: "trade", mode: "evaluate", ...unit,
-    header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}), ...(against ? { against } : {}) },
+    header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}), ...(against ? { against } : {}), ...(market ? { market } : {}) },
     headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you), ...(c.each ? { category_wins: W(D(you), headMul), matchups: headN } : {}),
       ...(byPunt && puntSide(you) ? { basis: "punt" as const, overall: { delta_points: OD(you), ...(c.each ? { category_wins: W(OD(you), headMul) } : {}) } } : {}) },
     ...(anyFit ? { punt_basis: { punted: anyFit.punted, ...(you.each_punt_fit ? { kept: you.each_punt_fit.kept } : {}) } } : {}),
@@ -819,6 +824,7 @@ export function renderTradeCard(card: TradeCard): string {
   if (h.give && h.get) html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
   if (h.roster_rule) html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
   if (h.against) html += `<div class="fa-rule">${esc(h.against)}</div>`;
+  if (h.market) html += `<div class="fa-rule">${esc(h.market)}</div>`;
   if (card.unresolved?.length) html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
   else if (card.mode === "evaluate" && card.headline) {
     const hl = card.headline;

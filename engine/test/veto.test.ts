@@ -72,7 +72,7 @@ describe("veto note in the trade output and card", () => {
     (analyzeLeague({ league: lg, roster, trade } as AnalyzeInput, snapshot) as { trade: TradeOutput }).trade;
   const give = ref(starters[0]!), get = ref(lateBench[3]!);
   const one = { weeks: 800, lineup_slots: 10, give: [give], get: [get], other_roster: [...other.map(ref), get] };
-  const strip = (o: TradeOutput) => { const { veto_note: _v, card: _c, ...rest } = o; return JSON.stringify(rest); };
+  const strip = (o: TradeOutput) => { const { veto_note: _v, market: _m, card: _c, ...rest } = o; return JSON.stringify(rest); };
 
   test("lopsided by host rank and percent rostered: the note, and the same numbers as without it", () => {
     const plain = run({ ...league, trade_review: "none" }, one);
@@ -82,7 +82,10 @@ describe("veto note in the trade output and card", () => {
     expect(lop.card!.notes).toContain(lop.veto_note!.text);
     expect(renderTradeCard(lop.card!)).toContain("may look lopsided to your league");
     expect(strip(lop)).toBe(strip(plain));
-    const { notes: a, ...ca } = lop.card!, { notes: b, ...cb } = plain.card!;
+    // Issue #227: the header also shows Yahoo ownership; nothing else on the card changes.
+    const { notes: a, header: { market: hm, ...ha }, ...ca } = lop.card!, { notes: b, header: hb, ...cb } = plain.card!;
+    expect(hm).toContain("Yahoo % rostered");
+    expect(ha).toEqual(hb);
     expect(ca).toEqual(cb);
     expect(a.filter((n) => n !== lop.veto_note!.text)).toEqual(b);
   });
@@ -104,7 +107,7 @@ describe("veto note in the trade output and card", () => {
     const ours = mine.map(ref).map((r) => ({ ...r, rank: 300, pct_rostered: 5 }));
     const lop = run({ ...league, trade_review: "league_vote" }, { ...search, other_roster: theirs }, ours);
     expect(lop.offers!.every((o) => o.veto_note !== undefined)).toBe(true);
-    expect(lop.offers!.map(({ veto_note: _v, ...o }) => o)).toEqual(plain.offers!);
+    expect(lop.offers!.map(({ veto_note: _v, market: _m, ...o }) => o)).toEqual(plain.offers!);
     expect(lop.card!.offers).toEqual(plain.card!.offers);
     const lines = lop.card!.notes.filter((n) => n.includes("lopsided"));
     expect(lines.length).toBe(Math.min(5, lop.offers!.length));

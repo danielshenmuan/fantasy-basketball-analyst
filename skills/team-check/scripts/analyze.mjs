@@ -1904,6 +1904,24 @@ function looker(estimated, lists, snapshotPlayers) {
     };
   };
 }
+function tradeMarket(give, get) {
+  if (give.length === 0 || get.length === 0)
+    return;
+  const mp = (p) => ({ name: p.name, ...p.pctRostered !== undefined ? { pct_rostered: Math.round(p.pctRostered) } : {}, ...p.hostRank !== undefined ? { yahoo_rank: p.hostRank } : {}, ...p.engineRank !== undefined ? { our_rank: p.engineRank } : {} });
+  const out = { give: give.map(mp), get: get.map(mp) };
+  if (![...out.give, ...out.get].every((p) => p.pct_rostered !== undefined))
+    return out;
+  const best = (ps) => ps.reduce((b, p) => p.pct_rostered > b.pct_rostered ? p : b);
+  const g = best(out.give), r = best(out.get);
+  const gap = Math.abs(g.pct_rostered - r.pct_rostered);
+  out.leans = g.pct_rostered > r.pct_rostered ? "them" : g.pct_rostered < r.pct_rostered ? "you" : "even";
+  out.rostered_gap = gap;
+  const list = (ps) => ps.map((p) => `${p.name} (${p.pct_rostered}%)`).join(", ");
+  const lead = `By Yahoo % rostered, how the other owner sees players: you give ${list(out.give)}, you get ${list(out.get)}.`;
+  const several = out.give.length > 1 || out.get.length > 1 ? " best-rostered" : "";
+  out.text = `${lead} ${out.leans === "them" ? `They get the more-rostered${several} player (by ${gap} points), so it may appeal to them.` : out.leans === "you" ? `You get the more-rostered${several} player (by ${gap} points), so they may be slow to accept.` : `The${several} players are equally rostered.`}`;
+  return out;
+}
 
 // src/card.ts
 var resultLabel = (r) => r.replace(/-0$/, "");
@@ -2288,6 +2306,8 @@ function buildTradeCard(o, c) {
     notes.push(eachPuntLine(c.eachPunt));
   if (o.schedule_incomplete)
     notes.push(TBD_NOTE);
+  const pcts = (ps) => ps.map((p) => `${p.name} ${p.pct_rostered}%`).join(", ");
+  const market = o.market?.leans ? `Yahoo % rostered: you give ${pcts(o.market.give)}; you get ${pcts(o.market.get)}${o.market.leans === "them" ? " (more appealing to them)" : o.market.leans === "you" ? " (they may be slow to accept)" : ""}` : undefined;
   const against = o.opponents === "schedule" ? "Against your real opponent each week (league schedule)" : o.opponents === "league_average" ? "Against your league's other teams (average)" : o.opponents === "typical" ? "Against typical opponents (league rosters not read)" : undefined;
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
   const span = o.horizon_span ? `${shortDate(o.horizon_span.start)} - ${shortDate(o.horizon_span.end)}` : "";
@@ -2357,7 +2377,7 @@ function buildTradeCard(o, c) {
     kind: "trade",
     mode: "evaluate",
     ...unit,
-    header: { format, ...c.give ? { give: c.give } : {}, ...c.get ? { get: c.get } : {}, ...rule ? { roster_rule: rule } : {}, ...against ? { against } : {} },
+    header: { format, ...c.give ? { give: c.give } : {}, ...c.get ? { get: c.get } : {}, ...rule ? { roster_rule: rule } : {}, ...against ? { against } : {}, ...market ? { market } : {} },
     headline: {
       label: headLabel,
       delta_points: D(you),
@@ -2438,6 +2458,8 @@ function renderTradeCard(card) {
     html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
   if (h.against)
     html += `<div class="fa-rule">${esc(h.against)}</div>`;
+  if (h.market)
+    html += `<div class="fa-rule">${esc(h.market)}</div>`;
   if (card.unresolved?.length)
     html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
   else if (card.mode === "evaluate" && card.headline) {
@@ -9637,6 +9659,7 @@ function checkTradeSides(give, get, myIds) {
     throw new Error(`${already.map((p) => p.name).join(", ")} ${already.length === 1 ? "is" : "are"} already on your roster: a trade can only bring in players from another team.`);
 }
 var withVeto = (v) => v ? { veto_note: v } : {};
+var withMarket = (m) => m?.leans ? { market: m } : {};
 var NEAR_MISS_POINTS = 2;
 var NEAR_MISS_CATEGORIES = 0.05;
 var MIN_GAIN_POINTS = 1;
@@ -9837,6 +9860,7 @@ function tradeWith(input, snapshot, st) {
           other_team: sideOf(o.theirs),
           ...nm && nt ? { next_weeks: { you: sideOf(nm, punted ?? eachPunt), other_team: sideOf(nt) } } : {},
           ...withVeto(vetoNote(o.gives.map(look), o.gets.map(look), input.league.trade_review)),
+          ...withMarket(tradeMarket(o.gives.map(look), o.gets.map(look))),
           ...(() => {
             const outs = [...o.gives, ...o.gets].filter(assumedBack);
             if (!outs.length)
@@ -9960,6 +9984,7 @@ function tradeWith(input, snapshot, st) {
   }
   if (veto)
     out.veto_note = veto;
+  Object.assign(out, withMarket(tradeMarket(give.map(look), get.map(look))));
   if (lowConfidence(get).length)
     out.low_confidence = lowConfidence(get);
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
