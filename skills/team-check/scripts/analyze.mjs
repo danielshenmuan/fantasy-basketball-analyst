@@ -5087,7 +5087,11 @@ var FORM_WEIGHTS = {
   pickup: { minutes: { last7: 8, last15: 8, last30: 0, season: 1 }, rates: { last7: 0.25, last15: 0, last30: 0, season: 1 } },
   rest_of_season: { minutes: { last7: 2, last15: 2, last30: 2, season: 1 }, rates: { last7: 0, last15: 0, last30: 0, season: 1 } }
 };
-var PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 };
+var PAST_SEASON = { gamesCap: 40, untilGames: 30 };
+var FADE_FULL_GAMES = { volume: 15, slow: 25 };
+var SLOW_STATS = new Set(["stl", "blk", "fg3m", "fg3a"]);
+var PCT_SHRINK_ATTEMPTS = { fg_pct: 250, ft_pct: 75 };
+var fadeWeight = (stat, g) => Math.min(1, g / (SLOW_STATS.has(stat) ? FADE_FULL_GAMES.slow : FADE_FULL_GAMES.volume));
 var FULL_SEASON_MIN_GP = 20;
 var RETURN_WINDOW_MIN_GAMES = 3;
 var ROLE_CHANGE_MPG = 10;
@@ -5120,6 +5124,36 @@ function splitsFor(recent, current) {
 function validWindow(w) {
   return !!w && Number.isInteger(w.gp) && w.gp > 0 && Number.isFinite(w.mpg) && w.mpg > 0 && w.mpg <= 60 && !!w.averages && [...REQUIRED].every((f) => Number.isFinite(w.averages[f]));
 }
+function blendPieces(pieces) {
+  const sum = (f, w, keep = () => true) => pieces.reduce((t, x) => keep(x) ? t + w(x) * x.g * f(x) : t, 0);
+  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
+  const out = {};
+  for (const f of COUNTING) {
+    const has = (x) => typeof x.avg[f] === "number";
+    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
+    if (minDen <= 0) {
+      if (REQUIRED.has(f))
+        out[f] = 0;
+      continue;
+    }
+    const rate = sum((x) => x.avg[f], (x) => x.wRate, has) / minDen;
+    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
+  }
+  for (const [f, made, att] of PCT) {
+    const num = (x) => x.avg[made];
+    const hasMade = (x) => typeof num(x) === "number" && Number.isFinite(num(x));
+    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
+      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
+      out[f] = den > 0 ? sum((x) => num(x), (x) => x.wRate, hasMade) / den : 0;
+      continue;
+    }
+    const hasPct = (x) => Number.isFinite(x.avg[f]);
+    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
+    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
+  }
+  out.min = minutes;
+  return out;
+}
 function estimateForm(p, o) {
   const W = FORM_WEIGHTS[o.horizon];
   const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
@@ -5148,42 +5182,37 @@ function estimateForm(p, o) {
   if (cur && cur.mpg > 0)
     pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
   if (past) {
-    const w = gS === 0 ? 1 : PAST_SEASON.weight;
-    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: w, wRate: w });
+    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: 1, wRate: 1 });
     games.last_season = past.gp;
   }
   if (pieces.length === 0 || !past && gS < CURRENT_MIN_GAMES) {
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
-  const sum = (f, w, keep = () => true) => pieces.reduce((t, x) => keep(x) ? t + w(x) * x.g * f(x) : t, 0);
-  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
-  const out = {};
-  for (const f of COUNTING) {
-    const has = (x) => typeof x.avg[f] === "number";
-    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
-    if (minDen <= 0) {
-      if (REQUIRED.has(f))
-        out[f] = 0;
-      continue;
+  const own = pieces.filter((x) => x.part !== "past");
+  const thisPieces = gS > 0 && own.length ? own : pieces;
+  const out = blendPieces(thisPieces);
+  const pastPiece = gS > 0 && own.length ? pieces.find((x) => x.part === "past") : undefined;
+  if (pastPiece) {
+    const prior = blendPieces([pastPiece]);
+    for (const f of [...COUNTING, "min"]) {
+      if (out[f] === undefined || prior[f] === undefined)
+        continue;
+      const w = fadeWeight(f, gS);
+      out[f] = w * out[f] + (1 - w) * prior[f];
     }
-    const rate = sum((x) => x.avg[f], (x) => x.wRate, has) / minDen;
-    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
-  }
-  for (const [f, made, att] of PCT) {
-    const num = (x) => x.avg[made];
-    const hasMade = (x) => typeof num(x) === "number" && Number.isFinite(num(x));
-    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
-      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
-      out[f] = den > 0 ? sum((x) => num(x), (x) => x.wRate, hasMade) / den : 0;
-      continue;
+    for (const [f, made, att] of PCT) {
+      if (out[f] === undefined || prior[f] === undefined)
+        continue;
+      const attempts = cur.averages[att] * gS;
+      const w = attempts / (attempts + PCT_SHRINK_ATTEMPTS[f]);
+      out[f] = w * out[f] + (1 - w) * prior[f];
+      if (out[made] !== undefined)
+        out[made] = out[att] * out[f];
     }
-    const hasPct = (x) => Number.isFinite(x.avg[f]);
-    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
-    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
   }
-  out.min = minutes;
+  const minutes = out.min;
   const averages = out;
-  const effectiveGames = gS + (past && gS > 0 ? PAST_SEASON.weight * Math.min(past.gp, PAST_SEASON.gamesCap) : past ? Math.min(past.gp, PAST_SEASON.gamesCap) : 0);
+  const effectiveGames = gS + (past ? Math.min(past.gp, PAST_SEASON.gamesCap) * (gS > 0 ? 1 - fadeWeight("pts", gS) : 1) : 0);
   const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
   const confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && past && !few ? "medium" : "low";
   const parts = [
@@ -5265,7 +5294,7 @@ function formNote(horizon, recent) {
   const W = FORM_WEIGHTS[horizon];
   const list = (w) => ["last7", "last15", "last30", "season"].filter((k) => w[k] > 0).map((k) => `${k} ${w[k]}`).join(", ");
   const head = horizon === "pickup" ? "Players are valued on current form for the next week:" : "Players are valued on current form for the rest of the season:";
-  const past = `last season counts only while this season has fewer than ${PAST_SEASON.untilGames} games (${PAST_SEASON.weight} per game, at most ${PAST_SEASON.gamesCap} games), and alone for a player with no game this season; never a multi-season average.`;
+  const past = `last season fades out per stat as this season's games add up: this season counts fully after ${FADE_FULL_GAMES.volume} games (${FADE_FULL_GAMES.slow} for steals, blocks and threes); FG% and FT% lean on last season by this season's attempts (${PCT_SHRINK_ATTEMPTS.fg_pct} and ${PCT_SHRINK_ATTEMPTS.ft_pct}) until ${PAST_SEASON.untilGames} games; alone for a player with no game this season; never a multi-season average.`;
   if (!recent) {
     return `${head} this data file has no last-7/15/30-day splits, so each player is valued on his season to date instead of his recent games; ${past}`;
   }
