@@ -1594,7 +1594,9 @@ export function resolveList(
           // A player listed twice (the other roster and the trade's get list) is noted once.
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`)) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
-        out.push(positions || avail || il ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}), ...(il ? { il: true } : {}) } : e);
+        const built = positions || avail || il ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}), ...(il ? { il: true } : {}) } : e;
+        // Issue #197: a player the host lists doubtful (Yahoo D) is counted at DOUBTFUL_SHARE of his output, the same assumption as a doubtful free agent.
+        out.push(!il && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL" ? scaleEntry(built, DOUBTFUL_SHARE) : built);
       }
     } else names.push(unmatchedName(r.name + suffix, hit));
   }

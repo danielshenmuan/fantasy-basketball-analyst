@@ -861,6 +861,687 @@ function unmatchedName(input, m) {
   return m.status === "ambiguous" ? { input, status: "ambiguous", candidates: m.candidates.map(nameRef) } : { input, status: "not_found", ...m.closest.length ? { closest: m.closest.map(nameRef) } : {} };
 }
 
+// src/scoring.ts
+var FV_WEIGHTS = {
+  PTS: 1,
+  REB: 1,
+  AST: 1,
+  "3PM": 0.9,
+  BLK: 0.9,
+  STL: 0.7,
+  "FG%": 0.7,
+  "FT%": 0.7,
+  TO: 0.7
+};
+var squashZ = (z) => z > 1 ? 1 + Math.log(z) : z;
+var fvWeight = (code) => FV_WEIGHTS[code] ?? 1;
+function fantasyValueOf(z) {
+  let t = 0;
+  for (const c of CATEGORIES)
+    t += FV_WEIGHTS[c] * z[c];
+  return t + 0;
+}
+function minusOne(contrib) {
+  if (contrib.length === 0)
+    return 0;
+  return contrib.reduce((s, x) => s + x, 0) - Math.min(...contrib) + 0;
+}
+
+// src/lucktable.ts
+var LUCK_STATS = ["minutes", "fgm", "fga", "ftm", "fta", "fg3m", "fg3a", "oreb", "dreb", "ast", "stl", "blk", "turnovers", "pf"];
+var BASE_LUCK_SHARE = { minutes: 0.0425, fgm: 0.0819, fga: 0.0653, ftm: 0.1633, fta: 0.1523, fg3m: 0.1442, fg3a: 0.0914, oreb: 0.1657, dreb: 0.0987, ast: 0.1088, stl: 0.1749, blk: 0.2295, turnovers: 0.1344, pf: 0.1195 };
+var BASE_LUCK_CORRELATION = [
+  [1, 0.514, 0.622, 0.25, 0.259, 0.325, 0.459, 0.251, 0.47, 0.354, 0.202, 0.19, 0.255, 0.196],
+  [0.514, 1, 0.791, 0.199, 0.204, 0.552, 0.458, 0.2, 0.245, 0.211, 0.105, 0.112, 0.103, 0.065],
+  [0.622, 0.791, 1, 0.236, 0.239, 0.417, 0.648, 0.283, 0.306, 0.232, 0.155, 0.13, 0.167, 0.062],
+  [0.25, 0.199, 0.236, 1, 0.951, 0.044, 0.121, 0.091, 0.106, 0.062, 0.033, 0.045, 0.145, 0.219],
+  [0.259, 0.204, 0.239, 0.951, 1, 0.038, 0.113, 0.103, 0.124, 0.043, 0.037, 0.042, 0.155, 0.219],
+  [0.325, 0.552, 0.417, 0.044, 0.038, 1, 0.717, 0.02, 0.121, 0.116, 0.028, 0.048, 0.08, 0.044],
+  [0.459, 0.458, 0.648, 0.121, 0.113, 0.717, 1, 0.062, 0.174, 0.141, 0.096, 0.079, 0.119, 0.055],
+  [0.251, 0.2, 0.283, 0.091, 0.103, 0.02, 0.062, 1, 0.156, 0.057, 0.083, 0.041, 0.12, 0.07],
+  [0.47, 0.245, 0.306, 0.106, 0.124, 0.121, 0.174, 0.156, 1, 0.255, 0.078, 0.179, 0.15, 0.029],
+  [0.354, 0.211, 0.232, 0.062, 0.043, 0.116, 0.141, 0.057, 0.255, 1, 0.084, 0.103, 0.102, -0.013],
+  [0.202, 0.105, 0.155, 0.033, 0.037, 0.028, 0.096, 0.083, 0.078, 0.084, 1, 0.072, 0.102, 0.072],
+  [0.19, 0.112, 0.13, 0.045, 0.042, 0.048, 0.079, 0.041, 0.179, 0.103, 0.072, 1, 0.022, 0.02],
+  [0.255, 0.103, 0.167, 0.145, 0.155, 0.08, 0.119, 0.12, 0.15, 0.102, 0.102, 0.022, 1, 0.2],
+  [0.196, 0.065, 0.062, 0.219, 0.219, 0.044, 0.055, 0.07, 0.029, -0.013, 0.072, 0.02, 0.2, 1]
+];
+
+// src/anycat.ts
+var ZERO = () => ({
+  minutes: 0,
+  fgm: 0,
+  fga: 0,
+  ftm: 0,
+  fta: 0,
+  fg3m: 0,
+  fg3a: 0,
+  oreb: 0,
+  dreb: 0,
+  ast: 0,
+  stl: 0,
+  blk: 0,
+  turnovers: 0,
+  pf: 0,
+  dd: 0,
+  td: 0
+});
+var BASE_KEYS = Object.keys(ZERO());
+var zeroBase = ZERO;
+var def = (code, label, num, extra = {}) => ({ code, label, num, ...extra });
+var REGISTRY = [
+  def("MIN", "Minutes played", { minutes: 1 }),
+  def("FGM", "Field goals made", { fgm: 1 }),
+  def("FGA", "Field goals attempted", { fga: 1 }),
+  def("FG%", "Field goal percentage", { fgm: 1 }, { den: { fga: 1 } }),
+  def("FTM", "Free throws made", { ftm: 1 }),
+  def("FTA", "Free throws attempted", { fta: 1 }),
+  def("FT%", "Free throw percentage", { ftm: 1 }, { den: { fta: 1 } }),
+  def("3PM", "3-pointers made", { fg3m: 1 }),
+  def("3PA", "3-pointers attempted", { fg3a: 1 }),
+  def("3P%", "3-point percentage", { fg3m: 1 }, { den: { fg3a: 1 } }),
+  def("PTS", "Points", { fgm: 2, fg3m: 1, ftm: 1 }),
+  def("REB", "Rebounds", { oreb: 1, dreb: 1 }),
+  def("OREB", "Offensive rebounds", { oreb: 1 }),
+  def("DREB", "Defensive rebounds", { dreb: 1 }),
+  def("AST", "Assists", { ast: 1 }),
+  def("STL", "Steals", { stl: 1 }),
+  def("BLK", "Blocks", { blk: 1 }),
+  def("TO", "Turnovers", { turnovers: 1 }, { lower: true }),
+  def("PF", "Personal fouls", { pf: 1 }, { lower: true }),
+  def("A/T", "Assist to turnover ratio", { ast: 1 }, { den: { turnovers: 1 } }),
+  def("DD", "Double-doubles", { dd: 1 }),
+  def("TD", "Triple-doubles", { td: 1 })
+];
+var BY_CODE = new Map(REGISTRY.map((d) => [d.code, d]));
+var SUPPORTED_CATEGORIES = REGISTRY.map((d) => d.code);
+var ALIASES = {};
+var alias = (code, ...names) => {
+  for (const n of [code, ...names])
+    ALIASES[norm2(n)] = code;
+};
+function norm2(s) {
+  return s.toUpperCase().replace(/[^A-Z0-9%/]/g, "");
+}
+alias("MIN", "Minutes", "Minutes Played");
+alias("FGM", "Field Goals Made", "FG Made");
+alias("FGA", "Field Goals Attempted", "FG Attempted");
+alias("FG%", "Field Goal Percentage", "FG Pct");
+alias("FTM", "Free Throws Made");
+alias("FTA", "Free Throws Attempted");
+alias("FT%", "Free Throw Percentage", "FT Pct");
+alias("3PM", "3PTM", "3PT", "3-point Shots Made", "3-Pointers Made", "Three Pointers Made", "Threes", "3PTS");
+alias("3PA", "3PTA", "3-point Shots Attempted", "3-Pointers Attempted");
+alias("3P%", "3PT%", "3-point Percentage", "3-Point Field Goal Percentage");
+alias("PTS", "Points", "Points Scored");
+alias("REB", "Rebounds", "Total Rebounds");
+alias("OREB", "Offensive Rebounds");
+alias("DREB", "Defensive Rebounds");
+alias("AST", "Assists");
+alias("STL", "ST", "Steals");
+alias("BLK", "BS", "Blocks", "Blocked Shots");
+alias("TO", "TOV", "Turnovers");
+alias("PF", "Fouls", "Personal Fouls");
+alias("A/T", "AST/TO", "Assist/Turnover Ratio", "Assist to Turnover Ratio");
+alias("DD", "Double Doubles", "Double-Doubles", "Double Double");
+alias("TD", "Triple Doubles", "Triple-Doubles", "Triple Double");
+function parseCategories(names) {
+  const unknown = [];
+  const out = [];
+  for (const n of names) {
+    const code = ALIASES[norm2(n)];
+    if (!code)
+      unknown.push(n);
+    else if (!out.includes(code))
+      out.push(code);
+  }
+  if (unknown.length)
+    throw new Error(`unsupported categories: ${unknown.join(", ")}. Supported: ${SUPPORTED_CATEGORIES.join(" ")}`);
+  if (out.length < 2)
+    throw new Error("a league needs at least 2 categories");
+  return out;
+}
+var STANDARD_NINE = ["PTS", "REB", "AST", "STL", "BLK", "3PM", "FG%", "FT%", "TO"];
+var isStandardNine = (codes) => codes.length === 9 && STANDARD_NINE.every((c) => codes.includes(c));
+var linCache = new WeakMap;
+var compileLin = (c) => {
+  let x = linCache.get(c);
+  if (!x) {
+    const keys = Object.keys(c);
+    linCache.set(c, x = { keys, ws: keys.map((k) => c[k]) });
+  }
+  return x;
+};
+var linC = (c, t) => {
+  let s = 0;
+  for (let i = 0;i < c.keys.length; i++)
+    s += c.ws[i] * t[c.keys[i]];
+  return s;
+};
+var lin = (c, t) => linC(compileLin(c), t);
+var compileDef = (d) => ({ code: d.code, lower: Boolean(d.lower), num: compileLin(d.num), ...d.den ? { den: compileLin(d.den) } : {} });
+var valueC = (d, t) => {
+  const n = linC(d.num, t);
+  if (!d.den)
+    return n;
+  const m = linC(d.den, t);
+  return m > 0 ? n / m : 0;
+};
+var defOf = (code) => {
+  const d = BY_CODE.get(code);
+  if (!d)
+    throw new Error(`unknown category ${code}`);
+  return d;
+};
+var categoryDefinition = (code) => defOf(code);
+var isLowerCategory = (code) => Boolean(defOf(code).lower);
+function categoryValue(code, t) {
+  const d = defOf(code);
+  const n = lin(d.num, t);
+  if (!d.den)
+    return n;
+  const m = lin(d.den, t);
+  return m > 0 ? n / m : 0;
+}
+function categoryParts(code, t) {
+  const d = defOf(code);
+  return d.den ? { num: lin(d.num, t), den: lin(d.den, t) } : { num: lin(d.num, t) };
+}
+function ratioKeys(code) {
+  const d = defOf(code);
+  if (!d.den)
+    return null;
+  const n = Object.keys(d.num), m = Object.keys(d.den);
+  return n.length === 1 && m.length === 1 ? { num: n[0], den: m[0] } : null;
+}
+var categoryCode = (name) => ALIASES[norm2(name)];
+function neededStats(codes) {
+  const s = new Set;
+  for (const c of codes) {
+    const d = defOf(c);
+    for (const k of Object.keys(d.num))
+      s.add(k);
+    for (const k of Object.keys(d.den ?? {}))
+      s.add(k);
+  }
+  return [...s];
+}
+function baseOf(a, needed) {
+  const b = ZERO();
+  const get = {
+    minutes: a.min,
+    fgm: a.fgm ?? a.fga * a.fg_pct,
+    fga: a.fga,
+    ftm: a.ftm ?? a.fta * a.ft_pct,
+    fta: a.fta,
+    fg3m: a.fg3m,
+    fg3a: a.fg3a,
+    oreb: a.oreb,
+    dreb: a.dreb,
+    ast: a.ast,
+    stl: a.stl,
+    blk: a.blk,
+    turnovers: a.turnovers,
+    pf: a.pf,
+    dd: a.dd_rate,
+    td: a.td_rate
+  };
+  for (const k of BASE_KEYS) {
+    const v = get[k];
+    if (v === undefined && needed.includes(k))
+      throw new Error(`the data file has no ${k} yet (needed for this league's categories)`);
+    b[k] = v ?? 0;
+  }
+  return b;
+}
+var avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+var stdOf = (xs, m) => Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / xs.length) || 1;
+function buildAnyBaseline(pool, codes, poolSize) {
+  const top = [...pool].sort((a, b) => b.gp * b.mpg - a.gp * a.mpg).slice(0, poolSize);
+  if (top.length === 0)
+    throw new Error("buildAnyBaseline: no players");
+  const out = {};
+  for (const c of codes) {
+    const d = defOf(c);
+    if (!d.den) {
+      const xs = top.map((p) => lin(d.num, p.base)), m = avg(xs);
+      out[c] = { mean: m, std: stdOf(xs, m) };
+    } else {
+      const num = top.reduce((s, p) => s + lin(d.num, p.base), 0), den = top.reduce((s, p) => s + lin(d.den, p.base), 0);
+      const r = den > 0 ? num / den : 0;
+      const imp = top.map((p) => lin(d.num, p.base) - r * lin(d.den, p.base));
+      out[c] = { mean: 0, std: stdOf(imp, avg(imp)), ratio: r };
+    }
+  }
+  return out;
+}
+function anyValue(base, codes, bl) {
+  let v = 0;
+  for (const c of codes) {
+    const d = defOf(c), b = bl[c];
+    const z = d.den ? (lin(d.num, base) - b.ratio * lin(d.den, base)) / b.std : (lin(d.num, base) - b.mean) / b.std;
+    v += fvWeight(c) * (d.lower ? -z : z);
+  }
+  return v;
+}
+function chances(p, games, into) {
+  if (!(p > 0) || !(games > 0))
+    return;
+  const n = Math.floor(games), frac = games - n;
+  for (let i = 0;i < n; i++)
+    into.push(p);
+  if (frac > 0.000000001)
+    into.push(p * frac);
+}
+function anyTotals(players, slots) {
+  const lineup = pickLineup(players, slots);
+  const t = ZERO();
+  const ddGames = [], tdGames = [];
+  for (const p of lineup) {
+    for (const k of BASE_KEYS)
+      t[k] += p.base[k] * p.games;
+    chances(p.base.dd, p.games, ddGames);
+    chances(p.base.td, p.games, tdGames);
+  }
+  return { t, ddGames, tdGames };
+}
+function plusAny(a, b) {
+  const t = ZERO();
+  for (const key of BASE_KEYS)
+    t[key] = a.t[key] + b.t[key];
+  return { t, ddGames: [...a.ddGames, ...b.ddGames], tdGames: [...a.tdGames, ...b.tdGames] };
+}
+function scaledAny(a, k) {
+  const t = ZERO();
+  for (const key of BASE_KEYS)
+    t[key] = a.t[key] * k;
+  return { t, ddGames: a.ddGames.map((p) => p * k), tdGames: a.tdGames.map((p) => p * k) };
+}
+function gaussianFrom(rand) {
+  let spare = null;
+  return () => {
+    if (spare !== null) {
+      const s = spare;
+      spare = null;
+      return s;
+    }
+    let u = 0;
+    while (u === 0)
+      u = rand();
+    const v = rand(), r = Math.sqrt(-2 * Math.log(u));
+    spare = r * Math.sin(2 * Math.PI * v);
+    return r * Math.cos(2 * Math.PI * v);
+  };
+}
+function choleskyOf(m) {
+  const n = m.length;
+  const L = Array.from({ length: n }, () => Array(n).fill(0));
+  for (let i = 0;i < n; i++)
+    for (let j = 0;j <= i; j++) {
+      let s = m[i][j];
+      for (let k = 0;k < j; k++)
+        s -= L[i][k] * L[j][k];
+      if (i === j) {
+        if (s <= 0)
+          throw new Error("BASE_LUCK_CORRELATION is not positive definite");
+        L[i][j] = Math.sqrt(s);
+      } else
+        L[i][j] = s / L[j][j];
+    }
+  return L;
+}
+var LUCK_CHOL = choleskyOf(BASE_LUCK_CORRELATION);
+var Z_BUF = Array(LUCK_STATS.length).fill(0);
+function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
+  const t = { ...a.t };
+  if (luck) {
+    const n = LUCK_STATS.length, z = Z_BUF;
+    for (let i = 0;i < n; i++)
+      z[i] = g();
+    for (let i = 0;i < n; i++) {
+      const row = LUCK_CHOL[i], k = LUCK_STATS[i];
+      let c = 0;
+      for (let j = 0;j < row.length; j++)
+        c = c + row[j] * z[j];
+      t[k] = Math.max(0, t[k] * (1 + BASE_LUCK_SHARE[k] * scale * c));
+    }
+    if (needDD) {
+      let n = 0;
+      for (const p of a.ddGames)
+        if (rand() < p)
+          n++;
+      t.dd = n;
+    }
+    if (needTD) {
+      let n = 0;
+      for (const p of a.tdGames)
+        if (rand() < p)
+          n++;
+      t.td = n;
+    }
+  }
+  if (extra)
+    for (const k of BASE_KEYS)
+      t[k] += extra[k];
+  return t;
+}
+function simulateAny(me, opponents, codes, opts = {}) {
+  if (opponents.length === 0)
+    throw new Error("simulateAny: no opponents");
+  const weeks = opts.weeks ?? DEFAULT_WEEKS;
+  const luck = opts.luck ?? true;
+  const rand = mulberry32(opts.seed ?? 1);
+  const g = gaussianFrom(rand);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
+  const needDD = codes.includes("DD"), needTD = codes.includes("TD");
+  const defs = codes.map((c) => compileDef(defOf(c)));
+  const wins = Array(codes.length).fill(0), ties = Array(codes.length).fill(0);
+  const dist = Array(codes.length + 1).fill(0);
+  let win = 0, tie = 0, puntWin = 0;
+  const punted = codes.map((c) => Boolean(opts.punt?.includes(c)));
+  const each = opts.eachCategory ? new EachTally(opts.eachCategory.tieValue) : undefined;
+  const side = (a, s) => s ? anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD, s.banked) : anyOutcome(a, luck, g, rand, scale, needDD, needTD);
+  for (let w = 0;w < weeks; w++) {
+    const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)];
+    const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
+    let won = 0, lost = 0, pWon = 0, pLost = 0;
+    for (let i = 0;i < defs.length; i++) {
+      const d = defs[i];
+      let x = valueC(d, a), y = valueC(d, b);
+      if (each && !d.den) {
+        x = Math.round(x);
+        y = Math.round(y);
+      }
+      const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
+      if (better) {
+        wins[i]++;
+        won++;
+      } else if (worse)
+        lost++;
+      else
+        ties[i]++;
+      if (punted[i])
+        pLost++;
+      else if (better)
+        pWon++;
+      else if (worse)
+        pLost++;
+    }
+    dist[won]++;
+    each?.add(won, lost, defs.length - won - lost);
+    if (won > lost)
+      win++;
+    else if (won === lost)
+      tie++;
+    if (pWon > pLost)
+      puntWin++;
+  }
+  return {
+    weeks,
+    categories: Object.fromEntries(codes.map((c, i) => [c, wins[i] / weeks])),
+    categoryTies: Object.fromEntries(codes.map((c, i) => [c, ties[i] / weeks])),
+    weekWin: win / weeks,
+    weekTie: tie / weeks,
+    weekLoss: (weeks - win - tie) / weeks,
+    distribution: dist.map((x) => x / weeks),
+    ...opts.punt ? { puntWeekWin: puntWin / weeks } : {},
+    ...each ? { each: each.result() } : {}
+  };
+}
+var MISSED = {};
+for (const [att, made, ...names] of [["FGA", "FGM", "Field goals missed", "Missed field goals", "FG missed", "FGMISS"], ["FTA", "FTM", "Free throws missed", "Missed free throws", "FT missed", "FTMISS"], ["3PA", "3PM", "3-pointers missed", "Missed 3-pointers", "3P missed", "3PMISS"]])
+  for (const n of names)
+    MISSED[norm2(n)] = { att, made };
+var UNTRACKED = new Set(["technical fouls", "flagrant fouls", "ejections", "quadruple doubles", "quadruple-doubles", "technical foul", "flagrant foul", "ejection", "quad doubles", "quad-doubles"].map((n) => norm2(n)));
+var untrackedScoring = (raw) => Object.keys(raw).filter((n) => UNTRACKED.has(norm2(n)));
+function parseWeights(raw) {
+  const unknown = [], ratios = [];
+  const out = {};
+  for (const [name, w] of Object.entries(raw)) {
+    if (!Number.isFinite(w))
+      throw new Error(`scoring weight for ${name} must be a number`);
+    if (UNTRACKED.has(norm2(name)))
+      continue;
+    const missed = MISSED[norm2(name)];
+    if (missed) {
+      out[missed.att] = (out[missed.att] ?? 0) + w;
+      out[missed.made] = (out[missed.made] ?? 0) - w;
+      continue;
+    }
+    const code = ALIASES[norm2(name)];
+    if (!code) {
+      unknown.push(name);
+      continue;
+    }
+    if (BY_CODE.get(code).den) {
+      ratios.push(name);
+      continue;
+    }
+    out[code] = (out[code] ?? 0) + w;
+  }
+  if (unknown.length)
+    throw new Error(`unsupported scoring stats: ${unknown.join(", ")}. Supported: ${SUPPORTED_CATEGORIES.join(" ")}`);
+  if (ratios.length)
+    throw new Error(`a points league cannot weight a percentage or ratio (${ratios.join(", ")}): weight the made and attempted counts instead`);
+  if (!Object.values(out).some((w) => w !== 0))
+    throw new Error("scoring needs at least one stat with a weight other than 0");
+  return out;
+}
+function pointsOf(w, t) {
+  let s = 0;
+  for (const c of Object.keys(w))
+    s += w[c] * categoryValue(c, t);
+  return s;
+}
+function simulatePoints(me, opponents, w, opts = {}) {
+  if (opponents.length === 0)
+    throw new Error("simulatePoints: no opponents");
+  const weeks = opts.weeks ?? DEFAULT_WEEKS;
+  const luck = opts.luck ?? true;
+  const rand = mulberry32(opts.seed ?? 1);
+  const g = gaussianFrom(rand);
+  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
+  const terms = Object.keys(w).map((c) => ({ w: w[c], d: compileDef(defOf(c)) }));
+  const pts = (t) => {
+    let s = 0;
+    for (const x of terms)
+      s += x.w * valueC(x.d, t);
+    return s;
+  };
+  const needDD = (w.DD ?? 0) !== 0, needTD = (w.TD ?? 0) !== 0;
+  const side = (a, s) => s ? s.banked + pts(anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD)) : pts(anyOutcome(a, luck, g, rand, scale, needDD, needTD));
+  let win = 0, tie = 0, sumMe = 0, sumOpp = 0;
+  for (let k = 0;k < weeks; k++) {
+    const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)];
+    const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
+    sumMe += a;
+    sumOpp += b;
+    if (a > b)
+      win++;
+    else if (a === b)
+      tie++;
+  }
+  return { weeks, weekWin: win / weeks, weekTie: tie / weeks, weekLoss: (weeks - win - tie) / weeks, expectedMe: sumMe / weeks, expectedOpponent: sumOpp / weeks };
+}
+function typicalAnyOpponents(players, settings, slots, gamesFor, opts = {}) {
+  const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
+  const out = [];
+  const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
+  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
+    for (const r of league) {
+      if (!day) {
+        out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots));
+        continue;
+      }
+      const t = ZERO(), d = ZERO(), ddGames = [], tdGames = [];
+      day(r, (list) => {
+        for (const k of BASE_KEYS)
+          d[k] = 0;
+        for (const { p, g } of list) {
+          for (const k of BASE_KEYS)
+            d[k] += p.base[k] * g;
+          if (wantDD)
+            chances(p.base.dd, g, ddGames);
+          if (wantTD)
+            chances(p.base.td, g, tdGames);
+        }
+        for (const k of BASE_KEYS)
+          t[k] = t[k] + d[k];
+      });
+      out.push({ t, ddGames, tdGames });
+    }
+  return out;
+}
+
+// src/pool.ts
+var PER_CATEGORY = 15;
+var PER_TARGET = 20;
+var FALLBACK = 5;
+var POOL_CAP = 60;
+var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
+var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
+var nameKey = (n) => nameTokens(n).join(" ");
+var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
+var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+function parseTargets(targets, codes) {
+  if (targets === undefined || targets === null)
+    return;
+  if (!Array.isArray(targets) || targets.some((x) => typeof x !== "string"))
+    throw new Error('targets must be a list of category names, for example ["AST", "3PM"]');
+  const bad = targets.filter((t) => !categoryCode(t) || !codes.includes(categoryCode(t)));
+  if (bad.length)
+    throw new Error(`targets: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
+  return [...new Set(targets.map((t) => categoryCode(t)))];
+}
+function buildPool(lists, o) {
+  if (!Array.isArray(lists) || lists.length === 0)
+    throw new Error("candidate_lists must list at least one sorted free-agent list");
+  const targets = new Set(o.targets ?? []);
+  const kinds = lists.map((l) => {
+    if (typeof l?.by !== "string" || !Array.isArray(l.players))
+      throw new Error('each candidate list needs "by" (what it is sorted by) and "players"');
+    const code = isFallback(l.by) ? undefined : categoryCode(l.by);
+    return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
+  });
+  const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
+  const seen = new Map;
+  let read = 0, pos = 0;
+  order.forEach((k) => {
+    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
+    k.l.players.slice(0, take).forEach((c, i) => {
+      read++;
+      const key = nameKey(c.name ?? "");
+      if (!key)
+        return;
+      const round = k.l.asked ? -1 : k.target ? Math.floor(i / 2) : i;
+      const had = seen.get(key);
+      if (!had || round < had.round)
+        seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
+    });
+  });
+  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const kept = [];
+  for (const x of seen.values()) {
+    if (taggedOut(x.c.injury)) {
+      dropped.tagged_out++;
+      continue;
+    }
+    if (o.exclude?.has(nameKey(x.c.name))) {
+      dropped.excluded++;
+      continue;
+    }
+    const g = o.games?.(x.c);
+    if (g !== undefined && g <= 0) {
+      dropped.no_games_left++;
+      continue;
+    }
+    kept.push({ ...x, g: g ?? 0 });
+  }
+  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
+  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
+  const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
+  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
+}
+var DOUBTFUL_SHARE = 0.5;
+function resolveAvailability(a, players) {
+  const out = { exclude: new Set, excludeKeys: new Set, doubtful: new Set, notes: [] };
+  if (!a)
+    return out;
+  for (const [k, list] of [["exclude", a.exclude], ["doubtful", a.doubtful]]) {
+    if (list === undefined)
+      continue;
+    if (!Array.isArray(list) || list.some((x) => typeof x !== "string"))
+      throw new Error(`availability.${k} must be a list of player names`);
+    for (const n of list) {
+      const hit = resolvePlayer(n, players);
+      if (k === "exclude")
+        out.excludeKeys.add(nameKey(n));
+      if (hit.status !== "matched") {
+        out.notes.push(`availability.${k}: "${n}" ${hit.status === "ambiguous" ? "could be more than one player" : "was not found"}${k === "exclude" ? "; left out by name only" : "; not applied"}.`);
+        continue;
+      }
+      out[k].add(hit.player.id);
+      if (k === "exclude")
+        out.excludeKeys.add(nameKey(hit.player.name));
+    }
+  }
+  if (a.exclude?.length)
+    out.notes.push(`Left out of every pickup list because you said they are not playing: ${a.exclude.join(", ")}.`);
+  if (a.doubtful?.length)
+    out.notes.push(`Counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of their games because you said they are doubtful (your assumption): ${a.doubtful.join(", ")}.`);
+  return out;
+}
+var STREAM_SPOT = { players: 5, games: 1.33 };
+function streamingSpot(freeAgents, like, games = STREAM_SPOT.games) {
+  const top = [...freeAgents].sort((a, b) => b.value - a.value).slice(0, STREAM_SPOT.players);
+  if (top.length === 0)
+    return like;
+  const mean = (f) => top.reduce((s, e) => s + f(e), 0) / top.length;
+  const averages = {};
+  for (const k of Object.keys(top[0].averages))
+    if (top.every((e) => typeof e.averages[k] === "number"))
+      averages[k] = mean((e) => e.averages[k]);
+  if (averages.fgm !== undefined && averages.fga > 0)
+    averages.fg_pct = averages.fgm / averages.fga;
+  if (averages.ftm !== undefined && averages.fta > 0)
+    averages.ft_pct = averages.ftm / averages.fta;
+  const base = top.every((e) => e.base) ? Object.fromEntries(Object.keys(top[0].base).map((k) => [k, mean((e) => e.base[k] ?? 0)])) : undefined;
+  const avg = { ...like, id: -1, name: "Open roster spot (streaming)", value: mean((e) => e.value), averages, ...base ? { base } : {} };
+  delete avg.avail;
+  return games === 1 ? avg : scaleEntry(avg, games);
+}
+function poolFreeAgents(pool, rostered, named) {
+  return pool.slice(rostered).filter((e) => !named.has(e.id)).slice(0, STREAM_SPOT.players * 4);
+}
+function scaleEntry(e, k) {
+  const a = e.averages;
+  const s = (x) => x === undefined ? undefined : x * k;
+  const averages = {
+    ...a,
+    pts: a.pts * k,
+    reb: a.reb * k,
+    ast: a.ast * k,
+    stl: a.stl * k,
+    blk: a.blk * k,
+    fg3m: a.fg3m * k,
+    turnovers: a.turnovers * k,
+    fga: a.fga * k,
+    fta: a.fta * k,
+    ...a.fgm !== undefined ? { fgm: s(a.fgm) } : {},
+    ...a.ftm !== undefined ? { ftm: s(a.ftm) } : {},
+    ...a.oreb !== undefined ? { oreb: s(a.oreb) } : {},
+    ...a.dreb !== undefined ? { dreb: s(a.dreb) } : {},
+    ...a.pf !== undefined ? { pf: s(a.pf) } : {},
+    ...a.fg3a !== undefined ? { fg3a: s(a.fg3a) } : {},
+    ...a.dd_rate !== undefined ? { dd_rate: s(a.dd_rate) } : {},
+    ...a.td_rate !== undefined ? { td_rate: s(a.td_rate) } : {},
+    ...a.min !== undefined ? { min: s(a.min) } : {}
+  };
+  const base = e.base ? Object.fromEntries(Object.entries(e.base).map(([key, v]) => [key, v * k])) : undefined;
+  return { ...e, averages, ...base ? { base } : {} };
+}
+
 // src/availability.ts
 var DEFAULT_RAMP = { games: 3, share: 0.8 };
 var DAY = 86400000;
@@ -914,7 +1595,7 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period
   if (t === "PROBABLE")
     return { flag: "Probable: counted as playing (status as read from the league page)" };
   if (t === "DOUBTFUL")
-    return { flag: "Doubtful: counted as playing, which is generous (Yahoo lists him doubtful); his games are not reduced yet (issue #191)" };
+    return { flag: `Doubtful (Yahoo): counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of his output, your assumption: a doubtful player rarely plays (issue #197)` };
   if (outForSeason(tag) && !returnDate)
     return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
@@ -999,7 +1680,8 @@ function resolveSide(list, label, side, ctx) {
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
     const out = outAsk && !scen ? { out: { answer: outAsk, ...r.return_date ? { return_date: r.return_date } : {} } } : {};
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {}, ...out });
+    const doubtful = r.status !== "IL" && !scen && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL";
+    rows.push({ entry: doubtful ? { ...scaleEntry(e, DOUBTFUL_SHARE), value: e.value * DOUBTFUL_SHARE } : e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...scen ? { scenario: scen } : {}, ...back ? { back } : {}, ...out });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);
@@ -1765,538 +2447,6 @@ function renderTradeCard(card) {
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${TRADE_CSS}</style>${html}${notes}</div>`;
 }
 
-// src/scoring.ts
-var FV_WEIGHTS = {
-  PTS: 1,
-  REB: 1,
-  AST: 1,
-  "3PM": 0.9,
-  BLK: 0.9,
-  STL: 0.7,
-  "FG%": 0.7,
-  "FT%": 0.7,
-  TO: 0.7
-};
-var squashZ = (z) => z > 1 ? 1 + Math.log(z) : z;
-var fvWeight = (code) => FV_WEIGHTS[code] ?? 1;
-function fantasyValueOf(z) {
-  let t = 0;
-  for (const c of CATEGORIES)
-    t += FV_WEIGHTS[c] * z[c];
-  return t + 0;
-}
-function minusOne(contrib) {
-  if (contrib.length === 0)
-    return 0;
-  return contrib.reduce((s, x) => s + x, 0) - Math.min(...contrib) + 0;
-}
-
-// src/lucktable.ts
-var LUCK_STATS = ["minutes", "fgm", "fga", "ftm", "fta", "fg3m", "fg3a", "oreb", "dreb", "ast", "stl", "blk", "turnovers", "pf"];
-var BASE_LUCK_SHARE = { minutes: 0.0425, fgm: 0.0819, fga: 0.0653, ftm: 0.1633, fta: 0.1523, fg3m: 0.1442, fg3a: 0.0914, oreb: 0.1657, dreb: 0.0987, ast: 0.1088, stl: 0.1749, blk: 0.2295, turnovers: 0.1344, pf: 0.1195 };
-var BASE_LUCK_CORRELATION = [
-  [1, 0.514, 0.622, 0.25, 0.259, 0.325, 0.459, 0.251, 0.47, 0.354, 0.202, 0.19, 0.255, 0.196],
-  [0.514, 1, 0.791, 0.199, 0.204, 0.552, 0.458, 0.2, 0.245, 0.211, 0.105, 0.112, 0.103, 0.065],
-  [0.622, 0.791, 1, 0.236, 0.239, 0.417, 0.648, 0.283, 0.306, 0.232, 0.155, 0.13, 0.167, 0.062],
-  [0.25, 0.199, 0.236, 1, 0.951, 0.044, 0.121, 0.091, 0.106, 0.062, 0.033, 0.045, 0.145, 0.219],
-  [0.259, 0.204, 0.239, 0.951, 1, 0.038, 0.113, 0.103, 0.124, 0.043, 0.037, 0.042, 0.155, 0.219],
-  [0.325, 0.552, 0.417, 0.044, 0.038, 1, 0.717, 0.02, 0.121, 0.116, 0.028, 0.048, 0.08, 0.044],
-  [0.459, 0.458, 0.648, 0.121, 0.113, 0.717, 1, 0.062, 0.174, 0.141, 0.096, 0.079, 0.119, 0.055],
-  [0.251, 0.2, 0.283, 0.091, 0.103, 0.02, 0.062, 1, 0.156, 0.057, 0.083, 0.041, 0.12, 0.07],
-  [0.47, 0.245, 0.306, 0.106, 0.124, 0.121, 0.174, 0.156, 1, 0.255, 0.078, 0.179, 0.15, 0.029],
-  [0.354, 0.211, 0.232, 0.062, 0.043, 0.116, 0.141, 0.057, 0.255, 1, 0.084, 0.103, 0.102, -0.013],
-  [0.202, 0.105, 0.155, 0.033, 0.037, 0.028, 0.096, 0.083, 0.078, 0.084, 1, 0.072, 0.102, 0.072],
-  [0.19, 0.112, 0.13, 0.045, 0.042, 0.048, 0.079, 0.041, 0.179, 0.103, 0.072, 1, 0.022, 0.02],
-  [0.255, 0.103, 0.167, 0.145, 0.155, 0.08, 0.119, 0.12, 0.15, 0.102, 0.102, 0.022, 1, 0.2],
-  [0.196, 0.065, 0.062, 0.219, 0.219, 0.044, 0.055, 0.07, 0.029, -0.013, 0.072, 0.02, 0.2, 1]
-];
-
-// src/anycat.ts
-var ZERO = () => ({
-  minutes: 0,
-  fgm: 0,
-  fga: 0,
-  ftm: 0,
-  fta: 0,
-  fg3m: 0,
-  fg3a: 0,
-  oreb: 0,
-  dreb: 0,
-  ast: 0,
-  stl: 0,
-  blk: 0,
-  turnovers: 0,
-  pf: 0,
-  dd: 0,
-  td: 0
-});
-var BASE_KEYS = Object.keys(ZERO());
-var zeroBase = ZERO;
-var def = (code, label, num, extra = {}) => ({ code, label, num, ...extra });
-var REGISTRY = [
-  def("MIN", "Minutes played", { minutes: 1 }),
-  def("FGM", "Field goals made", { fgm: 1 }),
-  def("FGA", "Field goals attempted", { fga: 1 }),
-  def("FG%", "Field goal percentage", { fgm: 1 }, { den: { fga: 1 } }),
-  def("FTM", "Free throws made", { ftm: 1 }),
-  def("FTA", "Free throws attempted", { fta: 1 }),
-  def("FT%", "Free throw percentage", { ftm: 1 }, { den: { fta: 1 } }),
-  def("3PM", "3-pointers made", { fg3m: 1 }),
-  def("3PA", "3-pointers attempted", { fg3a: 1 }),
-  def("3P%", "3-point percentage", { fg3m: 1 }, { den: { fg3a: 1 } }),
-  def("PTS", "Points", { fgm: 2, fg3m: 1, ftm: 1 }),
-  def("REB", "Rebounds", { oreb: 1, dreb: 1 }),
-  def("OREB", "Offensive rebounds", { oreb: 1 }),
-  def("DREB", "Defensive rebounds", { dreb: 1 }),
-  def("AST", "Assists", { ast: 1 }),
-  def("STL", "Steals", { stl: 1 }),
-  def("BLK", "Blocks", { blk: 1 }),
-  def("TO", "Turnovers", { turnovers: 1 }, { lower: true }),
-  def("PF", "Personal fouls", { pf: 1 }, { lower: true }),
-  def("A/T", "Assist to turnover ratio", { ast: 1 }, { den: { turnovers: 1 } }),
-  def("DD", "Double-doubles", { dd: 1 }),
-  def("TD", "Triple-doubles", { td: 1 })
-];
-var BY_CODE = new Map(REGISTRY.map((d) => [d.code, d]));
-var SUPPORTED_CATEGORIES = REGISTRY.map((d) => d.code);
-var ALIASES = {};
-var alias = (code, ...names) => {
-  for (const n of [code, ...names])
-    ALIASES[norm2(n)] = code;
-};
-function norm2(s) {
-  return s.toUpperCase().replace(/[^A-Z0-9%/]/g, "");
-}
-alias("MIN", "Minutes", "Minutes Played");
-alias("FGM", "Field Goals Made", "FG Made");
-alias("FGA", "Field Goals Attempted", "FG Attempted");
-alias("FG%", "Field Goal Percentage", "FG Pct");
-alias("FTM", "Free Throws Made");
-alias("FTA", "Free Throws Attempted");
-alias("FT%", "Free Throw Percentage", "FT Pct");
-alias("3PM", "3PTM", "3PT", "3-point Shots Made", "3-Pointers Made", "Three Pointers Made", "Threes", "3PTS");
-alias("3PA", "3PTA", "3-point Shots Attempted", "3-Pointers Attempted");
-alias("3P%", "3PT%", "3-point Percentage", "3-Point Field Goal Percentage");
-alias("PTS", "Points", "Points Scored");
-alias("REB", "Rebounds", "Total Rebounds");
-alias("OREB", "Offensive Rebounds");
-alias("DREB", "Defensive Rebounds");
-alias("AST", "Assists");
-alias("STL", "ST", "Steals");
-alias("BLK", "BS", "Blocks", "Blocked Shots");
-alias("TO", "TOV", "Turnovers");
-alias("PF", "Fouls", "Personal Fouls");
-alias("A/T", "AST/TO", "Assist/Turnover Ratio", "Assist to Turnover Ratio");
-alias("DD", "Double Doubles", "Double-Doubles", "Double Double");
-alias("TD", "Triple Doubles", "Triple-Doubles", "Triple Double");
-function parseCategories(names) {
-  const unknown = [];
-  const out = [];
-  for (const n of names) {
-    const code = ALIASES[norm2(n)];
-    if (!code)
-      unknown.push(n);
-    else if (!out.includes(code))
-      out.push(code);
-  }
-  if (unknown.length)
-    throw new Error(`unsupported categories: ${unknown.join(", ")}. Supported: ${SUPPORTED_CATEGORIES.join(" ")}`);
-  if (out.length < 2)
-    throw new Error("a league needs at least 2 categories");
-  return out;
-}
-var STANDARD_NINE = ["PTS", "REB", "AST", "STL", "BLK", "3PM", "FG%", "FT%", "TO"];
-var isStandardNine = (codes) => codes.length === 9 && STANDARD_NINE.every((c) => codes.includes(c));
-var linCache = new WeakMap;
-var compileLin = (c) => {
-  let x = linCache.get(c);
-  if (!x) {
-    const keys = Object.keys(c);
-    linCache.set(c, x = { keys, ws: keys.map((k) => c[k]) });
-  }
-  return x;
-};
-var linC = (c, t) => {
-  let s = 0;
-  for (let i = 0;i < c.keys.length; i++)
-    s += c.ws[i] * t[c.keys[i]];
-  return s;
-};
-var lin = (c, t) => linC(compileLin(c), t);
-var compileDef = (d) => ({ code: d.code, lower: Boolean(d.lower), num: compileLin(d.num), ...d.den ? { den: compileLin(d.den) } : {} });
-var valueC = (d, t) => {
-  const n = linC(d.num, t);
-  if (!d.den)
-    return n;
-  const m = linC(d.den, t);
-  return m > 0 ? n / m : 0;
-};
-var defOf = (code) => {
-  const d = BY_CODE.get(code);
-  if (!d)
-    throw new Error(`unknown category ${code}`);
-  return d;
-};
-var categoryDefinition = (code) => defOf(code);
-var isLowerCategory = (code) => Boolean(defOf(code).lower);
-function categoryValue(code, t) {
-  const d = defOf(code);
-  const n = lin(d.num, t);
-  if (!d.den)
-    return n;
-  const m = lin(d.den, t);
-  return m > 0 ? n / m : 0;
-}
-function categoryParts(code, t) {
-  const d = defOf(code);
-  return d.den ? { num: lin(d.num, t), den: lin(d.den, t) } : { num: lin(d.num, t) };
-}
-function ratioKeys(code) {
-  const d = defOf(code);
-  if (!d.den)
-    return null;
-  const n = Object.keys(d.num), m = Object.keys(d.den);
-  return n.length === 1 && m.length === 1 ? { num: n[0], den: m[0] } : null;
-}
-var categoryCode = (name) => ALIASES[norm2(name)];
-function neededStats(codes) {
-  const s = new Set;
-  for (const c of codes) {
-    const d = defOf(c);
-    for (const k of Object.keys(d.num))
-      s.add(k);
-    for (const k of Object.keys(d.den ?? {}))
-      s.add(k);
-  }
-  return [...s];
-}
-function baseOf(a, needed) {
-  const b = ZERO();
-  const get = {
-    minutes: a.min,
-    fgm: a.fgm ?? a.fga * a.fg_pct,
-    fga: a.fga,
-    ftm: a.ftm ?? a.fta * a.ft_pct,
-    fta: a.fta,
-    fg3m: a.fg3m,
-    fg3a: a.fg3a,
-    oreb: a.oreb,
-    dreb: a.dreb,
-    ast: a.ast,
-    stl: a.stl,
-    blk: a.blk,
-    turnovers: a.turnovers,
-    pf: a.pf,
-    dd: a.dd_rate,
-    td: a.td_rate
-  };
-  for (const k of BASE_KEYS) {
-    const v = get[k];
-    if (v === undefined && needed.includes(k))
-      throw new Error(`the data file has no ${k} yet (needed for this league's categories)`);
-    b[k] = v ?? 0;
-  }
-  return b;
-}
-var avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
-var stdOf = (xs, m) => Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / xs.length) || 1;
-function buildAnyBaseline(pool, codes, poolSize) {
-  const top = [...pool].sort((a, b) => b.gp * b.mpg - a.gp * a.mpg).slice(0, poolSize);
-  if (top.length === 0)
-    throw new Error("buildAnyBaseline: no players");
-  const out = {};
-  for (const c of codes) {
-    const d = defOf(c);
-    if (!d.den) {
-      const xs = top.map((p) => lin(d.num, p.base)), m = avg(xs);
-      out[c] = { mean: m, std: stdOf(xs, m) };
-    } else {
-      const num = top.reduce((s, p) => s + lin(d.num, p.base), 0), den = top.reduce((s, p) => s + lin(d.den, p.base), 0);
-      const r = den > 0 ? num / den : 0;
-      const imp = top.map((p) => lin(d.num, p.base) - r * lin(d.den, p.base));
-      out[c] = { mean: 0, std: stdOf(imp, avg(imp)), ratio: r };
-    }
-  }
-  return out;
-}
-function anyValue(base, codes, bl) {
-  let v = 0;
-  for (const c of codes) {
-    const d = defOf(c), b = bl[c];
-    const z = d.den ? (lin(d.num, base) - b.ratio * lin(d.den, base)) / b.std : (lin(d.num, base) - b.mean) / b.std;
-    v += fvWeight(c) * (d.lower ? -z : z);
-  }
-  return v;
-}
-function chances(p, games, into) {
-  if (!(p > 0) || !(games > 0))
-    return;
-  const n = Math.floor(games), frac = games - n;
-  for (let i = 0;i < n; i++)
-    into.push(p);
-  if (frac > 0.000000001)
-    into.push(p * frac);
-}
-function anyTotals(players, slots) {
-  const lineup = pickLineup(players, slots);
-  const t = ZERO();
-  const ddGames = [], tdGames = [];
-  for (const p of lineup) {
-    for (const k of BASE_KEYS)
-      t[k] += p.base[k] * p.games;
-    chances(p.base.dd, p.games, ddGames);
-    chances(p.base.td, p.games, tdGames);
-  }
-  return { t, ddGames, tdGames };
-}
-function plusAny(a, b) {
-  const t = ZERO();
-  for (const key of BASE_KEYS)
-    t[key] = a.t[key] + b.t[key];
-  return { t, ddGames: [...a.ddGames, ...b.ddGames], tdGames: [...a.tdGames, ...b.tdGames] };
-}
-function scaledAny(a, k) {
-  const t = ZERO();
-  for (const key of BASE_KEYS)
-    t[key] = a.t[key] * k;
-  return { t, ddGames: a.ddGames.map((p) => p * k), tdGames: a.tdGames.map((p) => p * k) };
-}
-function gaussianFrom(rand) {
-  let spare = null;
-  return () => {
-    if (spare !== null) {
-      const s = spare;
-      spare = null;
-      return s;
-    }
-    let u = 0;
-    while (u === 0)
-      u = rand();
-    const v = rand(), r = Math.sqrt(-2 * Math.log(u));
-    spare = r * Math.sin(2 * Math.PI * v);
-    return r * Math.cos(2 * Math.PI * v);
-  };
-}
-function choleskyOf(m) {
-  const n = m.length;
-  const L = Array.from({ length: n }, () => Array(n).fill(0));
-  for (let i = 0;i < n; i++)
-    for (let j = 0;j <= i; j++) {
-      let s = m[i][j];
-      for (let k = 0;k < j; k++)
-        s -= L[i][k] * L[j][k];
-      if (i === j) {
-        if (s <= 0)
-          throw new Error("BASE_LUCK_CORRELATION is not positive definite");
-        L[i][j] = Math.sqrt(s);
-      } else
-        L[i][j] = s / L[j][j];
-    }
-  return L;
-}
-var LUCK_CHOL = choleskyOf(BASE_LUCK_CORRELATION);
-var Z_BUF = Array(LUCK_STATS.length).fill(0);
-function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
-  const t = { ...a.t };
-  if (luck) {
-    const n = LUCK_STATS.length, z = Z_BUF;
-    for (let i = 0;i < n; i++)
-      z[i] = g();
-    for (let i = 0;i < n; i++) {
-      const row = LUCK_CHOL[i], k = LUCK_STATS[i];
-      let c = 0;
-      for (let j = 0;j < row.length; j++)
-        c = c + row[j] * z[j];
-      t[k] = Math.max(0, t[k] * (1 + BASE_LUCK_SHARE[k] * scale * c));
-    }
-    if (needDD) {
-      let n = 0;
-      for (const p of a.ddGames)
-        if (rand() < p)
-          n++;
-      t.dd = n;
-    }
-    if (needTD) {
-      let n = 0;
-      for (const p of a.tdGames)
-        if (rand() < p)
-          n++;
-      t.td = n;
-    }
-  }
-  if (extra)
-    for (const k of BASE_KEYS)
-      t[k] += extra[k];
-  return t;
-}
-function simulateAny(me, opponents, codes, opts = {}) {
-  if (opponents.length === 0)
-    throw new Error("simulateAny: no opponents");
-  const weeks = opts.weeks ?? DEFAULT_WEEKS;
-  const luck = opts.luck ?? true;
-  const rand = mulberry32(opts.seed ?? 1);
-  const g = gaussianFrom(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
-  const needDD = codes.includes("DD"), needTD = codes.includes("TD");
-  const defs = codes.map((c) => compileDef(defOf(c)));
-  const wins = Array(codes.length).fill(0), ties = Array(codes.length).fill(0);
-  const dist = Array(codes.length + 1).fill(0);
-  let win = 0, tie = 0, puntWin = 0;
-  const punted = codes.map((c) => Boolean(opts.punt?.includes(c)));
-  const each = opts.eachCategory ? new EachTally(opts.eachCategory.tieValue) : undefined;
-  const side = (a, s) => s ? anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD, s.banked) : anyOutcome(a, luck, g, rand, scale, needDD, needTD);
-  for (let w = 0;w < weeks; w++) {
-    const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)];
-    const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
-    let won = 0, lost = 0, pWon = 0, pLost = 0;
-    for (let i = 0;i < defs.length; i++) {
-      const d = defs[i];
-      let x = valueC(d, a), y = valueC(d, b);
-      if (each && !d.den) {
-        x = Math.round(x);
-        y = Math.round(y);
-      }
-      const better = d.lower ? x < y : x > y, worse = d.lower ? x > y : x < y;
-      if (better) {
-        wins[i]++;
-        won++;
-      } else if (worse)
-        lost++;
-      else
-        ties[i]++;
-      if (punted[i])
-        pLost++;
-      else if (better)
-        pWon++;
-      else if (worse)
-        pLost++;
-    }
-    dist[won]++;
-    each?.add(won, lost, defs.length - won - lost);
-    if (won > lost)
-      win++;
-    else if (won === lost)
-      tie++;
-    if (pWon > pLost)
-      puntWin++;
-  }
-  return {
-    weeks,
-    categories: Object.fromEntries(codes.map((c, i) => [c, wins[i] / weeks])),
-    categoryTies: Object.fromEntries(codes.map((c, i) => [c, ties[i] / weeks])),
-    weekWin: win / weeks,
-    weekTie: tie / weeks,
-    weekLoss: (weeks - win - tie) / weeks,
-    distribution: dist.map((x) => x / weeks),
-    ...opts.punt ? { puntWeekWin: puntWin / weeks } : {},
-    ...each ? { each: each.result() } : {}
-  };
-}
-var MISSED = {};
-for (const [att, made, ...names] of [["FGA", "FGM", "Field goals missed", "Missed field goals", "FG missed", "FGMISS"], ["FTA", "FTM", "Free throws missed", "Missed free throws", "FT missed", "FTMISS"], ["3PA", "3PM", "3-pointers missed", "Missed 3-pointers", "3P missed", "3PMISS"]])
-  for (const n of names)
-    MISSED[norm2(n)] = { att, made };
-var UNTRACKED = new Set(["technical fouls", "flagrant fouls", "ejections", "quadruple doubles", "quadruple-doubles", "technical foul", "flagrant foul", "ejection", "quad doubles", "quad-doubles"].map((n) => norm2(n)));
-var untrackedScoring = (raw) => Object.keys(raw).filter((n) => UNTRACKED.has(norm2(n)));
-function parseWeights(raw) {
-  const unknown = [], ratios = [];
-  const out = {};
-  for (const [name, w] of Object.entries(raw)) {
-    if (!Number.isFinite(w))
-      throw new Error(`scoring weight for ${name} must be a number`);
-    if (UNTRACKED.has(norm2(name)))
-      continue;
-    const missed = MISSED[norm2(name)];
-    if (missed) {
-      out[missed.att] = (out[missed.att] ?? 0) + w;
-      out[missed.made] = (out[missed.made] ?? 0) - w;
-      continue;
-    }
-    const code = ALIASES[norm2(name)];
-    if (!code) {
-      unknown.push(name);
-      continue;
-    }
-    if (BY_CODE.get(code).den) {
-      ratios.push(name);
-      continue;
-    }
-    out[code] = (out[code] ?? 0) + w;
-  }
-  if (unknown.length)
-    throw new Error(`unsupported scoring stats: ${unknown.join(", ")}. Supported: ${SUPPORTED_CATEGORIES.join(" ")}`);
-  if (ratios.length)
-    throw new Error(`a points league cannot weight a percentage or ratio (${ratios.join(", ")}): weight the made and attempted counts instead`);
-  if (!Object.values(out).some((w) => w !== 0))
-    throw new Error("scoring needs at least one stat with a weight other than 0");
-  return out;
-}
-function pointsOf(w, t) {
-  let s = 0;
-  for (const c of Object.keys(w))
-    s += w[c] * categoryValue(c, t);
-  return s;
-}
-function simulatePoints(me, opponents, w, opts = {}) {
-  if (opponents.length === 0)
-    throw new Error("simulatePoints: no opponents");
-  const weeks = opts.weeks ?? DEFAULT_WEEKS;
-  const luck = opts.luck ?? true;
-  const rand = mulberry32(opts.seed ?? 1);
-  const g = gaussianFrom(rand);
-  const scale = luckScale(opts.slots ?? LUCK_REFERENCE_SLOTS) * periodLuck(opts.periodWeeks ?? 1);
-  const terms = Object.keys(w).map((c) => ({ w: w[c], d: compileDef(defOf(c)) }));
-  const pts = (t) => {
-    let s = 0;
-    for (const x of terms)
-      s += x.w * valueC(x.d, t);
-    return s;
-  };
-  const needDD = (w.DD ?? 0) !== 0, needTD = (w.TD ?? 0) !== 0;
-  const side = (a, s) => s ? s.banked + pts(anyOutcome(s.remaining, luck && s.share > 0, g, rand, s.share > 0 ? scale / Math.sqrt(s.share) : scale, needDD, needTD)) : pts(anyOutcome(a, luck, g, rand, scale, needDD, needTD));
-  let win = 0, tie = 0, sumMe = 0, sumOpp = 0;
-  for (let k = 0;k < weeks; k++) {
-    const opp = opponents[opponents.length === 1 ? 0 : Math.floor(rand() * opponents.length)];
-    const a = side(me, opts.progress?.me), b = side(opp, opts.progress?.opponent);
-    sumMe += a;
-    sumOpp += b;
-    if (a > b)
-      win++;
-    else if (a === b)
-      tie++;
-  }
-  return { weeks, weekWin: win / weeks, weekTie: tie / weeks, weekLoss: (weeks - win - tie) / weeks, expectedMe: sumMe / weeks, expectedOpponent: sumOpp / weeks };
-}
-function typicalAnyOpponents(players, settings, slots, gamesFor, opts = {}) {
-  const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
-  const out = [];
-  const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
-    for (const r of league) {
-      if (!day) {
-        out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots));
-        continue;
-      }
-      const t = ZERO(), d = ZERO(), ddGames = [], tdGames = [];
-      day(r, (list) => {
-        for (const k of BASE_KEYS)
-          d[k] = 0;
-        for (const { p, g } of list) {
-          for (const k of BASE_KEYS)
-            d[k] += p.base[k] * g;
-          if (wantDD)
-            chances(p.base.dd, g, ddGames);
-          if (wantTD)
-            chances(p.base.td, g, tdGames);
-        }
-        for (const k of BASE_KEYS)
-          t[k] = t[k] + d[k];
-      });
-      out.push({ t, ddGames, tdGames });
-    }
-  return out;
-}
-
 // src/catstatus.ts
 var DECIDED_CUTOFF = 0.01;
 var DECIDED_MIN_SHARE_PLAYED = 0.35;
@@ -2891,155 +3041,6 @@ function leagueBaseline(snapshot, poolSize, reference = snapshot.reference_seaso
   if (weightCurrent > 0)
     baseline = blendBaselines(baseline, buildBaseline(currentPool, poolSize), weightCurrent);
   return { baseline, pool, reference, currentSeason, currentPool, teamGames, weightCurrent };
-}
-
-// src/pool.ts
-var PER_CATEGORY = 15;
-var PER_TARGET = 20;
-var FALLBACK = 5;
-var POOL_CAP = 60;
-var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
-var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
-var nameKey = (n) => nameTokens(n).join(" ");
-var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
-var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
-function parseTargets(targets, codes) {
-  if (targets === undefined || targets === null)
-    return;
-  if (!Array.isArray(targets) || targets.some((x) => typeof x !== "string"))
-    throw new Error('targets must be a list of category names, for example ["AST", "3PM"]');
-  const bad = targets.filter((t) => !categoryCode(t) || !codes.includes(categoryCode(t)));
-  if (bad.length)
-    throw new Error(`targets: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not one of this league's categories (${codes.join(" ")}).`);
-  return [...new Set(targets.map((t) => categoryCode(t)))];
-}
-function buildPool(lists, o) {
-  if (!Array.isArray(lists) || lists.length === 0)
-    throw new Error("candidate_lists must list at least one sorted free-agent list");
-  const targets = new Set(o.targets ?? []);
-  const kinds = lists.map((l) => {
-    if (typeof l?.by !== "string" || !Array.isArray(l.players))
-      throw new Error('each candidate list needs "by" (what it is sorted by) and "players"');
-    const code = isFallback(l.by) ? undefined : categoryCode(l.by);
-    return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
-  });
-  const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
-  const seen = new Map;
-  let read = 0, pos = 0;
-  order.forEach((k) => {
-    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
-    k.l.players.slice(0, take).forEach((c, i) => {
-      read++;
-      const key = nameKey(c.name ?? "");
-      if (!key)
-        return;
-      const round = k.l.asked ? -1 : k.target ? Math.floor(i / 2) : i;
-      const had = seen.get(key);
-      if (!had || round < had.round)
-        seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
-    });
-  });
-  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
-  const kept = [];
-  for (const x of seen.values()) {
-    if (taggedOut(x.c.injury)) {
-      dropped.tagged_out++;
-      continue;
-    }
-    if (o.exclude?.has(nameKey(x.c.name))) {
-      dropped.excluded++;
-      continue;
-    }
-    const g = o.games?.(x.c);
-    if (g !== undefined && g <= 0) {
-      dropped.no_games_left++;
-      continue;
-    }
-    kept.push({ ...x, g: g ?? 0 });
-  }
-  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
-  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
-  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
-  const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
-}
-var DOUBTFUL_SHARE = 0.5;
-function resolveAvailability(a, players) {
-  const out = { exclude: new Set, excludeKeys: new Set, doubtful: new Set, notes: [] };
-  if (!a)
-    return out;
-  for (const [k, list] of [["exclude", a.exclude], ["doubtful", a.doubtful]]) {
-    if (list === undefined)
-      continue;
-    if (!Array.isArray(list) || list.some((x) => typeof x !== "string"))
-      throw new Error(`availability.${k} must be a list of player names`);
-    for (const n of list) {
-      const hit = resolvePlayer(n, players);
-      if (k === "exclude")
-        out.excludeKeys.add(nameKey(n));
-      if (hit.status !== "matched") {
-        out.notes.push(`availability.${k}: "${n}" ${hit.status === "ambiguous" ? "could be more than one player" : "was not found"}${k === "exclude" ? "; left out by name only" : "; not applied"}.`);
-        continue;
-      }
-      out[k].add(hit.player.id);
-      if (k === "exclude")
-        out.excludeKeys.add(nameKey(hit.player.name));
-    }
-  }
-  if (a.exclude?.length)
-    out.notes.push(`Left out of every pickup list because you said they are not playing: ${a.exclude.join(", ")}.`);
-  if (a.doubtful?.length)
-    out.notes.push(`Counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of their games because you said they are doubtful (your assumption): ${a.doubtful.join(", ")}.`);
-  return out;
-}
-var STREAM_SPOT = { players: 5, games: 1.33 };
-function streamingSpot(freeAgents, like, games = STREAM_SPOT.games) {
-  const top = [...freeAgents].sort((a, b) => b.value - a.value).slice(0, STREAM_SPOT.players);
-  if (top.length === 0)
-    return like;
-  const mean = (f) => top.reduce((s, e) => s + f(e), 0) / top.length;
-  const averages = {};
-  for (const k of Object.keys(top[0].averages))
-    if (top.every((e) => typeof e.averages[k] === "number"))
-      averages[k] = mean((e) => e.averages[k]);
-  if (averages.fgm !== undefined && averages.fga > 0)
-    averages.fg_pct = averages.fgm / averages.fga;
-  if (averages.ftm !== undefined && averages.fta > 0)
-    averages.ft_pct = averages.ftm / averages.fta;
-  const base = top.every((e) => e.base) ? Object.fromEntries(Object.keys(top[0].base).map((k) => [k, mean((e) => e.base[k] ?? 0)])) : undefined;
-  const avg = { ...like, id: -1, name: "Open roster spot (streaming)", value: mean((e) => e.value), averages, ...base ? { base } : {} };
-  delete avg.avail;
-  return games === 1 ? avg : scaleEntry(avg, games);
-}
-function poolFreeAgents(pool, rostered, named) {
-  return pool.slice(rostered).filter((e) => !named.has(e.id)).slice(0, STREAM_SPOT.players * 4);
-}
-function scaleEntry(e, k) {
-  const a = e.averages;
-  const s = (x) => x === undefined ? undefined : x * k;
-  const averages = {
-    ...a,
-    pts: a.pts * k,
-    reb: a.reb * k,
-    ast: a.ast * k,
-    stl: a.stl * k,
-    blk: a.blk * k,
-    fg3m: a.fg3m * k,
-    turnovers: a.turnovers * k,
-    fga: a.fga * k,
-    fta: a.fta * k,
-    ...a.fgm !== undefined ? { fgm: s(a.fgm) } : {},
-    ...a.ftm !== undefined ? { ftm: s(a.ftm) } : {},
-    ...a.oreb !== undefined ? { oreb: s(a.oreb) } : {},
-    ...a.dreb !== undefined ? { dreb: s(a.dreb) } : {},
-    ...a.pf !== undefined ? { pf: s(a.pf) } : {},
-    ...a.fg3a !== undefined ? { fg3a: s(a.fg3a) } : {},
-    ...a.dd_rate !== undefined ? { dd_rate: s(a.dd_rate) } : {},
-    ...a.td_rate !== undefined ? { td_rate: s(a.td_rate) } : {},
-    ...a.min !== undefined ? { min: s(a.min) } : {}
-  };
-  const base = e.base ? Object.fromEntries(Object.entries(e.base).map(([key, v]) => [key, v * k])) : undefined;
-  return { ...e, averages, ...base ? { base } : {} };
 }
 
 // src/card-lineup.ts
@@ -8865,7 +8866,8 @@ function resolveList(list, snapshot, estimated, names, suffix = "", ctx) {
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`))
             ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
-        out.push(positions || avail || il ? { ...e, ...positions ? { positions } : {}, ...avail ? { avail } : {}, ...il ? { il: true } : {} } : e);
+        const built = positions || avail || il ? { ...e, ...positions ? { positions } : {}, ...avail ? { avail } : {}, ...il ? { il: true } : {} } : e;
+        out.push(!il && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL" ? scaleEntry(built, DOUBTFUL_SHARE) : built);
       }
     } else
       names.push(unmatchedName(r.name + suffix, hit));
