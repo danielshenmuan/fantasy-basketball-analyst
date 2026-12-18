@@ -31,7 +31,7 @@ describe("#52 horizon text", () => {
     expect(a).not.toContain("Averaged over");
     const line = o.assumptions.find((x) => x.startsWith("Two horizons"))!;
     // Issue #225: per week, from the week after as_of.
-    expect(line).toContain(`per week over the rest of the regular season (${o.weeks_used.length} week(s), ${shortDate(o.horizon_span!.start)} to ${shortDate(o.horizon_span!.end)})`);
+    expect(line).toContain(`per week over the rest of the regular season (${o.weeks_used.length} matchup(s), ${shortDate(o.horizon_span!.start)} to ${shortDate(o.horizon_span!.end)})`);
     expect(line).toContain(`\`next_weeks\` covers the next ${o.next_weeks!.weeks_used.length} week(s) starting ${o.next_weeks!.weeks_used[0]}`);
   });
   test("next weeks only: the 'Averaged over' line stays as it was", () => {
