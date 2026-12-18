@@ -548,7 +548,7 @@ function simulateWeeks(me, opponents, opts = {}) {
 function typicalOpponents(players, settings, slots, gamesFor, opts = {}) {
   const out = [];
   const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalOpponents"))
+  for (const league of opts.rosters ? [opts.rosters] : draftLeagues(players, settings, opts, "typicalOpponents"))
     for (const r of league) {
       if (!day) {
         out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots));
@@ -1434,7 +1434,7 @@ function typicalAnyOpponents(players, settings, slots, gamesFor, opts = {}) {
   const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
   const out = [];
   const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
+  for (const league of opts.rosters ? [opts.rosters] : draftLeagues(players, settings, opts, "typicalAnyOpponents"))
     for (const r of league) {
       if (!day) {
         out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots));
@@ -6272,19 +6272,20 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const scheduled = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list)).slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
+  const real = leaguemateRosters(input, estimated, snapshot);
   const mk = (start, games, p) => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
     const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team);
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {} }), ...daily ? { daily } : {} };
+    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {}, ...real ? { rosters: real } : {} }), ...daily ? { daily } : {} };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((x) => mk(x.start, x.games, x)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const x of scheduled)
     if (x.tbd_slots)
       assumptions.push(`WARNING: ${x.tbd_slots} game slot(s) in the ${x.weeks !== 1 ? `matchup period ${x.start} to ${x.end}` : `week of ${x.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${x.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
-  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance (more categories won than lost) against typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts on this league's categories, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
+  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance (more categories won than lost) ${opponentsText(real?.length, `${weeks[0].opponents.length} teams from simulated ${teams}-team drafts on this league's categories, positions ignored for them`)}, ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
   periodsNote(assumptions, scheduled);
   if (useDaily)
     dailyWording(assumptions, slots, slotList);
@@ -9545,6 +9546,24 @@ function openSpotValue(input, snapshot, pool, estimated) {
     waiver: streamingSpot(fas, replacement, 1)
   };
 }
+function leaguemateRosters(input, estimated, snapshot) {
+  const out = [];
+  for (const t of input.league_rosters ?? []) {
+    const r = [];
+    for (const p of t.roster) {
+      if (p.status === "IL" || outForSeason(p.injury) && !p.return_date)
+        continue;
+      const h = resolvePlayer(p.name, snapshot.players);
+      const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
+      if (e)
+        r.push(e);
+    }
+    if (r.length)
+      out.push(r);
+  }
+  return out.length ? out : undefined;
+}
+var opponentsText = (real, typical) => real ? `against your ${real} leaguemates' real rosters (each week's opponent one of them, equally likely; positions ignored for them)` : `against typical opponents (${typical})`;
 function moveSetup(input, common, snapshot, reference, currentSeason, baseline, basisHorizon) {
   const { teams, roster_spots } = input.league;
   const { slots, slotList } = lineupSetting(input, common.lineup_slots);
@@ -9560,19 +9579,20 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
+  const real = leaguemateRosters(input, estimated, snapshot);
   const mk = (start, games, p) => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
     const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team);
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {} }), ...daily ? { daily } : {} };
+    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {}, ...real ? { rosters: real } : {} }), ...daily ? { daily } : {} };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games, w)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const w of scheduled)
     if (w.tbd_slots)
       assumptions.push(`WARNING: ${w.tbd_slots} game slot(s) in the ${w.weeks !== 1 ? `matchup period ${w.start} to ${w.end}` : `week of ${w.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${w.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
-  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance against typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
+  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance ${opponentsText(real?.length, `${weeks[0].opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them`)}, ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
   periodsNote(assumptions, scheduled);
   if (useDaily)
     dailyWording(assumptions, slots, slotList);
@@ -14784,7 +14804,21 @@ async function analyzeYahooWaiver(a, d) {
     read = { today, matchup: false };
   }
   const sorts = sortsFor(league, open, a.targets ?? []);
-  const [fa, asked] = await Promise.all([reads.freeAgents(a.league_key, sorts), considered(d, a.league_key, a.consider ?? [], notes)]);
+  const [fa, asked, mates] = await Promise.all([
+    reads.freeAgents(a.league_key, sorts),
+    considered(d, a.league_key, a.consider ?? [], notes),
+    roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => {
+      return;
+    })
+  ]);
+  if (mates) {
+    const others = toLeagueRosters(mates, a.team_key);
+    if (others.length)
+      request.league_rosters = others;
+    else
+      notes.push("Your leaguemates' rosters could not be read, so moves after this matchup are scored against typical teams.");
+  } else if (!roto)
+    notes.push("Your leaguemates' rosters could not be read, so moves after this matchup are scored against typical teams.");
   notes.unshift(...fa.notes);
   const lists = [...fa.lists];
   if (asked)
