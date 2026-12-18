@@ -461,6 +461,11 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
  * beside it), and the headline against an average leaguemate with your rank by it. Simulated (daily lock, no rosters read): the
  * percentiles among typical teams, whole roster counted day by day; the headline stays.
  */
+/** Issue #208: a category's average week as the card shows it: shooting and other rates as a percent, counts to one decimal. */
+const RATE_CODES = new Set(["FG%", "FT%", "3P%", "A/T"]);
+const perWeek = (code: string, x: number) => (code === "A/T" ? x.toFixed(2) : RATE_CODES.has(code) ? `${(x * 100).toFixed(1)}%` : `${x.toFixed(1)}/wk`);
+const weeksText = (lr: { weeks: number }) => (Number.isInteger(lr.weeks) ? `next ${lr.weeks} week${lr.weeks === 1 ? "" : "s"}` : `next ${lr.weeks} weeks`);
+
 export function applyLeagueRank(card: TeamCheckCard, lr: import("./leaguerank").LeagueRank): void {
   const bandOf = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");
   const how = lr.lineup === "daily" ? "whole roster, daily lineups" : "whole roster";
@@ -468,10 +473,10 @@ export function applyLeagueRank(card: TeamCheckCard, lr: import("./leaguerank").
   const known = card.rows.filter((r) => byCat.has(r.name));
   if (lr.source === "leaguemates") {
     const n = lr.teams;
-    card.rows_label = `Rank among the ${n} teams in your league (${how})`;
+    card.rows_label = `Per week (average week, ${weeksText(lr)}) and rank among the ${n} teams in your league (${how})`;
     card.rows = known.map((r) => {
       const c = byCat.get(r.name)!, p = n > 1 ? ((n - c.rank!) / (n - 1)) * 100 : 50;
-      return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${ordinal(c.rank!)} of ${n}` };
+      return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${perWeek(r.name, c.you)} · ${ordinal(c.rank!)} of ${n}` };
     });
     const h = lr.headline, pu = h.punt;
     if (pu && pu.rank !== undefined) {
@@ -485,10 +490,10 @@ export function applyLeagueRank(card: TeamCheckCard, lr: import("./leaguerank").
       ? { kind: "league", label: "expected categories won a week against an average leaguemate", expected: h.expected_categories, total: h.of!, rank: h.rank!, teams: n }
       : { kind: "league", label: "chance to beat an average leaguemate in a week", win_pct: h.week_win_pct!, rank: h.rank!, teams: n };
   } else {
-    card.rows_label = `Among typical teams from simulated drafts (${how}, percentile)`;
+    card.rows_label = `Per week (average week, ${weeksText(lr)}) and percentile among typical teams from simulated drafts (${how})`;
     card.rows = known.map((r) => {
       const c = byCat.get(r.name)!;
-      return { name: r.name, band: bandOf(c.percentile!), bar_pct: clampPct(c.percentile!), value: ordinal(c.percentile!) };
+      return { name: r.name, band: bandOf(c.percentile!), bar_pct: clampPct(c.percentile!), value: `${perWeek(r.name, c.you)} · ${ordinal(c.percentile!)} pct` };
     });
   }
 }

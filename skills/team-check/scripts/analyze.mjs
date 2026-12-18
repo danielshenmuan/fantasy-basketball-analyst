@@ -2155,6 +2155,9 @@ function buildTeamCheckCard(o, teamName) {
     notes
   };
 }
+var RATE_CODES = new Set(["FG%", "FT%", "3P%", "A/T"]);
+var perWeek = (code, x) => code === "A/T" ? x.toFixed(2) : RATE_CODES.has(code) ? `${(x * 100).toFixed(1)}%` : `${x.toFixed(1)}/wk`;
+var weeksText = (lr) => Number.isInteger(lr.weeks) ? `next ${lr.weeks} week${lr.weeks === 1 ? "" : "s"}` : `next ${lr.weeks} weeks`;
 function applyLeagueRank(card, lr) {
   const bandOf = (p) => p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak";
   const how = lr.lineup === "daily" ? "whole roster, daily lineups" : "whole roster";
@@ -2162,10 +2165,10 @@ function applyLeagueRank(card, lr) {
   const known = card.rows.filter((r) => byCat.has(r.name));
   if (lr.source === "leaguemates") {
     const n = lr.teams;
-    card.rows_label = `Rank among the ${n} teams in your league (${how})`;
+    card.rows_label = `Per week (average week, ${weeksText(lr)}) and rank among the ${n} teams in your league (${how})`;
     card.rows = known.map((r) => {
       const c = byCat.get(r.name), p = n > 1 ? (n - c.rank) / (n - 1) * 100 : 50;
-      return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${ordinal(c.rank)} of ${n}` };
+      return { name: r.name, band: bandOf(p), bar_pct: clampPct(p), value: `${perWeek(r.name, c.you)} · ${ordinal(c.rank)} of ${n}` };
     });
     const h = lr.headline, pu = h.punt;
     if (pu && pu.rank !== undefined) {
@@ -2175,10 +2178,10 @@ function applyLeagueRank(card, lr) {
     }
     card.headline = h.expected_categories !== undefined ? { kind: "league", label: "expected categories won a week against an average leaguemate", expected: h.expected_categories, total: h.of, rank: h.rank, teams: n } : { kind: "league", label: "chance to beat an average leaguemate in a week", win_pct: h.week_win_pct, rank: h.rank, teams: n };
   } else {
-    card.rows_label = `Among typical teams from simulated drafts (${how}, percentile)`;
+    card.rows_label = `Per week (average week, ${weeksText(lr)}) and percentile among typical teams from simulated drafts (${how})`;
     card.rows = known.map((r) => {
       const c = byCat.get(r.name);
-      return { name: r.name, band: bandOf(c.percentile), bar_pct: clampPct(c.percentile), value: ordinal(c.percentile) };
+      return { name: r.name, band: bandOf(c.percentile), bar_pct: clampPct(c.percentile), value: `${perWeek(r.name, c.you)} · ${ordinal(c.percentile)} pct` };
     });
   }
 }
@@ -7306,7 +7309,9 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
   const sched = scheduleDays(snapshot, from, weeks);
   if (!sched)
     return;
-  const weeksCounted = Math.round(sched.days.length / 7 * 10) / 10;
+  const lastSched = sched.days[sched.days.length - 1];
+  const spanDays = Math.round((Date.parse(lastSched) - Date.parse(from)) / 86400000) + 1;
+  const weeksCounted = Math.round(spanDays / 7 * 10) / 10;
   const daily = input.league.lineup_lock === "daily";
   const reference = input.reference ?? snapshot.reference_season;
   const current = seasonLabel(startYear(reference) + 1);
@@ -7421,7 +7426,7 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
       }
       t = acc ?? { t: zeroBase(), ddGames: [], tdGames: [] };
     }
-    return scaledAny(t, 7 / sched.days.length);
+    return scaledAny(t, 7 / spanDays);
   };
   const youName = input.team_name ?? "Your team";
   const mine = totalsOf(rosterOf(youName, input.roster, true));
@@ -7465,8 +7470,9 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     if (headline.punt)
       headline.punt.rank = 1 + table.filter((x) => !x.you && x.punt_value > round(you.kept)).length;
   }
+  const weeksText = Number.isInteger(weeksCounted) ? `${weeksCounted} week${weeksCounted === 1 ? "" : "s"}` : `${spanDays} days`;
   const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `every active player's games each week, bench included`;
-  const say = real ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.` : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`;
+  const say = real ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksText} of the real schedule. Every number is per week: the average week over that span.` : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksText} of the real schedule. Every number is per week: the average week over that span.`;
   const backIL = il.filter((x) => x.mine && !x.season).map((x) => ({ name: x.name, date: x.date, source: x.source }));
   const seasonOut = il.filter((x) => x.mine && x.season).map((x) => x.name);
   const mateAssumed = real ? il.filter((x) => !x.mine && !x.season && x.source === "assumed").length : 0;
@@ -7483,6 +7489,7 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     slots,
     from,
     weeks: weeksCounted,
+    unit: "per_week",
     categories,
     headline,
     ...table ? { table } : {},

@@ -47,7 +47,7 @@ describe("issue #99: team check among leaguemates", () => {
     expect(Math.abs(avg - 4.5)).toBeLessThan(0.4);
     // The card shows rank, not percentile, and the headline with the rank.
     const card = o.team_card!;
-    expect(card.rows_label).toContain("Rank among the 14 teams in your league");
+    expect(card.rows_label).toContain("rank among the 14 teams in your league"); // issue #208: "Per week (...) and rank among ..."
     expect(card.rows.every((r) => / of 14$/.test(r.value))).toBe(true);
     expect(card.headline).toMatchObject({ kind: "league", teams: 14 });
     expect(renderTeamCheckCard(card)).toContain("in your league");
