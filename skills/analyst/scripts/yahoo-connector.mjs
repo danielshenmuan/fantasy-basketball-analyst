@@ -2261,8 +2261,9 @@ function buildTradeCard(o, c) {
   if (o.schedule_incomplete)
     notes.push(TBD_NOTE);
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
-  const pw = o.horizon === "rest_of_season" && o.playoff_weeks ? `incl. ${o.playoff_weeks} playoff week${o.playoff_weeks === 1 ? "" : "s"}` : "";
-  const headLabel = o.horizon === "rest_of_season" ? c.each ? `rest of season (${headN} matchups${pw ? `, ${pw}` : ""})` : pw ? `rest of season (${pw})` : "rest of season" : c.each ? matchupsLabel(headN) : weeksLabel(headN);
+  const span = o.horizon_span ? `${shortDate(o.horizon_span.start)} - ${shortDate(o.horizon_span.end)}` : "";
+  const headLabel = o.horizon === "rest_of_season" ? `per week, ${span || "rest of season"}` : c.each ? matchupsLabel(headN) : weeksLabel(headN);
+  const headMul = o.horizon === "rest_of_season" ? 1 : headN;
   const nearLabel = c.each ? matchupsLabel(nearN) : weeksLabel(nearN);
   const W = (d, n) => Math.round(d * n * 100) / 100;
   const OD = (x) => c.each ? x.delta_categories ?? 0 : x.delta_points;
@@ -2278,12 +2279,12 @@ function buildTradeCard(o, c) {
       ...x.next_weeks ? { next_delta_points: D(x.next_weeks.you) } : {},
       ...x.if_out_a_month ? { out_month_delta_points: D(x.if_out_a_month.you) } : {},
       ...c.each ? {
-        category_wins: W(D(x.you), headN),
+        category_wins: W(D(x.you), headMul),
         ...x.next_weeks ? { next_category_wins: W(D(x.next_weeks.you), nearN) } : {},
-        ...x.if_out_a_month ? { out_month_category_wins: W(D(x.if_out_a_month.you), headN) } : {}
+        ...x.if_out_a_month ? { out_month_category_wins: W(D(x.if_out_a_month.you), headMul) } : {}
       } : {},
       ...OD(x.other_team) < 0 ? { other_delta_points: OD(x.other_team) } : {},
-      ...byPunt ? { overall_delta_points: OD(x.you), ...c.each ? { overall_category_wins: W(OD(x.you), headN) } : {} } : {}
+      ...byPunt ? { overall_delta_points: OD(x.you), ...c.each ? { overall_category_wins: W(OD(x.you), headMul) } : {} } : {}
     }));
     const per = (d) => c.each ? `${signed2(d)} a week` : `${signed(d)} points`;
     if (o.explain && (o.offers ?? []).length < (c.top ?? 5))
@@ -2328,8 +2329,8 @@ function buildTradeCard(o, c) {
       delta_points: D(you),
       before_pct: B(you),
       after_pct: A(you),
-      ...c.each ? { category_wins: W(D(you), headN), matchups: headN } : {},
-      ...byPunt && puntSide(you) ? { basis: "punt", overall: { delta_points: OD(you), ...c.each ? { category_wins: W(OD(you), headN) } : {} } } : {}
+      ...c.each ? { category_wins: W(D(you), headMul), matchups: headN } : {},
+      ...byPunt && puntSide(you) ? { basis: "punt", overall: { delta_points: OD(you), ...c.each ? { category_wins: W(OD(you), headMul) } : {} } } : {}
     },
     ...anyFit ? { punt_basis: { punted: anyFit.punted, ...you.each_punt_fit ? { kept: you.each_punt_fit.kept } : {} } } : {},
     notes
@@ -2340,12 +2341,12 @@ function buildTradeCard(o, c) {
   const od = o.out_no_date;
   if (od?.if_out_a_month) {
     const a = od.if_out_a_month.you;
-    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: D(a), before_pct: B(a), after_pct: A(a), ...c.each ? { category_wins: W(D(a), headN) } : {} };
+    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: D(a), before_pct: B(a), after_pct: A(a), ...c.each ? { category_wins: W(D(a), headMul) } : {} };
   }
   if (you.punt_fit && !byPunt)
     card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
   if (o.other_team)
-    card.other_team = { delta_points: OD(o.other_team), ...c.each ? { category_wins: W(OD(o.other_team), headN) } : {} };
+    card.other_team = { delta_points: OD(o.other_team), ...c.each ? { category_wins: W(OD(o.other_team), headMul) } : {} };
   if (you.roster_rule?.filled)
     notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled)
@@ -6171,8 +6172,10 @@ function analyzeAny(input, snapshotIn, codes, weights) {
       };
       out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snap, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories, live, rosGuard);
     }
-    if (input.trade)
-      out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
+    if (input.trade) {
+      const t = tradeStart(input, snapshot);
+      out.trade = tradeWith(t.input, t.snapshot, anyMoveSetup(t.input, t.snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
+    }
   }
   out.warnings = [...leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]), ...(out.matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)];
   return out;
@@ -6185,7 +6188,7 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1];
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
-  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
+  const scheduled = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list)).slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   const mk = (start, games, p) => {
@@ -8970,6 +8973,15 @@ var untilSeasonEnd = (input, list) => {
   const e = seasonEndOf(input);
   return e ? list.filter((w) => w.start <= e) : list;
 };
+var beforePlayoffs = (input, list) => {
+  const pf = input.trade ? input.league.playoffs?.first_week : undefined;
+  return pf ? list.filter((w) => w.start < pf) : list;
+};
+function tradeStart(input, snapshot) {
+  const asOf = asOfOf(input, snapshot);
+  const period = periodAt(mondayOf(asOf), checkPeriods(input.league.matchup_periods, "league.matchup_periods"));
+  return { input: { ...input, as_of: asOf }, snapshot: afterMatchup(snapshot, period.end) };
+}
 function matchupPeriod(input, snapshot, weekStartIn, fallback) {
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
   const period = periodAt(weekStartIn, periods, input.matchup?.period_end);
@@ -9373,16 +9385,18 @@ function seasonSetup(input, snapshot, near, mk, assumptions) {
   if (!input.trade || input.trade.horizon === "weeks")
     return;
   const first = mondayOf(snapshot.generated_at);
-  const list = untilSeasonEnd(input, movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list);
+  const list = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list));
   if (list.length === 0)
     return;
   const end = seasonEndOf(input);
+  const pf = input.league.playoffs?.first_week;
   const short = list.length < near.weeks.length;
-  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(end ?? regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0].start + "T00:00:00Z")) / (7 * 86400000)) + 1);
+  const lastWeek = pf ? addDays(mondayOf(pf), -7) : mondayOf(end ?? regularSeasonEnd(snapshot));
+  const seasonLeft = Math.max(1, Math.round((Date.parse(lastWeek + "T00:00:00Z") - Date.parse(list[0].start + "T00:00:00Z")) / (7 * 86400000)) + 1);
   const scored = short ? near.weeks.reduce((a, w) => a + (w.periodWeeks ?? 1), 0) : Math.round(list.reduce((a, w) => a + (w.weeks ?? 1), 0));
   if (scored < seasonLeft)
     assumptions?.unshift(`WARNING: Only ${scored} of ${seasonLeft} weeks scored: schedule missing after ${shortDate(scheduleEnd(snapshot))}.`);
-  if (!end)
+  if (!end && !pf)
     assumptions?.push(`Rest of season counted to the NBA season end, ${shortDate(regularSeasonEnd(snapshot))}.`);
   if (short)
     return;
@@ -9391,9 +9405,8 @@ function seasonSetup(input, snapshot, near, mk, assumptions) {
   const weeks = list.map((w) => mk(w.start, w.games, w));
   const tbd = list.filter((w) => (w.tbd_slots ?? 0) > 0);
   const merged = list.filter((w) => w.weeks !== 1);
-  const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") + `Headline numbers are the average week win chance over the ${list.length} week(s) left in the ${end ? `fantasy season, to ${shortDate(end)}` : "NBA regular season"} (weeks of ${list[0].start} to ${list[list.length - 1].start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
-  const pf = input.league.playoffs?.first_week;
-  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note, ...pf ? { playoffWeeks: list.filter((w) => w.start >= pf).length } : {} };
+  const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") + `Headline numbers are per week: the average week win chance over the ${list.length} week(s) of the ${pf ? "fantasy regular season" : end ? "fantasy season" : "NBA regular season"} left from the next week, ${shortDate(list[0].start)} to ${shortDate(list[list.length - 1].end)} (the week under way is left out${pf ? `, and so are the fantasy playoffs from ${shortDate(pf)}` : ""}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` + `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` + (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
+  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note, span: { start: list[0].start, end: list[list.length - 1].end } };
 }
 function horizonWording(assumptions, season) {
   if (!season)
@@ -9403,7 +9416,7 @@ function horizonWording(assumptions, season) {
   if (!m)
     return;
   const w = season.weeksUsed;
-  assumptions[i] = `Two horizons, each counting every player's real games from the NBA schedule: the headline numbers cover the rest of the regular season (${w.length} week(s), weeks of ${w[0]} to ${w[w.length - 1]}); \`next_weeks\` covers the next ${m[1]} week(s) starting ${m[2]}.`;
+  assumptions[i] = `Two horizons, each counting every player's real games from the NBA schedule: the headline numbers are per week over the rest of the regular season (${w.length} week(s), ${shortDate(season.span.start)} to ${shortDate(season.span.end)}); \`next_weeks\` covers the next ${m[1]} week(s) starting ${m[2]}.`;
 }
 function openSpotValue(input, snapshot, pool, estimated) {
   const { teams, roster_spots } = input.league;
@@ -9431,7 +9444,7 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
     throw new Error(`snapshot has only ${pool.length} players; need at least ${teams * roster_spots}`);
   const replacement = pool[teams * roster_spots - 1];
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
-  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
+  const scheduled = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list)).slice(0, horizon);
   const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
@@ -9946,7 +9959,8 @@ function searchExplain(s, listed, top, each = false, packages = false) {
   return parts.join(" ");
 }
 function runTrade(input, snapshot, reference, currentSeason, baseline) {
-  return tradeWith(input, snapshot, moveSetup(input, input.trade, snapshot, reference, currentSeason, baseline, "rest_of_season"));
+  const t = tradeStart(input, snapshot);
+  return tradeWith(t.input, t.snapshot, moveSetup(t.input, input.trade, t.snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
 function inheritRefs(list, roster, snapshot) {
   const idOf = (n) => {
@@ -10004,7 +10018,7 @@ function tradeWith(input, snapshot, st) {
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = {
     horizon: st.season ? "rest_of_season" : "next_weeks",
-    ...st.season?.playoffWeeks !== undefined ? { playoff_weeks: st.season.playoffWeeks } : {},
+    ...st.season ? { horizon_span: st.season.span } : {},
     weeks_used: st.season ? st.season.weeksUsed : st.weeksUsed,
     games_source: st.gamesSource,
     schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete,

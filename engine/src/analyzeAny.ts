@@ -3,7 +3,7 @@ import {
   type AnyPlayer, type AnyTotals, type AnySide, type Baseline, type BaseKey, type BaseTotals, type PlayerBase,
 } from "./anycat";
 import {
-  asOfOf, openSpotValue, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, liveWaiverOf, resolveList, sitOne, tradeWith, untilSeasonEnd, waiverWith, type WaiverGuard, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
+  asOfOf, beforePlayoffs, tradeStart, openSpotValue, horizonWording, matchupPeriod, movePeriods, periodsNote, dailyMoves, dailyWording, lineupSetting, seasonSetup, parsePunt, withScheduleDays, liveWaiverOf, resolveList, sitOne, tradeWith, untilSeasonEnd, waiverWith, type WaiverGuard, type AnalyzeInput, type MoveSetup, type NameResult, type PlayerGames, type PlayerRef,
   type TradeOutput, type WaiverOutput,
   leftOutWarnings, percentileBasis, type PercentileBasis,
   playersBasis, testPool, injuredList,
@@ -267,7 +267,11 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
       };
       out.waiver = waiverWith(input, snapshot, anyMoveSetup(input, snap, codes, estimated, pool, engine, seed, pickHorizon), out.matchup?.category_status?.categories, live, rosGuard);
     }
-    if (input.trade) out.trade = tradeWith(input, snapshot, anyMoveSetup(input, snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
+    if (input.trade) {
+      // Issue #225: from the next week on.
+      const t = tradeStart(input, snapshot);
+      out.trade = tradeWith(t.input, t.snapshot, anyMoveSetup(t.input, t.snapshot, codes, estimatedRos, poolRos, engine, seed, "rest_of_season"));
+    }
   }
   out.warnings = [...leftOutWarnings([out.names, out.matchup?.names, out.waiver?.names, out.trade?.names]), ...(out.matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)];
   return out;
@@ -283,7 +287,7 @@ function anyMoveSetup(
   const simWeeks = common.weeks ?? 6000;
   const replacement = pool[teams * roster_spots - 1]!;
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
-  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
+  const scheduled = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list)).slice(0, horizon);
   const assumptions: string[] = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
