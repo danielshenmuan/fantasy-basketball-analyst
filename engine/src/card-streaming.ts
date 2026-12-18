@@ -1,3 +1,4 @@
+import { doubtfulSkipNote } from "./pool";
 import { CSS, NO_ADDS, TBD_NOTE, TEAM_CSS, WHATIF_CSS, cap, eachPuntLine, esc, matchupsLabel, num, signed, signedPct, signedWins, wholePoints, whatIfHtml } from "./card";
 import { horizonLabel } from "./card-waiver";
 import type { DailyOutput, GamesAdded, SpotOption } from "./daily";
@@ -131,6 +132,10 @@ const statusParts = (status?: CategoryStatus[]) => {
   return { ...(decided.length ? { decided } : {}), ...(gaps.length ? { live_gaps: gaps } : {}) };
 };
 
+/** Issue #215: the risk line of each Questionable add the card names, and the Doubtful players left out. */
+const riskNotes = (s: NonNullable<DailyOutput["streaming"]>, risks: (string | undefined)[]): string[] =>
+  [...new Set(risks.filter((x): x is string => Boolean(x)).map((x) => `Risk: ${x}`)), ...(s.doubtful_skipped?.length ? [doubtfulSkipNote(s.doubtful_skipped)] : [])];
+
 /** From `daily.streaming`: undefined when the request had no `daily.stream`. */
 export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext): StreamingCard | undefined {
   const s = d.streaming;
@@ -147,6 +152,7 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
   if (s.il_full) notes.push(s.il_full);
   notes.push(...(d.gtd_lines ?? []));
   notes.push(...(c.notes ?? []));
+  notes.push(...riskNotes(s, top ? [top.risk] : []));
   return {
     kind: "streaming", source: "daily", ...(each ? { unit: "categories" as const, matchups: 1 } : {}),
     header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? "this week" },
@@ -172,6 +178,7 @@ function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"
   if (s.il_full) notes.push(s.il_full);
   notes.push(...(d.gtd_lines ?? []));
   notes.push(...(c.notes ?? []));
+  notes.push(...riskNotes(s, sp.steps.map((x) => x.risk)));
   const two = sp.timeline.length > 7;
   const e = each ? sp.each : undefined;
   return {

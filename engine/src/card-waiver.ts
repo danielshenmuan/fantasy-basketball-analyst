@@ -1,3 +1,4 @@
+import { doubtfulSkipNote } from "./pool";
 import { CSS, TBD_NOTE, TEAM_CSS, cap, esc, signed2, matchupsLabel, num, signed, signedPct, signedWins, wholePoints } from "./card";
 import { roleText, statusHtml } from "./card-picks";
 import type { WaiverOutput } from "./analyze";
@@ -54,6 +55,8 @@ export interface WaiverCard {
      * Issue #68, live waiver: this matchup on the live model (the streaming plan's number for the same move): the change in
      * category wins (each-category), points of week win chance (one win) or expected points (points), and his games left.
      */
+    /** Issue #215: the added player is listed Questionable: the risk, in one line. */
+    risk?: string;
     this_matchup?: { delta: number; games: number; /** Issue #219: his games placed in a counted slot, and the days he sits because the lineup is full. */ counted: number; full_days: string[] };
   }[];
   /** Issue #68, live waiver: what the rows' own number covers ("next matchup", "next 2 matchups"); absent: `matchupsLabel(matchups)`. */
@@ -157,6 +160,7 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
   const each = Boolean(c.each && o.baseline_expected_categories !== undefined);
   if (each && c.eachPunt?.length) notes.push(`Punting ${c.eachPunt.join(", ")}: moves are ranked on every category; "with your stated punt" counts the ${o.each_punt_fit?.kept ?? "kept"} kept categories only.`);
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
+  if (o.doubtful_skipped?.length) notes.push(doubtfulSkipNote(o.doubtful_skipped));
   const n = c.periodWeeks.length || 1;
   const rows: WaiverCard["rows"] = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add, drop: m.drop, delta_points: each ? m.delta_categories ?? 0 : m.delta_points,
@@ -169,6 +173,7 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
       : each && m.categories_delta ? { categories: topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats) }
       : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...(punted ?? []), ...decidedCats]) } : {}),
     ...(m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}),
+    ...(m.risk ? { risk: m.risk } : {}),
     ...(live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}),
   }));
   // Issue #219: no add is counted this matchup (the lineup is full on every day they play): say so once, instead of a list of
@@ -222,6 +227,7 @@ const WAIVER_CSS = `
 
 const STATUS_CSS = `
 .fa-card .fa-role{color:var(--fa-loss)}
+.fa-card .fa-risk{color:var(--fa-loss)}
 .fa-card .fa-cstat{font-size:12px;color:var(--fa-muted);margin-top:12px;border-top:1px solid var(--fa-line);padding-top:10px;line-height:1.5}
 .fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
 `;
@@ -261,6 +267,7 @@ export function renderWaiverCard(card: WaiverCard): string {
       if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
       if (r.categories?.length) meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ")}</span>`);
       if (r.role_change) meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
+      if (r.risk) meta.push(`<span class="fa-risk">Risk: ${esc(r.risk)}</span>`);
       if (r.punt_categories) meta.push(`<span>With your stated punt <b class="${dir(r.punt_categories.delta)}">${signed2(r.punt_categories.delta)}</b> of ${r.punt_categories.kept}</span>`);
       if (r.punt_delta_points !== undefined) meta.push(`<span>With your stated punt <b class="${dir(r.punt_delta_points)}">${signed(r.punt_delta_points)}</b></span>`);
       return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` +

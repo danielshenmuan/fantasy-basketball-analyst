@@ -496,7 +496,7 @@ function subsets<T>(xs: T[], max: number): T[][] {
 export function searchTrades(
   mine: Entry[], theirs: Entry[], env: MoveEnv,
   opts: { top?: number; minTheirDelta?: number; minGain?: number; fairCost?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean;
-    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number } = {},
+    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number; /** Issue #215: players never offered to you (listed Doubtful). */ skipGet?: Set<number> } = {},
 ): Offer[] {
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
@@ -522,6 +522,7 @@ export function searchTrades(
     if (gets.some((g) => giveIds.has(g.id) || mine.some((p) => p.id === g.id)) || gives.some((g) => theirs.some((p) => p.id === g.id))) return;
     // Issue #61: players on an injured list count in their rosters' scores but are not offered in the search.
     if (gives.some((p) => p.il) || gets.some((p) => p.il)) return;
+    if (opts.skipGet && gets.some((p) => opts.skipGet!.has(p.id))) return;
     if (giveSet && !gives.some((p) => giveSet.has(p.id))) return;
     if (getSet && !gets.some((p) => getSet.has(p.id))) return;
     pairs++;

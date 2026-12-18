@@ -21,7 +21,7 @@ describe("#191 Yahoo designations reach the calculator", () => {
   });
 });
 
-/** Issue #197: a doubtful player on a roster is counted at half his output. */
+/** Issue #197, #215: a doubtful player on a roster counts 0% in the matchup (Daniel, Dec 18), a questionable one 50%. */
 describe("#197 a doubtful roster player counts at reduced output", () => {
   const run = (tag: string | undefined) => {
     const roster = mine.map((i, n) => (n < 6 ? { ...ref(i), ...(tag ? { injury: tag } : {}) } : ref(i)));
@@ -32,8 +32,16 @@ describe("#197 a doubtful roster player counts at reduced output", () => {
     const healthy = run(undefined), doubtful = run("DOUBTFUL");
     const sum = (r: typeof healthy) => Object.values(r.matchup.categories).reduce((a, b) => a + b, 0);
     expect(sum(doubtful)).toBeLessThan(sum(healthy));
-    expect(JSON.stringify(doubtful)).toContain("Doubtful (Yahoo)");
+    expect(JSON.stringify(doubtful)).toContain("Doubtful on the league page: counted at 0%");
   }, 60000);
+  test("issue #215: in the matchup Doubtful counts 0% and Questionable 50%: healthy > Questionable > Doubtful", () => {
+    const sum = (r: ReturnType<typeof run>) => Object.values(r.matchup.categories).reduce((a, b) => a + b, 0);
+    const healthy = sum(run(undefined)), q = run("Q"), d = sum(run("DOUBTFUL"));
+    expect(sum(q)).toBeLessThan(healthy);
+    expect(d).toBeLessThan(sum(q));
+    expect(JSON.stringify(q)).toContain("Questionable on the league page: counted at 50%");
+    expect(sum(run("GTD"))).toBe(healthy); // a game-time decision still counts as playing
+  }, 120000);
   test("probable does not change the number", () => {
     expect(run("PROBABLE").matchup.categories).toEqual(run(undefined).matchup.categories);
   }, 60000);
