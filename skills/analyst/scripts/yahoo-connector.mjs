@@ -2819,6 +2819,8 @@ function statusHtml(card) {
 }
 
 // src/card-waiver.ts
+var lineupFullLine = (days) => `Your lineup is full${days.length ? ` on ${days.map(weekday).join(", ")}` : ""}, so none of these adds would be counted this matchup: this matchup's change comes from the drop alone.`;
+var weekday = (d) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(`${d}T12:00:00Z`).getUTCDay()];
 var NO_ADDS_LEFT = "No adds left: no pickup can be made this matchup.";
 var FRESH_PERIOD = "Fresh period, live score not used.";
 var MAX_ROWS = 6;
@@ -2838,6 +2840,12 @@ function afterLabel(periodWeeks) {
   if (periodWeeks.length <= 1)
     return long ? "next matchup period" : "next week";
   return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
+}
+function tmGames(t) {
+  const g = `${t.games} game${t.games === 1 ? "" : "s"} left`;
+  if (t.counted === t.games)
+    return g;
+  return `${g}, ${t.counted} counted (lineup full ${t.full_days.map(weekday).join(", ")})`;
 }
 function buildWaiverCard(o, c) {
   const live = Boolean(c.live && o.this_matchup_baseline);
@@ -2865,8 +2873,13 @@ function buildWaiverCard(o, c) {
     ...o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {},
     ...c.points ? m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {} : each && m.categories_delta ? { categories: topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats) } : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...punted ?? [], ...decidedCats]) } : {},
     ...m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {},
-    ...live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games } } : {}
+    ...live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}
   }));
+  const full = live && rows.length > 0 && rows.every((r) => r.this_matchup && r.this_matchup.counted === 0);
+  if (full) {
+    const fullDays = [...new Set(rows.flatMap((r) => r.this_matchup.full_days))].sort();
+    notes.unshift(lineupFullLine(fullDays));
+  }
   const decided = decidedLines(status), gaps = [];
   const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
   const slot = o.not_ranked.filter((u) => u.reason === "breaks-slot").length;
@@ -2938,7 +2951,7 @@ function renderWaiverCard(card) {
       const w = Math.min(100, Math.max(0, val(r)) / scale * 100);
       const meta = [];
       if (r.this_matchup)
-        meta.push(`<span>This matchup <b class="${dir(r.this_matchup.delta)}">${cats ? signedWins(r.this_matchup.delta) : signed(r.this_matchup.delta)}</b>, ${r.this_matchup.games} game${r.this_matchup.games === 1 ? "" : "s"} left</span>`);
+        meta.push(`<span>This matchup <b class="${dir(r.this_matchup.delta)}">${cats ? signedWins(r.this_matchup.delta) : signed(r.this_matchup.delta)}</b>, ${tmGames(r.this_matchup)}</span>`);
       if (r.games !== undefined)
         meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
       if (r.expected_points_delta !== undefined)
@@ -3098,7 +3111,7 @@ var day = (d) => {
   const t = new Date(d + "T00:00:00Z");
   return `${WEEKDAYS3[t.getUTCDay()]} ${MONTHS4[t.getUTCMonth()]} ${t.getUTCDate()}`;
 };
-var weekday = (d) => WEEKDAYS3[new Date(d + "T00:00:00Z").getUTCDay()];
+var weekday2 = (d) => WEEKDAYS3[new Date(d + "T00:00:00Z").getUTCDay()];
 var dir2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
 var catsHtml = (cats) => cats.map((c) => `${esc(c.name)} <b class="${dir2(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ");
 var dropText = (drop, il) => il ? `move ${esc(il)} to IL` : drop === null ? "open roster spot" : `drop ${esc(drop)}`;
@@ -3156,7 +3169,7 @@ function timelineHtml(t) {
   let html = `<div class="fa-rowlabel">The streaming spot, day by day</div>`;
   for (let s = 0;s < t.length; s += 7) {
     const row = t.slice(s, s + 7);
-    let g = row.map((x) => `<span class="fa-tday">${weekday(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
+    let g = row.map((x) => `<span class="fa-tday">${weekday2(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
     g += row.map((x) => `<span class="fa-tadd">${x.add ? "+ add" : ""}</span>`).join("");
     g += row.map((x) => {
       const blank = x.holder === null && x.state === "past";
@@ -3177,7 +3190,7 @@ function gamesHtml(g) {
   let html = `<div class="fa-rowlabel">Counted games: ${num(g.no_moves)} with no moves → ${num(g.plan)} with the plan (${g.added >= 0 ? "+" : "−"}${num(Math.abs(g.added))})</div>`;
   for (let s = 0;s < row.length; s += 7) {
     const r = row.slice(s, s + 7);
-    let cells = r.map((x) => `<span class="fa-tday">${weekday(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
+    let cells = r.map((x) => `<span class="fa-tday">${weekday2(x.date)}<br>${Number(x.date.slice(8, 10))}</span>`).join("");
     cells += r.map((x) => `<span class="fa-gday">${num(x.plan)}</span>`).join("");
     cells += r.map((x) => `<span class="fa-tadd">${x.plan > x.no_moves ? `+${num(x.plan - x.no_moves)}` : x.plan < x.no_moves ? `−${num(x.no_moves - x.plan)}` : ""}</span>`).join("");
     html += `<div class="fa-gl" style="grid-template-columns:repeat(7,minmax(0,1fr))">${cells}</div>`;
@@ -3216,7 +3229,7 @@ function renderStreamingCard(card) {
       html += gamesHtml(card.games);
     html += `<div class="fa-rowlabel">${card.plan.length === 1 ? "The move" : "The moves, in order"}</div><div class="fa-plan">` + card.plan.map((p, i) => {
       const when = p.date ? day(p.date) : `${i + 1}`;
-      const days = p.game_days?.length ? `<div class="fa-gdays">${p.game_days.map((g) => `<span>${weekday(g)}</span>`).join("")}</div>` : "";
+      const days = p.game_days?.length ? `<div class="fa-gdays">${p.game_days.map((g) => `<span>${weekday2(g)}</span>`).join("")}</div>` : "";
       const label = p.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label;
       const games = p.games !== undefined ? `<b>${num(p.games)}</b> <small>${esc(label)}</small>` : "";
       const extra = (p.categories?.length ? `<small>${catsHtml(p.categories)}</small>` : "") + (p.expected && Object.keys(p.expected).length ? `<small>${esc(expectedText(p.expected, p.games))}</small>` : "") + (p.role_change ? `<small class="fa-role">${esc(roleText(p.role_change))}</small>` : "");
@@ -4762,9 +4775,11 @@ function runDaily(input, snapshot, m, a) {
     return [x.date, new Set(x.starters.map(byName))];
   }));
   const mySet = setOf(d.set_lineup), oppSet = setOf(d.opponent_set_lineup);
+  const rosterIds = new Set(a.me.rows.map((r) => r.entry.id));
   const pickDay = (rows, day, mine = true) => {
     const set = (mine ? mySet : oppSet).get(day);
-    const avail = rows.filter((r) => r.active && (!set || set.has(r.entry.id)) && !(mine && benches.get(r.entry.id)?.has(day))).map((r) => ({ r, value: r.entry.value + (mine && starts.get(r.entry.id)?.has(day) ? BIG : 0), positions: r.positions, games: r.dates.get(day) ?? 0 }));
+    const inSet = (r) => Boolean(set?.has(r.entry.id));
+    const avail = rows.filter((r) => r.active && (!set || inSet(r) || mine && !rosterIds.has(r.entry.id)) && !(mine && benches.get(r.entry.id)?.has(day))).map((r) => ({ r, value: r.entry.value + (mine && starts.get(r.entry.id)?.has(day) ? BIG : 0) + (set && inSet(r) ? BIG : 0), positions: r.positions, games: r.dates.get(day) ?? 0 }));
     return fieldDay(avail, a.lineupSlots, (p) => p.games);
   };
   const dayLineups = (rows, mine = true) => {
@@ -5134,7 +5149,9 @@ function runDaily(input, snapshot, m, a) {
       const timing = today ? { ...t, if_today: { week_win_pct: Math.round(today.win * 100), delta_points: Math.round((today.win - o.win) * 1000) / 10, ...today.each && o.each ? { delta_categories: r2(today.each.score - o.each.score) } : {} } } : t;
       const cost = f.drop ? guard()?.cost(f.drop.entry.id, f.c.entry.id) : undefined;
       const info = { ...f.il ? { il: f.il.entry.name } : {}, ...cost ? { drop_cost: cost } : {} };
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing, info };
+      const days_played = [...f.c.dates.keys()].sort();
+      const counted_days = days_played.filter((x) => pickDay(rows, x).some((q) => q.player.r === f.c));
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played, counted_days, full_days: days_played.filter((x) => !counted_days.includes(x)), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing, info };
     }).sort((x, y) => y.score - x.score);
     const dropOptions = (() => {
       const t = top[0];
@@ -5174,6 +5191,8 @@ function runDaily(input, snapshot, m, a) {
         add: f.add,
         drop: f.drop,
         days_played: f.days_played,
+        counted_days: f.counted_days,
+        full_days: f.full_days,
         week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10,
         addable: s.adds_left === undefined || s.adds_left > 0,
@@ -5709,6 +5728,9 @@ function thisMatchupOf(d, add, drop) {
   return {
     games: mv.days_played.length,
     days_played: mv.days_played,
+    counted_days: mv.counted_days,
+    counted_games: mv.counted_days.length,
+    full_days: mv.full_days,
     week_win_pct: mv.week_win_pct,
     delta_points: mv.delta_points,
     ...mv.expected_categories !== undefined ? { expected_categories: mv.expected_categories, delta_categories: mv.delta_categories } : {},

@@ -11,8 +11,13 @@ import type { DailyOutput } from "./daily";
 export interface ThisMatchup {
   /** The added player's games he plays for you in the days left (none before `as_of`). */
   games: number;
-  /** The days he plays for you. */
+  /** The days he has a game in the days left. */
   days_played: string[];
+  /** Issue #219: the days of `days_played` he is placed in a counted slot, and how many. */
+  counted_days: string[];
+  counted_games: number;
+  /** Issue #219: the days of `days_played` your lineup is already full, so he sits. */
+  full_days: string[];
   week_win_pct: number;
   /** Points of week win chance against no move, as the streaming plan gives it. */
   delta_points: number;
@@ -56,7 +61,7 @@ export function thisMatchupOf(d: DailyOutput | undefined, add: string, drop: str
   const mv = d?.streaming?.moves.find((x) => x.add === add && x.drop === drop);
   if (!mv) return undefined;
   return {
-    games: mv.days_played.length, days_played: mv.days_played, week_win_pct: mv.week_win_pct, delta_points: mv.delta_points,
+    games: mv.days_played.length, days_played: mv.days_played, counted_days: mv.counted_days, counted_games: mv.counted_days.length, full_days: mv.full_days, week_win_pct: mv.week_win_pct, delta_points: mv.delta_points,
     ...(mv.expected_categories !== undefined ? { expected_categories: mv.expected_categories, delta_categories: mv.delta_categories! } : {}),
     ...(mv.expected_points_delta !== undefined ? { expected_points_delta: mv.expected_points_delta } : {}),
   };
