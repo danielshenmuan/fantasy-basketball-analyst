@@ -216,6 +216,12 @@ export interface WaiverInput extends MoveCommon {
    * a deep pool; the others are listed as not ranked. Default: every candidate in full.
    */
   screen_to?: number;
+  /**
+   * Issue #222: the calculator's time, in milliseconds, before the optional parts are skipped so the answer arrives before the host
+   * stops waiting: the best group of adds and this matchup's number for each move, in that order of what is cut first. The ranked
+   * moves are always measured in full. What was skipped is listed in `waiver.partial`. Default: no limit.
+   */
+  time_budget_ms?: number;
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -325,6 +331,8 @@ export interface WaiverOutput {
   pool?: PoolInfo;
   /** Issue #215: free agents left out because the league page lists them Doubtful (never suggested). */
   doubtful_skipped?: string[];
+  /** Issue #222: optional parts skipped to answer within the time budget, one line each. */
+  partial?: string[];
 }
 /**
  * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
@@ -1559,6 +1567,29 @@ export function openSpotValue(input: AnalyzeInput, snapshot: Snapshot, pool: Ent
   };
 }
 
+/**
+ * Issue #213 (Daniel's decision): with the leaguemates' rosters read (`league_rosters`), moves are scored against those real
+ * teams, not simulated drafts. Each roster's players as valued here; players in an IL slot or out for the season are left out.
+ * Undefined without at least one roster with a matched player.
+ */
+export function leaguemateRosters(input: AnalyzeInput, estimated: Map<number, Entry>, snapshot: Snapshot): Entry[][] | undefined {
+  const out: Entry[][] = [];
+  for (const t of input.league_rosters ?? []) {
+    const r: Entry[] = [];
+    for (const p of t.roster) {
+      if (p.status === "IL" || (outForSeason(p.injury) && !p.return_date)) continue;
+      const h = resolvePlayer(p.name, snapshot.players);
+      const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
+      if (e) r.push(e);
+    }
+    if (r.length) out.push(r);
+  }
+  return out.length ? out : undefined;
+}
+/** Issue #213: the opponents sentence of the move assumptions. */
+export const opponentsText = (real: number | undefined, typical: string) =>
+  real ? `against your ${real} leaguemates' real rosters (each week's opponent one of them, equally likely; positions ignored for them)` : `against typical opponents (${typical})`;
+
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
 export function moveSetup(
   input: AnalyzeInput, common: { lineup_slots?: number; horizon_weeks?: number; weeks?: number },
@@ -1578,13 +1609,14 @@ export function moveSetup(
   const assumptions: string[] = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
+  const real = leaguemateRosters(input, estimated, snapshot);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
   const mk = (start: string | null, games: Record<string, number> | null, p?: { end: string; weeks: number }): WeekEnv => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team?: string) => (games && team ? (games[team] ?? 0) : DEFAULT_WEEK_GAMES);
     const gamesOf = (e: Entry) => (e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team));
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...(long ? { periodWeeks: long.weeks } : {}), opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}) }), ...(daily ? { daily } : {}) };
+    return { start, gamesFor, gamesOf, ...(long ? { periodWeeks: long.weeks } : {}), opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}), ...(real ? { rosters: real } : {}) }), ...(daily ? { daily } : {}) };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games, w)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
@@ -1593,7 +1625,7 @@ export function moveSetup(
     gamesSource === "schedule"
       ? `Averaged over ${weeks.length} week(s) starting ${weeks[0]!.start}, counting each player's real games from the NBA schedule.`
       : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`,
-    `Each score is a weekly win chance against typical opponents (${weeks[0]!.opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` +
+    `Each score is a weekly win chance ${opponentsText(real?.length, `${weeks[0]!.opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them`)}, ${simWeeks} simulated weeks with a fixed seed. ` +
       `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` +
       (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""),
   );
@@ -1926,6 +1958,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
+  // Issue #222: past the time budget, the optional parts are skipped and listed in `partial`.
+  const t0 = performance.now();
+  const budget = typeof w.time_budget_ms === "number" && w.time_budget_ms >= 0 ? w.time_budget_ms : undefined;
+  const overBudget = () => budget !== undefined && performance.now() - t0 > budget;
+  const partial: string[] = [];
   const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...(screen ? { screen } : {}) });
   const winPct = (x: number) => Math.round(x * 100);
@@ -1939,7 +1976,19 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const w0 = st.env.weeks[0]!;
   const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse: WaiverOutput["best_use_of_adds"];
-  if (w.adds_left !== undefined) {
+  // Issue #68: this matchup's number for each ranked move, from the live streaming model (never blended with the horizon's).
+  // Issue #222: worked out before the group of adds, moves in rank order; past the budget the rest go without it.
+  const liveScores: (ThisMatchup | undefined)[] = [];
+  if (live) {
+    for (let i = 0; i < moves.length; i++) {
+      if (overBudget()) { partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name))); break; }
+      const e = moves[i]!.add;
+      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
+    }
+  }
+  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
+    partial.push(PARTIAL_GROUP);
+  } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
     else {
@@ -2033,8 +2082,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
     out.this_matchup_baseline = live.baseline;
     for (let i = 0; i < out.moves.length; i++) {
-      const e = moves[i]!.add;
-      const t = live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, out.moves[i]!.drop);
+      const t = liveScores[i];
       if (t) out.moves[i]!.this_matchup = t;
     }
     if (w.rank_by === "this_matchup") {
@@ -2043,6 +2091,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     }
     out.assumptions.unshift(LIVE_WAIVER_NOTE);
   }
+  if (partial.length) out.partial = partial;
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked) n.explanation = eachWording(n.explanation);
@@ -2154,6 +2203,9 @@ const FORCED_OPTIONS = 5;
 const SCREEN_WEEKS = 600;
 /** Issue #173: with a screen, the group of adds is chosen among the best this many screened candidates (each step re-ranks them). */
 const GROUP_FROM = 12;
+/** Issue #222: the lines for what the time budget skipped. */
+export const PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+export const partialMatchup = (adds: string[]) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 /** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */
