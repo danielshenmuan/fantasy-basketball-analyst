@@ -4340,6 +4340,7 @@ function scoreRoster(roster, env, simWeeks = env.simWeeks) {
 }
 var diff = (a, b) => Object.fromEntries(Object.keys(a.categories).map((c) => [c, a.categories[c] - b.categories[c]]));
 var pointsDiff = (a, b) => a.points !== undefined && b.points !== undefined ? a.points - b.points : undefined;
+var byTotalGain = (a, b) => b.delta - a.delta || b.addDelta - a.addDelta;
 function entersLineup(roster, entry, env) {
   const pad = Math.max(0, env.slots - roster.length);
   const list = pad > 0 ? [...roster, ...padding(env, pad)] : roster;
@@ -4414,7 +4415,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
       }
       picks.push({ ...pick, addGain });
     }
-    return picks.sort((a, b) => b.addGain - a.addGain);
+    return picks.sort((a, b) => b.win - a.win || b.addGain - a.addGain);
   };
   const unranked = [];
   let kept = candidates;
@@ -4446,7 +4447,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
     }
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {} });
   }
-  moves.sort((a, b) => b.addDelta - a.addDelta);
+  moves.sort(byTotalGain);
   return { baseline, moves, unranked, kept };
 }
 function rankForcedDrops(roster, over, env) {
@@ -9761,7 +9762,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
