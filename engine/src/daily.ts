@@ -2,6 +2,7 @@ import type { Scenario, PlayerRef } from "./analyze";
 import { addDays, gameWeights } from "./availability";
 import { fieldDay, parsePositions, slotCount, type Slots } from "./lineup";
 import { expectedOver, type CategoryStatus } from "./catstatus";
+import { doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable } from "./pool";
 import { buildPool, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, type CandidateList, type PoolInfo, type UserAvailability } from "./pool";
 import type { RoleChange } from "./recent";
 import { CATEGORIES } from "./types";
@@ -111,7 +112,11 @@ export interface DailyOutput {
       counted_days: string[];
       /** Issue #219: the days in `days_played` your lineup is already full, so he sits (he counts for nothing those days). */
       full_days: string[];
+      /** Issue #215: he is listed Questionable (or a game-time decision): the risk, in one line. */
+      risk?: string;
     } & MoveEffect & PickInfo & DropInfo)[];
+    /** Issue #215: candidates left out because the league page lists them Doubtful (never suggested). */
+    doubtful_skipped?: string[];
     /** Issue #58: a streamer would help only by dropping a player who may not be dropped (the rule, `keep` or `droppable`): "No drop is worth it." */
     no_drop?: true;
     /** Issue #58: the best drop would be a player who is out, but the injured list is full: "IL full (4 of 4): move one back or drop a bench player." */
@@ -233,6 +238,8 @@ export interface StreamPlan {
     /** Issue #160: a step added for its games within VOLUME_TOLERANCE rather than for a gain (its `delta_points` may be negative). */
     for_games?: true;
     ownership?: { pct_rostered?: number; pct_change?: number };
+    /** Issue #215: he is listed Questionable (or a game-time decision): the risk, in one line. */
+    risk?: string;
   } & MoveEffect & PickInfo & DropInfo)[];
   /**
    * Every day of the matchup period: who holds the streaming spot (the player step one drops, or null for an open spot, until the
@@ -814,11 +821,16 @@ export function runDaily<T>(
     const options: Option[] = [];
     const found: Option[] = [];
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
-    const pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number } }[] = [];
+    const pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number }; /** Issue #215. */ risk?: string }[] = [];
     let simulated = 0;
+    // Issue #215: a Doubtful player is never suggested; a Questionable one only with the risk stated.
+    const doubtfulSkipped = new Set(poolInfo?.doubtful ?? []);
+    const riskOf = new Map<number, string>();
     for (const c of candidates) {
+      if (taggedDoubtful(c.injury)) { doubtfulSkipped.add(c.name); continue; }
       const h = resolvePlayer(c.name, snapshot.players);
       if (h.status !== "matched") { notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`); continue; }
+      if (c.injury && taggedQuestionable(c.injury)) riskOf.set(h.player.id, questionableRisk(h.player.name, c.injury));
       if (avail.exclude.has(h.player.id)) continue;
       const e0 = a.estimated.get(h.player.id);
       if (!e0 || base.some((r) => r.entry.id === e0.id)) continue;
@@ -828,7 +840,7 @@ export function runDaily<T>(
       const own = typeof (c as { pct_rostered?: unknown }).pct_rostered === "number" || typeof (c as { pct_change?: unknown }).pct_change === "number"
         ? { ...(typeof (c as { pct_rostered?: unknown }).pct_rostered === "number" ? { pct_rostered: (c as { pct_rostered: number }).pct_rostered } : {}), ...(typeof (c as { pct_change?: unknown }).pct_change === "number" ? { pct_change: (c as { pct_change: number }).pct_change } : {}) }
         : undefined;
-      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...(own ? { ownership: own } : {}) });
+      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...(own ? { ownership: own } : {}), ...(riskOf.has(e.id) ? { risk: riskOf.get(e.id)! } : {}) });
       if (row.dates.size === 0) continue;
       simulated++;
       for (const d of drops) {
@@ -906,10 +918,13 @@ export function runDaily<T>(
         add: f.add, drop: f.drop, days_played: f.days_played, counted_days: f.counted_days, full_days: f.full_days, week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
         ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing, ...f.info,
+        ...(riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id)! } : {}),
       })),
+      ...(doubtfulSkipped.size ? { doubtful_skipped: [...doubtfulSkipped] } : {}),
       ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
       ...(dropOptions ? { drop_options: dropOptions } : {}),
     };
+    if (doubtfulSkipped.size) notes.push(doubtfulSkipNote([...doubtfulSkipped]));
     {
       // Issue #58: nothing may be dropped, the IL is full, and the players never dropped.
       // "No drop is worth it": a streamer would help, but only by dropping a player the rule keeps.
@@ -1072,7 +1087,7 @@ function streamPlan(p: {
   /** Issue #85: the season check on a step that drops an earlier add (off with `stream.droppable`); `unit` puts a gain on the cost's. */
   seasonCheck?: { weeksLeft: number; unit: number };
   addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
-  pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number } }[]; quick: number; weeks: number;
+  pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number }; risk?: string }[]; quick: number; weeks: number;
   evaluate: (rows: Row[], weeks: number) => DailyOutcome; pickDay: (rows: Row[], date: string) => Row[];
   /** Fewer steps than the adds left (issue #161: the share of the adds one spot may use). */
   maxSteps?: number;
@@ -1207,6 +1222,7 @@ function streamPlan(p: {
       ...(i === 0 ? p.dropInfo(x.c) : later ? { drop_cost: later } : {}),
       ...(forGames.has(x.c.entry.id) ? { for_games: true as const } : {}),
       ...(p.pool.find((q) => q.entry.id === x.c.entry.id)?.ownership ? { ownership: p.pool.find((q) => q.entry.id === x.c.entry.id)!.ownership } : {}),
+      ...(p.pool.find((q) => q.entry.id === x.c.entry.id)?.risk ? { risk: p.pool.find((q) => q.entry.id === x.c.entry.id)!.risk! } : {}),
       ...(p.extras !== false && dayOf(x.start) > p.firstAdd ? { provisional: true as const } : {}),
     });
     outs.push(outcome);
