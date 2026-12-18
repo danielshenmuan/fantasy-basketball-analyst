@@ -108,11 +108,12 @@ export interface AnyAnalyzeOutput {
   /** Players left out because their name was not found or could be more than one player. Mention these first, ahead of any number. */
   warnings: string[];
   /** Strongest to weakest: where your expected week total stands among typical teams (no luck). */
-  ranking: { category: string; band: Band; percentile: number }[];
+  /** Absent when `league_rank.source` is "leaguemates" (issue #210). */
+  ranking?: { category: string; band: Band; percentile: number }[];
   /** Points leagues: the stat weights, and where your expected week sits among typical teams (no luck). */
   points?: { weights: Weights; expected_week_points: number; percentile: number; band: Band };
   /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. */
-  percentile_basis: PercentileBasis;
+  percentile_basis?: PercentileBasis;
   assumptions: string[];
   matchup?: AnyMatchupOutput;
   waiver?: WaiverOutput;
