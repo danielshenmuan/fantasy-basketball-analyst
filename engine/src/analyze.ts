@@ -563,7 +563,7 @@ export interface PlayerGames {
 export interface PercentileBasis {
   /** What the team is compared with: simulated drafts of a league the same size, not the user's real league. */
   benchmark: string;
-  /** Players summed: your best lineup of active players. */
+  /** Players summed: every active player, bench included (issue #209). */
   counted_players: number;
   counted: string;
   /** Players on IL: left out of every percentile. */
@@ -573,16 +573,16 @@ export interface PercentileBasis {
   /** One plain sentence to say before quoting any percentile. */
   say: string;
   /**
-   * Issue #64: daily-lock leagues. The team check uses weekly lineups, so a bench player counts 0 though he starts on nights a
-   * starter has no game: it does not measure one player's value (adding or dropping him). Say it whenever the check is used for that.
+   * Issue #64: daily-lock leagues. Since issue #209 every active player counts in the percentiles, with no daily starter limit:
+   * it does not measure one player's value (adding or dropping him). Say it whenever the check is used for that.
    */
   daily_lineups_note?: string;
 }
 /** Issue #64: the team check in a daily-lock league. */
-export const TEAM_CHECK_DAILY_NOTE = "Weekly lineups: bench players count 0 here, though in your daily-lineup league they start on nights a starter has no game. This check does not measure one player's value; the waiver and trade tools score that with daily lineups.";
+export const TEAM_CHECK_DAILY_NOTE = "Every active player counts here, bench included, as if each plays all his games; the daily limit on starters is not applied to these percentiles. This check does not measure one player's value; the waiver and trade tools score that with daily lineups.";
 export function percentileBasis(o: { teams: number; leagues: number; counted: number; il: string[]; bench?: string[]; week: boolean; daily?: boolean }): PercentileBasis {
   const benchmark = `teams from ${o.leagues} simulated ${o.teams}-team snake drafts (a benchmark of a league the same size, not a rank in your league)`;
-  const counted = `your best ${o.counted} active players (the lineup that counts)${o.week ? ", with this week's games" : ""}`;
+  const counted = `all ${o.counted} of your active players, bench included${o.week ? ", with this week's games" : ""}`;
   const left = [
     ...(o.il.length ? [`${o.il.join(", ")} (IL)`] : []),
     ...(o.bench?.length ? [`${o.bench.join(", ")} (bench)`] : []),
@@ -908,8 +908,8 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
       shots: { fgm: a.fgm ?? a.fga * a.fg_pct, fga: a.fga, ftm: a.ftm ?? a.fta * a.ft_pct, fta: a.fta },
     };
   });
-  const lineupSlots = lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots).slots;
-  const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots });
+  // Issue #209: the simulated teams count every roster spot, the same way the user's whole active roster is counted.
+  const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots: roster_spots });
 
   const names: NameResult[] = [];
   const seasonGames = seasonGamesOf(snapshot.players, currentSeason);
@@ -947,7 +947,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     percentile_basis: percentileBasis({
       teams, leagues: benchmark.leagues, counted: result.players.filter((p) => p.counted).length, week: false,
       il: result.players.filter((p) => p.status === "IL").map((p) => p.name),
-      bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name), daily: input.league.lineup_lock === "daily",
+      daily: input.league.lineup_lock === "daily",
     }),
     warnings: [...leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]), ...(matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)],
     ...(matchup ? { matchup } : {}),

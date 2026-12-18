@@ -65,12 +65,13 @@ describe("issue #99: team check among leaguemates", () => {
     expect(pts(withBench).you).toBeGreaterThan(pts(empty).you);
   }, 60000);
 
-  test("weekly lock: best N only, so the bench adds nothing", () => {
+  test("weekly lock: every active player counts (issue #209), so bench players add their stats", () => {
     const top10 = draft[6]!.slice(0, 10), others = mates(6);
     const worst = order.slice(-3).map((i) => ({ name: fixture[i]!.name }));
     const a = check("weekly", [...top10, ...worst], others).league_rank!, b = check("weekly", top10, others).league_rank!;
     expect(a.lineup).toBe("weekly");
-    expect(a.headline.expected_categories).toBe(b.headline.expected_categories!);
+    const pts = (x: typeof a) => x.categories.find((c) => c.category === "PTS")!.you;
+    expect(pts(a)).toBeGreaterThan(pts(b));
   }, 60000);
 
   test("daily lock without the leaguemates' rosters: typical teams fielded day by day, percentiles, and it says so", () => {

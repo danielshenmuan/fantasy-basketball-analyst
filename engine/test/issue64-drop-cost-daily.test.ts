@@ -39,10 +39,10 @@ describe("issue #64: drop cost with daily lineups", () => {
   }, 120000);
 });
 
-describe("issue #64: the team check in a daily-lock league says bench players count 0", () => {
+describe("issue #64: the team check in a daily-lock league says it does not value one player (bench counted since #209)", () => {
   test("daily: the note; weekly or unset: none", () => {
     const tc = (lg: object) => analyze({ league: { teams: 12, roster_spots: 13, ...lg }, roster } as never, snapshot).percentile_basis;
-    expect(tc({ lineup_lock: "daily" }).daily_lineups_note).toMatch(/^Weekly lineups: bench players count 0/);
+    expect(tc({ lineup_lock: "daily" }).daily_lineups_note).toMatch(/^Every active player counts here, bench included/);
     expect(tc({ lineup_lock: "weekly" }).daily_lineups_note).toBeUndefined();
     expect(tc({}).daily_lineups_note).toBeUndefined();
   });
