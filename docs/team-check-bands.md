@@ -2,10 +2,10 @@
 
 Season-long strength of a roster, category by category, against simulated leagues (`engine/src/assess.ts`, `engine/src/simulate.ts`).
 
-1. Simulate many snake drafts of `teams x roster_spots` players (each pick is one of the best few remaining). Each simulated team's best `lineup_slots` players, by total score, are its lineup.
+1. Simulate many snake drafts of `teams x roster_spots` players (each pick is one of the best few remaining). Every player on each simulated team counts (since 2026-12-18, issue #209: before, only each team's best `lineup_slots` did). The user's whole active roster counts the same way, bench included; IL players are left out of the percentiles.
 2. For every category, each simulated team gets a number; the roster's number is placed among them (its percentile). Bands: elite >= 85, strong >= 60, neutral >= 40, otherwise weak.
-3. The number is the sum of the lineup's category scores for PTS, REB, AST, STL, BLK, 3PM and TO.
-4. **FG% and FT% are ranked by the team's rate** (made / attempted over the lineup), since 2026-11-25 (issue #24). Before, they were the sum of attempt-weighted impact scores, which rewards shot volume: a team with many free-throw attempts at a mediocre rate could rank high. The weekly matchup compares made / attempted, so the band now agrees with it. A player with no data, or an empty slot, shoots like the average drafted player. Callers that give no made/attempted shots to `simulateBenchmark` (older code) still get the impact sum.
+3. The number is the sum of the roster's category scores for PTS, REB, AST, STL, BLK, 3PM and TO.
+4. **FG% and FT% are ranked by the team's rate** (made / attempted over the roster), since 2026-11-25 (issue #24). Before, they were the sum of attempt-weighted impact scores, which rewards shot volume: a team with many free-throw attempts at a mediocre rate could rank high. The weekly matchup compares made / attempted, so the band now agrees with it. A player with no data, or an empty slot, shoots like the average drafted player. Callers that give no made/attempted shots to `simulateBenchmark` (older code) still get the impact sum.
 
 ## Effect of the change (150 simulated-draft rosters, 13 slots, flat 3.4 games, typical opponents)
 

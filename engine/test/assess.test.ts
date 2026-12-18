@@ -57,9 +57,9 @@ describe("assessTeam", () => {
     const b = assessTeam(top(12), baseline, bench, { reference: REF });
     for (const c of CATEGORIES) expect(a.categories[c].total).toBeCloseTo(b.categories[c].total, 12);
   });
-  test("more players than spots: best 13 count", () => {
+  test("more players than spots: all 15 count (issue #209)", () => {
     const a = assessTeam(top(15), baseline, bench, { reference: REF });
-    expect(a.players.filter((p) => p.counted).length).toBe(13);
+    expect(a.players.filter((p) => p.counted).length).toBe(15);
   });
   test("result carries assumptions and engine version", () => {
     const a = assessTeam(top(13), baseline, bench, { reference: REF });
