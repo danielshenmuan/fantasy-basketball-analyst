@@ -463,7 +463,7 @@ export function buildTeamCheckCard(o: TeamCheckSource, teamName?: string): TeamC
  */
 export function applyLeagueRank(card: TeamCheckCard, lr: import("./leaguerank").LeagueRank): void {
   const bandOf = (p: number): Band => (p >= 85 ? "elite" : p >= 60 ? "strong" : p >= 40 ? "neutral" : "weak");
-  const how = lr.lineup === "daily" ? "whole roster, daily lineups" : `best ${lr.slots}`;
+  const how = lr.lineup === "daily" ? "whole roster, daily lineups" : "whole roster";
   const byCat = new Map(lr.categories.map((c) => [c.category, c]));
   const known = card.rows.filter((r) => byCat.has(r.name));
   if (lr.source === "leaguemates") {

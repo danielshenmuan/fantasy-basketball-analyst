@@ -15,8 +15,8 @@ import type { EachCategory } from "./matchup";
  *
  * Every team (yours and each leaguemate's, read from the league) is played the same way over the next `weeks` weeks of the real
  * NBA schedule: in a daily-lock league each day the best `slots` players among those whose team plays that day (bench players
- * start on idle days: matchup.ts `dayPicker`, the same code the typical opponents use); in a weekly-lock league the best
- * `slots` players' games all week. Totals are per week (the horizon divided by its weeks). Then, per category, your rank among
+ * start on idle days: matchup.ts `dayPicker`, the same code the typical opponents use); in a weekly-lock league every active
+ * player's games all week, bench included (issue #209: no best-`slots` cut). Totals are per week (the horizon divided by its weeks). Then, per category, your rank among
  * the teams and your value against the league average; and the headline: expected categories won a week (each-category
  * leagues) or the week win chance (one-win leagues) against a leaguemate drawn at random, simulated with the usual weekly luck,
  * with every team's same number so you get a rank by it too.
@@ -39,7 +39,7 @@ export interface LeagueRank {
   source: "leaguemates" | "simulated";
   /** Teams ranked (yours included), or typical teams compared with. */
   teams: number;
-  /** How lineups were counted: day by day (whole roster) or the best `slots` players all week. */
+  /** How lineups were counted: day by day (whole roster, `slots` starters a day) or every active player all week. */
   lineup: "daily" | "weekly";
   slots: number;
   /** First day and number of weeks counted. */
@@ -206,16 +206,17 @@ export function leagueRank(
       }
       t = { t: sum, ddGames, tdGames };
     } else if (!r.some((p) => p.out)) {
-      t = anyTotals(r.map((p) => ({ base: p.base, games: sched.on(p.team).size, value: p.value })), slots);
+      // Issue #209: every active player's games count, bench included (no best-`slots` cut).
+      t = anyTotals(r.map((p) => ({ base: p.base, games: sched.on(p.team).size, value: p.value })), cap);
     } else {
-      // Weekly lock: week by week, the players on the roster that week (back by its last day), the best `slots` all week.
+      // Weekly lock: week by week, every player on the roster that week (back by its last day), bench included (issue #209).
       let acc: AnyTotals | undefined;
       for (let k = 0; k < weeks; k++) {
         const wDays = sched.days.filter((d) => d >= addDays(from, 7 * k) && d <= addDays(from, 7 * k + 6));
         if (!wDays.length) continue;
         const end = addDays(from, 7 * k + 6);
         const on = sorted.filter((p) => !p.out || present(p, end)).slice(0, cap);
-        const week = anyTotals(on.map((p) => ({ base: p.base, value: p.value, games: wDays.reduce((s, d) => s + (sched.on(p.team).get(d) ?? 0) * weightOn(p, d), 0) })), slots);
+        const week = anyTotals(on.map((p) => ({ base: p.base, value: p.value, games: wDays.reduce((s, d) => s + (sched.on(p.team).get(d) ?? 0) * weightOn(p, d), 0) })), cap);
         acc = acc ? plusAny(acc, week) : week;
       }
       t = acc ?? { t: zeroBase(), ddGames: [], tdGames: [] };
@@ -266,7 +267,7 @@ export function leagueRank(
     headline.rank = 1 + table.filter((x) => !x.you && x.value > round(you.all)).length;
     if (headline.punt) headline.punt.rank = 1 + table.filter((x) => !x.you && x.punt_value! > round(you.kept!)).length;
   }
-  const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `the best ${slots} players' games each week`;
+  const lineupText = daily ? `the whole active roster with daily lineups (the best ${slots} with a game each day)` : `every active player's games each week, bench included`;
   const say = real
     ? `Ranked among the ${field.length + 1} teams in your league, every roster counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`
     : `Compared with typical teams from simulated ${teams}-team drafts (your leaguemates' rosters were not read), every team counted the same way: ${lineupText}, over the next ${weeksCounted} weeks of the real schedule.`;

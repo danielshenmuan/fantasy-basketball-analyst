@@ -54,7 +54,7 @@ export interface WaiverCard {
      * Issue #68, live waiver: this matchup on the live model (the streaming plan's number for the same move): the change in
      * category wins (each-category), points of week win chance (one win) or expected points (points), and his games left.
      */
-    this_matchup?: { delta: number; games: number };
+    this_matchup?: { delta: number; games: number; /** Issue #219: his games placed in a counted slot, and the days he sits because the lineup is full. */ counted: number; full_days: string[] };
   }[];
   /** Issue #68, live waiver: what the rows' own number covers ("next matchup", "next 2 matchups"); absent: `matchupsLabel(matchups)`. */
   matchups_label?: string;
@@ -106,6 +106,10 @@ export interface WaiverCardContext {
   /** Each-category league with a stated punt (issue #73). */
   eachPunt?: string[];
 }
+/** Issue #219: every add listed sits this matchup, because your lineup is already full on each day he plays. */
+export const lineupFullLine = (days: string[]) =>
+  `Your lineup is full${days.length ? ` on ${days.map(weekday).join(", ")}` : ""}, so none of these adds would be counted this matchup: this matchup's change comes from the drop alone.`;
+const weekday = (d: string) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(`${d}T12:00:00Z`).getUTCDay()]!;
 /** Issue #68. */
 export const NO_ADDS_LEFT = "No adds left: no pickup can be made this matchup.";
 export const FRESH_PERIOD = "Fresh period, live score not used.";
@@ -130,6 +134,13 @@ export function afterLabel(periodWeeks: number[]): string {
   const long = periodWeeks.some((w) => w !== 1);
   if (periodWeeks.length <= 1) return long ? "next matchup period" : "next week";
   return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
+}
+
+/** Issue #219: his games left this matchup, and how many of them count (the rest sit because the lineup is full). */
+function tmGames(t: { games: number; counted: number; full_days: string[] }): string {
+  const g = `${t.games} game${t.games === 1 ? "" : "s"} left`;
+  if (t.counted === t.games) return g;
+  return `${g}, ${t.counted} counted (lineup full ${t.full_days.map(weekday).join(", ")})`;
 }
 
 export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCard {
@@ -158,8 +169,15 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
       : each && m.categories_delta ? { categories: topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats) }
       : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...(punted ?? []), ...decidedCats]) } : {}),
     ...(m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}),
-    ...(live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games } } : {}),
+    ...(live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}),
   }));
+  // Issue #219: no add is counted this matchup (the lineup is full on every day they play): say so once, instead of a list of
+  // the same numbers that come from the drop alone.
+  const full = live && rows.length > 0 && rows.every((r) => r.this_matchup && r.this_matchup.counted === 0);
+  if (full) {
+    const fullDays = [...new Set(rows.flatMap((r) => r.this_matchup!.full_days))].sort();
+    notes.unshift(lineupFullLine(fullDays));
+  }
   // Issue #68: the waiver numbers never start from the live score, so the live gaps are not shown beside them.
   const decided = decidedLines(status), gaps: ReturnType<typeof liveGaps> = [];
   const noGain = o.not_ranked.filter((u) => u.reason === "no-gain-from-add").length;
@@ -238,7 +256,7 @@ export function renderWaiverCard(card: WaiverCard): string {
       const w = Math.min(100, (Math.max(0, val(r)) / scale) * 100);
       const meta: string[] = [];
       // Issue #68: this matchup's number (the streaming plan's), apart from the row's own.
-      if (r.this_matchup) meta.push(`<span>This matchup <b class="${dir(r.this_matchup.delta)}">${cats ? signedWins(r.this_matchup.delta) : signed(r.this_matchup.delta)}</b>, ${r.this_matchup.games} game${r.this_matchup.games === 1 ? "" : "s"} left</span>`);
+      if (r.this_matchup) meta.push(`<span>This matchup <b class="${dir(r.this_matchup.delta)}">${cats ? signedWins(r.this_matchup.delta) : signed(r.this_matchup.delta)}</b>, ${tmGames(r.this_matchup)}</span>`);
       if (r.games !== undefined) meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
       if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
       if (r.categories?.length) meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ")}</span>`);

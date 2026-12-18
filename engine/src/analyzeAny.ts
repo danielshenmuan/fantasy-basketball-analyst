@@ -220,11 +220,13 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   // Team-check analogue: where your expected week sits among typical teams.
   const thisMonday = mondayOf(snapshot.generated_at);
   const wk0 = scheduleWeek(thisMonday);
-  const set0 = lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots);
-  const slots0 = set0.slots;
+  lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots); // checks the slot settings
   const myEntries = resolveList(input.roster, snapshot, estimatedRos, names);
-  const typical0 = typicalAnyOpponents(poolRos as never, { teams, rosterSpots: roster_spots }, slots0, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
-  const mine0 = anyTotals(myEntries.map((e) => ({ base: e.base!, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), set0.slotList ?? slots0);
+  // Issue #209: every active player counts, bench included, on your team and on the typical teams alike.
+  const myActive = myEntries.filter((e) => !e.il); // resolveList already leaves IL players out; kept explicit
+  const counted0 = Math.max(roster_spots, myActive.length);
+  const typical0 = typicalAnyOpponents(poolRos as never, { teams, rosterSpots: roster_spots }, roster_spots, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
+  const mine0 = anyTotals(myActive.map((e) => ({ base: e.base!, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), counted0);
   const ranking = weights ? [] : codes.map((c) => {
     const mineV = categoryValue(c, mine0.t);
     const worse = typical0.filter((o) => (isLowerCategory(c) ? categoryValue(c, o.t) > mineV : categoryValue(c, o.t) < mineV)).length;
@@ -237,7 +239,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     snapshot: { generated_at: snapshot.generated_at, reference_season: snapshot.reference_season },
     league: input.league, names, ranking, assumptions, warnings: [],
     percentile_basis: percentileBasis({
-      teams, leagues: 300, counted: Math.min(slots0, myEntries.length), week: true, daily: input.league.lineup_lock === "daily",
+      teams, leagues: 300, counted: myActive.length, week: true, daily: input.league.lineup_lock === "daily",
       il: input.roster.filter((r) => r.status === "IL").map((r) => { const h = resolvePlayer(r.name, snapshot.players); return h.status === "matched" ? h.player.name : r.name; }),
     }),
   };
