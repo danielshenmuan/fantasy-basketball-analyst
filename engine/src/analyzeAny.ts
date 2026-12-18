@@ -321,6 +321,8 @@ function anyMoveSetup(
   const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
   const real = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
+  // The daily line's "Typical opponents are fielded the same way" is about simulated teams: here they are the real ones.
+  if (rw) for (let i = 0; i < assumptions.length; i++) assumptions[i] = assumptions[i]!.replace("Typical opponents are fielded the same way (positions ignored for them).", "The opponents' rosters are fielded the same way (positions ignored for them).");
   if (rw) assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((x) => x.start ?? "")));
   return { env, openSpot, waiverSpot, ...(season ? { season } : {}), ...(real ? { real } : {}), estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }

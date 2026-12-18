@@ -56,6 +56,13 @@ describe("issue #226: trades against the league's real teams", () => {
     expect(p.assumptions.join(" ")).toContain("in a week you face the trade partner, they have their roster after the trade");
   }, 120000);
 
+  test("daily lineups: the daily line names the real opponents, never typical ones", () => {
+    const t = (analyzeLeague({ league: { teams: 4, roster_spots: 13, lineup_lock: "daily" }, roster: mine.map(ref), as_of: day(-1), trade: { ...trade, league_rosters: rosters, schedule: both("Strong") } } as unknown as AnalyzeInput, snapshot) as { trade: TradeOutput }).trade;
+    const a = t.assumptions.join(" ");
+    expect(a).toContain("The opponents' rosters are fielded the same way");
+    expect(a.toLowerCase()).not.toContain("typical opponents");
+  }, 120000);
+
   test("a schedule that names an unknown team stops with a plain error", () => {
     expect(() => run({ league_rosters: rosters, schedule: both("Nobody") })).toThrow('trade.schedule names "Nobody"');
   });
