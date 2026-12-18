@@ -55,20 +55,27 @@ export function madeAttempted(v: unknown): [number, number] | null {
 // ── players ─────────────────────────────────────────────────────────────────
 
 /**
- * Yahoo status -> the engine's injury tag. O -> OUT; INJ, SUSP, NA as they are; Q, GTD, DTD and any code we have not seen ->
- * the code itself when the engine treats it as a game-time decision, else GTD (questionable).
+ * Yahoo status -> the engine's injury tag. Issue #191: Yahoo sends each NBA designation as its own code (checked live Dec 17:
+ * O, OFS, P, Q, D, NA), so they are passed on separately instead of collapsed. Read `status_code`, not the reader's `status`,
+ * because the vendored reader folds P, D and OFS into "Q".
+ * - O -> OUT; INJ, SUSP, NA as they are.
+ * - OFS (Out For Season) -> OFS: counted out for every week left (it used to become GTD and count as playing).
+ * - P (Probable) -> P: counted as playing, no game-time check.
+ * - Q, GTD, DTD -> as they are: game-time decision (counted as playing, also scored as sitting).
+ * - D (Doubtful) -> D: game-time decision too, shown as Doubtful.
+ * - Any code we have not seen -> GTD (questionable).
  */
 export function injuryTag(p: Pick<YahooPlayer, "status" | "status_code">): string | undefined {
+  const c = p.status_code.trim().toUpperCase();
+  if (c === "OFS") return "OFS";
   switch (p.status) {
     case "OK": return undefined;
     case "O": return "OUT";
     case "INJ": return "INJ";
     case "SUSP": return "SUSP";
     case "NA": return "NA";
-    default: {
-      const c = p.status_code.trim().toUpperCase();
-      return c === "GTD" || c === "DTD" || c === "Q" ? c : "GTD";
-    }
+    default:
+      return c === "GTD" || c === "DTD" || c === "Q" || c === "P" || c === "D" ? c : "GTD";
   }
 }
 

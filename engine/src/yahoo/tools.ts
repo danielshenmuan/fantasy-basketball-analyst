@@ -351,7 +351,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "yahoo_roster",
-    description: "One team's roster for a date (default today): each player with positions, IL slot as status \"IL\", the injury tag (Yahoo O -> OUT; Q, GTD, DTD and unknown codes are questionable), Yahoo's own status words and body part, and a news flag. with_ranks adds Yahoo's season rank and % rostered (for trades; 1 more call per 25 players). Use for the user's team, a trade partner or an opponent.",
+    description: "One team's roster for a date (default today): each player with positions, IL slot as status \"IL\", the injury tag (Yahoo O -> OUT, OFS -> OFS out for the season, P -> P plays, Q and D -> game-time decision, unknown codes questionable), Yahoo's own status words and body part, and a news flag. with_ranks adds Yahoo's season rank and % rostered (for trades; 1 more call per 25 players). Use for the user's team, a trade partner or an opponent.",
     inputSchema: obj({ team_key: TEAM, date: s("string", "YYYY-MM-DD; default today."), with_ranks: s("boolean", "Add rank and pct_rostered (trades).") }, ["team_key"]),
     yahoo: true,
     async run(a, y) {

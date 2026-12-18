@@ -909,8 +909,10 @@ var outForSeason = (tag) => {
 };
 function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period) {
   const t = (tag ?? "").trim().toUpperCase();
-  if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY")
+  if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY" || t === "D" || t === "DOUBTFUL")
     return { flag: `${t}: counted as playing (status as read from the league page)` };
+  if (t === "P" || t === "PROBABLE")
+    return {};
   if (outForSeason(tag) && !returnDate)
     return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
@@ -3410,6 +3412,9 @@ function madeAttempted(v) {
   return m ? [Number(m[1]), Number(m[2])] : null;
 }
 function injuryTag(p) {
+  const c = p.status_code.trim().toUpperCase();
+  if (c === "OFS")
+    return "OFS";
   switch (p.status) {
     case "OK":
       return;
@@ -3421,10 +3426,8 @@ function injuryTag(p) {
       return "SUSP";
     case "NA":
       return "NA";
-    default: {
-      const c = p.status_code.trim().toUpperCase();
-      return c === "GTD" || c === "DTD" || c === "Q" ? c : "GTD";
-    }
+    default:
+      return c === "GTD" || c === "DTD" || c === "Q" || c === "P" || c === "D" ? c : "GTD";
   }
 }
 function seasonRank(p) {
@@ -5606,7 +5609,7 @@ function typicalOpponentDays(input, snapshot, start, gamesFor, length) {
 // src/gtd.ts
 var GTD_GAP = 0.2;
 var GTD_POINTS_GAP = 2;
-var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY"]);
+var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY", "D", "DOUBTFUL"]);
 var isPoints = (o) => o.expected_points !== undefined || o.daily?.likely_final.expected_points !== undefined;
 function weekWinPct(o) {
   if (!isPoints(o))
@@ -15339,7 +15342,7 @@ var TOOLS = [
   },
   {
     name: "yahoo_roster",
-    description: `One team's roster for a date (default today): each player with positions, IL slot as status "IL", the injury tag (Yahoo O -> OUT; Q, GTD, DTD and unknown codes are questionable), Yahoo's own status words and body part, and a news flag. with_ranks adds Yahoo's season rank and % rostered (for trades; 1 more call per 25 players). Use for the user's team, a trade partner or an opponent.`,
+    description: `One team's roster for a date (default today): each player with positions, IL slot as status "IL", the injury tag (Yahoo O -> OUT, OFS -> OFS out for the season, P -> P plays, Q and D -> game-time decision, unknown codes questionable), Yahoo's own status words and body part, and a news flag. with_ranks adds Yahoo's season rank and % rostered (for trades; 1 more call per 25 players). Use for the user's team, a trade partner or an opponent.`,
     inputSchema: obj({ team_key: TEAM, date: s("string", "YYYY-MM-DD; default today."), with_ranks: s("boolean", "Add rank and pct_rostered (trades).") }, ["team_key"]),
     yahoo: true,
     async run(a, y) {
