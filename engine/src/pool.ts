@@ -14,6 +14,12 @@ import { nameTokens, resolvePlayer } from "./snapshot";
  *   more games first (for streaming: games on the days the user has an open lineup slot), so the cap keeps the ones who can play.
  */
 export const PER_CATEGORY = 15, PER_TARGET = 20, FALLBACK = 5, POOL_CAP = 60;
+/**
+ * Issue #187: the cap when every candidate is screened on a short run first (`waiver.screen_to`). Live check (Dec 18, 6 leagues):
+ * the cap of 60 cut 15 to 23 players per league, and in 5 of the 6 one of them ranked among the top 8 moves (as high as #3) once
+ * the cap was 100. Screening them cost about 1 to 2 seconds; no league's pool reached 100 (largest 83).
+ */
+export const SCREENED_POOL_CAP = 100;
 
 export interface PoolCandidate { name: string; positions?: string | string[]; injury?: string; return_date?: string }
 export interface CandidateList {
@@ -59,8 +65,9 @@ export function parseTargets(targets: unknown, codes: readonly string[]): string
 /**
  * Merge the host's sorted free-agent lists into one pool. `games(c)`: the candidate's games that matter (games left in the
  * period, or on open-slot days when streaming); undefined when unknown (no drop, no preference). `exclude`: name keys.
+ * `cap`: the most candidates kept (default POOL_CAP).
  */
-export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined }): { candidates: PoolCandidate[]; info: PoolInfo } {
+export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined; cap?: number }): { candidates: PoolCandidate[]; info: PoolInfo } {
   if (!Array.isArray(lists) || lists.length === 0) throw new Error("candidate_lists must list at least one sorted free-agent list");
   const targets = new Set(o.targets ?? []);
   const kinds = lists.map((l) => {
@@ -93,8 +100,9 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
     kept.push({ ...x, g: g ?? 0 });
   }
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
-  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
-  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
+  const cap = o.cap ?? POOL_CAP;
+  dropped.over_cap = Math.max(0, kept.length - cap);
+  const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, simulated: candidates.length } };
 }

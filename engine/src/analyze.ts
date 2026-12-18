@@ -42,7 +42,7 @@ import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from 
 import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
-import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
+import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, SCREENED_POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
 import { luckScale, type EachCategory } from "./matchup";
 import { categoryScores, eachOut, eachWording, formatOf, r2, type EachCategoryOut, type ScoringFormat } from "./eachcat";
 import { periodLuck } from "./period";
@@ -212,7 +212,8 @@ export interface WaiverInput extends MoveCommon {
   rank_by?: "horizon" | "this_matchup";
   /**
    * Issue #173: measure every candidate on a shorter run first, and only the best this many in full (head-to-head). Faster with
-   * a deep pool; the others are listed as not ranked. Default: every candidate in full.
+   * a deep pool; the others are listed as not ranked. Default: every candidate in full. With it, the pool built from
+   * `candidate_lists` keeps up to SCREENED_POOL_CAP players instead of POOL_CAP (issue #187).
    */
   screen_to?: number;
 }
@@ -1775,6 +1776,9 @@ export function overfull(input: AnalyzeInput): { players: number; spots: number;
 export const overLine = (o: { players: number; spots: number; drop: number; activate: string[] }): string =>
   `${o.players} players for ${o.spots} spots: drop ${o.drop}${o.activate.length ? ` to activate ${o.activate.join(" and ")}` : ""}.`;
 
+/** Issue #173: every candidate is screened on a short run first, and only the best `screen_to` are measured in full. */
+const screens = (w: WaiverInput) => w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0;
+
 /** Waiver candidates: a list of at most POOL_CAP players, or the host's sorted lists (issue #48). */
 export function checkWaiverCandidates(w: WaiverInput): void {
   if (w.candidate_lists !== undefined) return;
@@ -1812,6 +1816,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   if (w.candidate_lists) {
     const built = buildPool(w.candidate_lists, {
       targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [], exclude: avail.excludeKeys,
+      // Issue #187: a screened run can afford a deeper pool.
+      ...(screens(w) ? { cap: SCREENED_POOL_CAP } : {}),
       games: (c) => {
         if (!w0first.start) return undefined;
         const h = resolvePlayer(c.name, snapshot.players);
@@ -1858,7 +1864,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
-  const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
+  const screen = screens(w) ? { keep: w.screen_to!, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...(screen ? { screen } : {}) });
   const winPct = (x: number) => Math.round(x * 100);
   const puntOf = (after: Score) => (punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined

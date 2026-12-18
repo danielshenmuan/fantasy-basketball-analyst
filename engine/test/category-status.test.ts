@@ -4,7 +4,7 @@ import { analyze, renderStreamingCard, type PlayerSeason, type Snapshot } from "
 import { renderWaiverCard } from "../src/card-waiver";
 import { addDays } from "../src/availability";
 import { classifyCategories, DECIDED_CUTOFF, DECIDED_MIN_SHARE_PLAYED, gapText, type ClassifyInput } from "../src/catstatus";
-import { buildPool, FALLBACK, PER_CATEGORY, PER_TARGET, POOL_CAP } from "../src/pool";
+import { buildPool, FALLBACK, PER_CATEGORY, PER_TARGET, POOL_CAP, SCREENED_POOL_CAP } from "../src/pool";
 import type { WeeklyTotals } from "../src/matchup";
 import { CATEGORIES } from "../src/types";
 
@@ -170,6 +170,15 @@ describe("buildPool: the free-agent pool built around the deciding categories (i
     expect(info.sorts).toEqual(["AST (last 7 days)", "3PM (last 15 days)", "percent rostered"]);
     expect(info.dropped).toMatchObject({ tagged_out: 1, excluded: 1 });
     expect(info.simulated).toBe(c.length);
+  });
+  test("a screened run keeps a deeper pool (issue #187)", () => {
+    const lists = ["AST", "3PM", "PTS", "STL", "BLK", "REB", "FG%", "FT%"].map((by) => ({ by, players: P(by, 25) }));
+    const deep = buildPool(lists, { cap: SCREENED_POOL_CAP });
+    expect(deep.candidates.length).toBe(SCREENED_POOL_CAP);
+    expect(deep.info.dropped.over_cap).toBe(8 * PER_CATEGORY - SCREENED_POOL_CAP);
+    const def = buildPool(lists, {});
+    expect(def.candidates.length).toBe(POOL_CAP);
+    expect(deep.candidates.slice(0, POOL_CAP)).toEqual(def.candidates);
   });
   test("targets get more players and come first; the pool is capped", () => {
     const lists = ["AST", "3PM", "PTS", "STL", "BLK"].map((by) => ({ by, players: P(by, 25) }));
