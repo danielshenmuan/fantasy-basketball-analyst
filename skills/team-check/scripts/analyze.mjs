@@ -2800,6 +2800,8 @@ function buildWaiverCard(o, c) {
     notes.push(doubtfulSkipNote(o.doubtful_skipped));
   notes.push(...o.partial ?? []);
   const n = c.periodWeeks.length || 1;
+  const puntSet = new Set([...punted ?? [], ...c.eachPunt ?? []]);
+  const tmDelta = (t) => each ? t.delta_categories ?? 0 : c.points ? t.expected_points_delta ?? 0 : t.delta_points;
   const rows = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add,
     drop: m.drop,
@@ -2811,8 +2813,23 @@ function buildWaiverCard(o, c) {
     ...c.points ? m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {} : each && m.categories_delta ? { categories: topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats) } : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...punted ?? [], ...decidedCats]) } : {},
     ...m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {},
     ...m.risk ? { risk: m.risk } : {},
-    ...live && m.this_matchup ? { this_matchup: { delta: each ? m.this_matchup.delta_categories ?? 0 : c.points ? m.this_matchup.expected_points_delta ?? 0 : m.this_matchup.delta_points, games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}
-  }));
+    ...live && m.this_matchup ? { this_matchup: { delta: tmDelta(m.this_matchup), games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}
+  })).map((r, i) => {
+    const t = live ? o.moves[i].this_matchup : undefined;
+    if (!live || !t)
+      return r;
+    const pct = t.categories_pct ?? {};
+    const moved = c.categoryOrder.filter((k) => pct[k] && Math.abs(pct[k][1] - pct[k][0]) >= 2).sort((a, b) => Math.abs(pct[b][1] - pct[b][0]) - Math.abs(pct[a][1] - pct[a][0]));
+    const { categories: _c, category_wins: _w, games: _g, ...rest } = r;
+    const helps = moved.filter((k) => puntSet.has(k) && pct[k][1] > pct[k][0]);
+    return {
+      ...rest,
+      delta_points: tmDelta(t),
+      later: each ? r.category_wins ?? r.delta_points : r.delta_points,
+      ...moved.length ? { this_week_categories: moved.slice(0, 2).map((k) => ({ name: k, before: pct[k][0], after: pct[k][1] })) } : {},
+      ...helps.length ? { punt_helps: helps } : {}
+    };
+  });
   const full = live && rows.length > 0 && rows.every((r) => r.this_matchup && r.this_matchup.counted === 0);
   if (full) {
     const fullDays = [...new Set(rows.flatMap((r) => r.this_matchup.full_days))].sort();
@@ -2826,6 +2843,7 @@ function buildWaiverCard(o, c) {
     parts.push(`${noGain} other${noGain === 1 ? "" : "s"} add${noGain === 1 ? "s" : ""} nothing.`);
   if (slot)
     parts.push(`${slot} other${slot === 1 ? "" : "s"} leave${slot === 1 ? "s" : ""} a slot empty.`);
+  const tmBase = live ? each ? o.this_matchup_baseline.expected_categories ?? 0 : o.this_matchup_baseline.week_win_pct : 0;
   const f = o.forced_drop;
   const forced = f ? { line: f.line, dropped: f.dropped, options: f.options.map((x) => ({ name: x.drop, delta: each ? Math.round((x.delta_categories ?? 0) * n * 100) / 100 : x.delta_points })) } : undefined;
   return {
@@ -2833,15 +2851,17 @@ function buildWaiverCard(o, c) {
     ...each ? { unit: "categories", matchups: n } : {},
     ...forced ? { forced } : {},
     ...live ? { matchups_label: n <= 1 ? "next matchup" : `next ${n} matchups` } : {},
-    header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon },
-    baseline: { ...live ? { this_matchup: each ? o.this_matchup_baseline.expected_categories ?? 0 : o.this_matchup_baseline.week_win_pct } : {}, week_win_pct: o.baseline_week_win_pct, ...o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}, ...each && o.each_punt_fit ? { each_punt: { punted: o.each_punt_fit.punted, kept: o.each_punt_fit.kept, expected_categories: o.each_punt_fit.baseline_expected_categories } } : {}, ...each ? { expected_categories: o.baseline_expected_categories } : {} },
+    header: { team: c.teamName ?? "Your team", format: `${c.points ? "points" : `${c.categoryOrder.length} categories`}${c.daily ? ", daily lineups" : ""}`, horizon: live ? `this week${o.this_matchup_baseline.opponent ? ` vs ${o.this_matchup_baseline.opponent}` : ""}` : horizon },
+    baseline: { ...live ? { this_matchup: tmBase, ...o.this_matchup_baseline.opponent ? { opponent: o.this_matchup_baseline.opponent } : {}, ...rows[0]?.this_matchup && !c.points ? { this_matchup_after: each ? Math.round((tmBase + rows[0].delta_points) * 100) / 100 : o.moves[0].this_matchup.week_win_pct } : {} } : {}, week_win_pct: o.baseline_week_win_pct, ...o.punt_fit ? { punt: { punted: o.punt_fit.punted, week_win_pct: o.punt_fit.baseline_week_win_pct } } : {}, ...each && o.each_punt_fit ? { each_punt: { punted: o.each_punt_fit.punted, kept: o.each_punt_fit.kept, expected_categories: o.each_punt_fit.baseline_expected_categories } } : {}, ...each ? { expected_categories: o.baseline_expected_categories } : {} },
     rows,
     games_label: (c.periodWeeks[0] ?? 1) !== 1 ? live ? "games next period" : "games this period" : live ? "games next week" : "games this week",
     more: noAdds ? 0 : Math.max(0, o.moves.length - rows.length) + o.not_ranked.filter((u) => u.reason === "below-top").length,
     ...parts.length && !noAdds ? { left_out: parts.join(" ") } : {},
     ...decided.length ? { decided } : {},
     ...gaps.length ? { live_gaps: gaps } : {},
-    ...noAdds ? { none: NO_ADDS_LEFT } : rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {},
+    ...noAdds ? { none: NO_ADDS_LEFT } : rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${live ? "this week" : horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {},
+    ...live ? { live: true, later_label: horizon } : {},
+    ...c.points ? { points: true } : {},
     notes
   };
 }
@@ -2869,6 +2889,41 @@ var STATUS_CSS = `
 .fa-card .fa-cstat b{font-weight:500;color:var(--fa-text)}
 `;
 var dir = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
+function renderLive(card, head) {
+  const b = card.baseline, cats = card.unit === "categories";
+  const unitOf = (x) => cats ? `${signed2(x)} categories` : card.points ? `${signed(x)} points` : `${signed(x)} points of win chance`;
+  const level = (x) => cats ? `${x.toFixed(2)} expected categories won` : `${x}% chance to win the week`;
+  let html = head + `<div class="fa-sub"><span>This week${b.opponent ? ` vs ${esc(b.opponent)}` : ""}: <b>${esc(level(b.this_matchup ?? 0))}</b>` + (b.this_matchup_after !== undefined ? ` → <b>${esc(cats ? b.this_matchup_after.toFixed(2) : `${b.this_matchup_after}%`)}</b> with the top move` : "") + `</span></div>`;
+  if (card.none)
+    html += `<div class="fa-wnone">${esc(card.none)}</div>`;
+  else {
+    const scale = Math.max(...card.rows.map((r) => Math.abs(r.delta_points)), cats ? 0.01 : 1);
+    html += `<div class="fa-rowlabel">${cats ? "Change in expected categories won this week" : card.points ? "Change in expected points this week" : "Change in your chance to win this week (points of win chance)"}</div><div class="fa-wlist">` + card.rows.map((r, i) => {
+      const w = Math.min(100, Math.max(0, r.delta_points) / scale * 100);
+      const meta = [];
+      if (r.this_week_categories?.length)
+        meta.push(`<span>${r.this_week_categories.map((c) => `${esc(c.name)} <b class="${dir(c.after - c.before)}">${c.before}% → ${c.after}%</b>`).join(", ")} <small>chance to win</small></span>`);
+      if (r.this_matchup)
+        meta.push(`<span>${tmGames(r.this_matchup)}</span>`);
+      if (r.punt_helps?.length)
+        meta.push(`<span>Helps ${esc(r.punt_helps.join(", "))} this week (you usually punt ${r.punt_helps.length === 1 ? "it" : "them"})</span>`);
+      if (r.later !== undefined)
+        meta.push(`<span>${esc(cap(card.later_label ?? "later"))}: <b class="${dir(r.later)}">${cats ? `${signedWins(r.later)} categories` : `${signed(r.later)} points of win chance`}</b></span>`);
+      if (r.role_change)
+        meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
+      if (r.risk)
+        meta.push(`<span class="fa-risk">Risk: ${esc(r.risk)}</span>`);
+      return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` + `<span class="fa-wnum ${dir(r.delta_points)}">${unitOf(r.delta_points)}</span></div>` + `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` + (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
+    }).join("") + `</div>`;
+    if (card.more)
+      html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+  }
+  if (card.left_out)
+    html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
+  html += statusHtml(card);
+  const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
+  return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}${STATUS_CSS}</style>${html}${notes}</div>`;
+}
 function renderWaiverCard(card) {
   const h = card.header;
   let html = `<div class="fa-head"><span>${esc(h.team)} · ${esc(h.horizon)}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
@@ -2879,8 +2934,10 @@ function renderWaiverCard(card) {
     html += `<div class="fa-wforce"><b>${esc(fd.line)}</b>` + (fd.options.length ? `<div class="fa-wmeta"><span>Cheapest drop${fd.options.length === 1 ? "" : "s"} (${cats ? "category wins" : "points"}):</span>${fd.options.map((x) => `<span>${esc(x.name)} <b class="${dir(x.delta)}">${cats ? signedWins(x.delta) : signed(x.delta)}</b></span>`).join("")}</div>` : "") + (fd.dropped.length ? `<div class="fa-wmeta"><span>Moves below: after dropping ${esc(fd.dropped.join(", "))}</span></div>` : "") + `</div>`;
   }
   const val = (r) => cats ? r.category_wins ?? r.delta_points : r.delta_points;
-  const sgn = (r) => cats ? signedWins(val(r)) : signed(r.delta_points);
+  const sgn = (r) => cats ? `${signedWins(val(r))} categories` : `${signed(r.delta_points)} points`;
   const tm = b.this_matchup !== undefined ? `<span>This matchup now <b>${cats ? b.this_matchup.toFixed(2) : `${b.this_matchup}%`}</b></span>` : "";
+  if (card.live)
+    return renderLive(card, html);
   html += (cats && b.expected_categories !== undefined ? `<div class="fa-sub">${tm}<span>${tm ? "Later" : "Now"} <b>${b.expected_categories.toFixed(2)}</b> categories a week</span>` : `<div class="fa-sub">${tm}<span>Week win chance ${tm ? "later" : "now"} <b>${b.week_win_pct}%</b></span>`) + (b.punt ? `<span>With your stated punt (${esc(b.punt.punted.join(", "))}) <b>${b.punt.week_win_pct}%</b></span>` : "") + (b.each_punt ? `<span>With your stated punt (${esc(b.each_punt.punted.join(", "))}) <b>${b.each_punt.expected_categories.toFixed(2)}</b> of ${b.each_punt.kept}</span>` : "") + `</div>`;
   if (card.none) {
     html += `<div class="fa-wnone">${esc(card.none)}</div>`;
@@ -4667,7 +4724,10 @@ function effectOf(o, ref) {
     return { expected_points_delta: Math.round((o.expected.you - ref.expected.you) * 10) / 10 };
   if (!o.categories || !ref.categories)
     return {};
-  const points = { categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories[k] - (ref.categories[k] ?? 0)) * 1000) / 10])) };
+  const points = {
+    categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories[k] - (ref.categories[k] ?? 0)) * 1000) / 10])),
+    categories_pct: Object.fromEntries(Object.keys(o.categories).map((k) => [k, [Math.round((ref.categories[k] ?? 0) * 100), Math.round(o.categories[k] * 100)]]))
+  };
   if (!o.each || !ref.each)
     return points;
   const a = categoryScores(o.categories, o.ties, o.each.tieValue), b = categoryScores(ref.categories, ref.ties, ref.each.tieValue);
@@ -5012,7 +5072,7 @@ function gtdChecks(c) {
 }
 
 // src/livewaiver.ts
-var liveBaseline = (d) => d ? { week_win_pct: d.baseline_week_win_pct, ...d.each_category ? { expected_categories: d.each_category.expected_categories_won } : {} } : undefined;
+var liveBaseline = (d, opponent) => d ? { week_win_pct: d.baseline_week_win_pct, ...d.each_category ? { expected_categories: d.each_category.expected_categories_won } : {}, ...opponent ? { opponent } : {} } : undefined;
 function liveMoveInput(input, add, drop) {
   const m = input.matchup;
   const { il_slots: _il, ...league } = input.league;
@@ -5040,7 +5100,8 @@ function thisMatchupOf(d, add, drop) {
     week_win_pct: mv.week_win_pct,
     delta_points: mv.delta_points,
     ...mv.expected_categories !== undefined ? { expected_categories: mv.expected_categories, delta_categories: mv.delta_categories } : {},
-    ...mv.expected_points_delta !== undefined ? { expected_points_delta: mv.expected_points_delta } : {}
+    ...mv.expected_points_delta !== undefined ? { expected_points_delta: mv.expected_points_delta } : {},
+    ...mv.categories_pct ? { categories_pct: mv.categories_pct } : {}
   };
 }
 
@@ -9090,7 +9151,7 @@ function runWaiver(input, snapshot, reference, currentSeason, baseline, status, 
   return waiverWith(input, snapshot, moveSetup(input, w, snap, reference, currentSeason, baseline, input.basis_horizon ?? "pickup"), status, live, rosGuard);
 }
 function liveWaiverOf(input, m, score) {
-  const base = liveBaseline(m.daily);
+  const base = liveBaseline(m.daily, input.matchup?.opponent_name);
   if (!m.so_far_counted || !base || !m.week_start || input.league.lineup_lock === "weekly")
     return;
   return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score };
@@ -9414,7 +9475,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       if (t)
         out.moves[i].this_matchup = t;
     }
-    if (w.rank_by === "this_matchup") {
+    if ((w.rank_by ?? "this_matchup") === "this_matchup") {
       const key = (m) => m.this_matchup ? m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points : -Infinity;
       out.moves.sort((a, b) => key(b) - key(a));
     }

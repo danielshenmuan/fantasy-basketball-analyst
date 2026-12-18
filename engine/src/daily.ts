@@ -361,6 +361,8 @@ export interface MoveEffect {
    * same reference (the ranking), and each category's part of that change (they add up to it).
    */
   expected_categories?: number; delta_categories?: number; categories_delta?: Record<string, number>;
+  /** Issue #218: each category's win chance, whole percent, before (no move) and after: [before, after]. */
+  categories_pct?: Record<string, [number, number]>;
 }
 
 /**
@@ -1043,7 +1045,10 @@ export const DROP_OPTIONS = 6;
 function effectOf(o: DailyOutcome, ref: DailyOutcome): MoveEffect {
   if (o.expected && ref.expected) return { expected_points_delta: Math.round((o.expected.you - ref.expected.you) * 10) / 10 };
   if (!o.categories || !ref.categories) return {};
-  const points = { categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])) };
+  const points = {
+    categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])),
+    categories_pct: Object.fromEntries(Object.keys(o.categories).map((k) => [k, [Math.round((ref.categories![k] ?? 0) * 100), Math.round(o.categories![k]! * 100)] as [number, number]])),
+  };
   if (!o.each || !ref.each) return points;
   const a = categoryScores(o.categories, o.ties, o.each.tieValue), b = categoryScores(ref.categories, ref.ties, ref.each.tieValue);
   return {

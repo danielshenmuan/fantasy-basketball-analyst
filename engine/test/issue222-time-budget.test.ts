@@ -27,7 +27,9 @@ describe("issue #222: the waiver's time budget", () => {
   }, 120000);
   test("a budget already spent: same moves and numbers, the optional parts skipped and listed", () => {
     const full = run({}).waiver!, cut = run({ time_budget_ms: 0 }).waiver!;
-    expect(cut.moves.map((m) => [m.add, m.drop, m.delta_categories])).toEqual(full.moves.map((m) => [m.add, m.drop, m.delta_categories]));
+    // Live moves are ranked by this matchup (issue #216); without it they keep the measured order, so compare as sets.
+    const key = (ms: typeof full.moves) => ms.map((m) => `${m.add}|${m.drop}|${m.delta_categories}`).sort();
+    expect(key(cut.moves)).toEqual(key(full.moves));
     expect(cut.best_use_of_adds).toBeUndefined();
     expect(cut.partial).toContain(PARTIAL_GROUP);
     expect(cut.moves.some((m) => m.this_matchup)).toBe(false);

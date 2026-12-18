@@ -1770,7 +1770,7 @@ function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, c
  * schedule). `score` re-runs that matchup with one move as the only streaming option.
  */
 export function liveWaiverOf(input: AnalyzeInput, m: { so_far_counted: boolean; daily?: DailyOutput; week_start: string | null; matchup_period?: { end: string } }, score: LiveWaiver["score"]): LiveWaiver | undefined {
-  const base = liveBaseline(m.daily);
+  const base = liveBaseline(m.daily, input.matchup?.opponent_name);
   if (!m.so_far_counted || !base || !m.week_start || input.league.lineup_lock === "weekly") return undefined;
   return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score };
 }
@@ -2085,7 +2085,9 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       const t = liveScores[i];
       if (t) out.moves[i]!.this_matchup = t;
     }
-    if (w.rank_by === "this_matchup") {
+    // Issue #216 (Daniel's decision): pickups are judged on this matchup only, so live moves are ranked by it unless the user
+    // asked for the weeks after ("horizon"). A move the time budget left without it goes last.
+    if ((w.rank_by ?? "this_matchup") === "this_matchup") {
       const key = (m: WaiverOutput["moves"][number]) => (m.this_matchup ? (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) : -Infinity);
       out.moves.sort((a, b) => key(b) - key(a));
     }
