@@ -17,7 +17,7 @@ import { resolvePlayer, type Snapshot } from "./snapshot";
 export const GTD_GAP = 0.2;
 /** Issue #121: points leagues, in week win chance points (whole percent). */
 export const GTD_POINTS_GAP = 2;
-export const GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY", "DOUBTFUL"]);
+export const GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY"]);
 
 export interface GtdCheck {
   name: string;

@@ -161,7 +161,7 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
     const out = outAsk && !scen ? { out: { answer: outAsk, ...(r.return_date ? { return_date: r.return_date } : {}) } } : {};
-    // Issue #197: a player the host lists doubtful (Yahoo D) counts at DOUBTFUL_SHARE of his output unless a scenario says otherwise.
+    // Issue #197: a player the host lists doubtful (Yahoo D) counts at DOUBTFUL_SHARE of his output for this matchup only, unless a scenario says otherwise.
     const doubtful = r.status !== "IL" && !scen && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL";
     rows.push({ entry: doubtful ? { ...scaleEntry(e, DOUBTFUL_SHARE), value: e.value * DOUBTFUL_SHARE } : e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(scen ? { scenario: scen } : {}), ...(back ? { back } : {}), ...out });
   }

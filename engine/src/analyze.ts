@@ -1594,9 +1594,9 @@ export function resolveList(
           // A player listed twice (the other roster and the trade's get list) is noted once.
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`)) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
-        const built = positions || avail || il ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}), ...(il ? { il: true } : {}) } : e;
-        // Issue #197: a player the host lists doubtful (Yahoo D) is counted at DOUBTFUL_SHARE of his output, the same assumption as a doubtful free agent.
-        out.push(!il && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL" ? scaleEntry(built, DOUBTFUL_SHARE) : built);
+        // Issue #197: a Yahoo-doubtful player is halved in this week's matchup only (sideutil.ts). Here (trades, waivers, the outlook, the
+        // team check) the roster is valued for the rest of the season, and doubtful usually means one game: he counts as he normally does.
+        out.push(positions || avail || il ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}), ...(il ? { il: true } : {}) } : e);
       }
     } else names.push(unmatchedName(r.name + suffix, hit));
   }
