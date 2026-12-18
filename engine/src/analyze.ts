@@ -29,7 +29,7 @@ import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nex
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
-import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
+import { looker, tradeMarket, vetoNote, type Market, type TradeReview, type VetoNote } from "./veto";
 import { applyLeagueRank, buildMatchupCard, buildTeamCheckCard, buildTradeCard, whatIfLine, type TradeCardContext } from "./card";
 import { teamPuntLine, teamPuntView } from "./teampunt";
 import { leagueRank } from "./leaguerank";
@@ -406,7 +406,7 @@ export interface TradeOutput {
   injury_notes: string[];
   you?: TradeSide;
   other_team?: TradeSide;
-  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote;
+  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote; /** Issue #227: Yahoo ownership of the offer's players and which side the other owner may favour. */ market?: Market;
     /** Issue #52: the offer moves a player tagged OUT with no return date. The same offer scored with him out a month. */ if_out_a_month?: { players: string[]; you: TradeSide; other_team: TradeSide };
     /** Issue #60: the player you get is low confidence: "Name: 1 game this season (13 min): value is mostly last season's". Only with `include_low_confidence`. */
     low_confidence?: string[];
@@ -443,6 +443,11 @@ export interface TradeOutput {
   card?: import("./card").TradeCard;
   /** Evaluate (issue #50): present when the two sides look lopsided by rank and percent rostered. Information only: no number depends on it. */
   veto_note?: VetoNote;
+  /**
+   * Evaluate (issue #227): each traded player's Yahoo % rostered and rank beside this model's rank, and which side the other
+   * owner may favour by ownership. Whether they would accept leans on this, not on this model's numbers; it changes no number.
+   */
+  market?: Market;
   /** Evaluate (issue #69): players received OUT or IL whose new team's injured-list slots are full: each is counted in an active roster spot. */
   il_full?: { you?: string[]; other_team?: string[] };
   /** Evaluate (issue #60): players you would get whose value rests mostly on last season, each "Name: why". */
@@ -1884,7 +1889,7 @@ function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, c
  * schedule). `score` re-runs that matchup with one move as the only streaming option.
  */
 export function liveWaiverOf(input: AnalyzeInput, m: { so_far_counted: boolean; daily?: DailyOutput; week_start: string | null; matchup_period?: { end: string } }, score: LiveWaiver["score"]): LiveWaiver | undefined {
-  const base = liveBaseline(m.daily);
+  const base = liveBaseline(m.daily, input.matchup?.opponent_name);
   if (!m.so_far_counted || !base || !m.week_start || input.league.lineup_lock === "weekly") return undefined;
   return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score };
 }
@@ -2104,7 +2109,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     partial.push(PARTIAL_GROUP);
   } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
-    if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
+    if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week, so no pickup can be made this matchup." };
     else {
       // Greedy, measured: apply the best move, re-rank the rest against the changed roster, repeat. The combined roster is re-simulated at the end.
       // With a screen, the group is chosen among the best screened candidates.
@@ -2199,7 +2204,9 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       const t = liveScores[i];
       if (t) out.moves[i]!.this_matchup = t;
     }
-    if (w.rank_by === "this_matchup") {
+    // Issue #216 (Daniel's decision): pickups are judged on this matchup only, so live moves are ranked by it unless the user
+    // asked for the weeks after ("horizon"). A move the time budget left without it goes last.
+    if ((w.rank_by ?? "this_matchup") === "this_matchup") {
       const key = (m: WaiverOutput["moves"][number]) => (m.this_matchup ? (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) : -Infinity);
       out.moves.sort((a, b) => key(b) - key(a));
     }
@@ -2235,6 +2242,8 @@ export function checkTradeSides(give: { id: number; name: string }[], get: { id:
 }
 
 const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
+/** Issue #227: only with Yahoo ownership for every player (otherwise nothing to say about how the owner sees them). */
+const withMarket = (m?: Market) => (m?.leans ? { market: m } : {});
 
 /** Issue #52: how far a near-miss may lower the other team's week win chance, in points. */
 export const NEAR_MISS_POINTS = 2;
@@ -2441,6 +2450,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
           other_team: sideOf(o.theirs),
           ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted ?? eachPunt), other_team: sideOf(nt) } } : {}),
           ...withVeto(vetoNote(o.gives.map(look), o.gets.map(look), input.league.trade_review)),
+          ...withMarket(tradeMarket(o.gives.map(look), o.gets.map(look))),
           ...(() => {
             const outs = [...o.gives, ...o.gets].filter(assumedBack);
             if (!outs.length) return {};
@@ -2549,6 +2559,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     if (ilFull.other_team.length) out.assumptions.unshift(`IL full for the other team: they'd need to free a spot for ${ilFull.other_team.join(", ")}, so ${ilFull.other_team.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and their lowest-valued player is left off (see `other_team.roster_rule`)" : ""}.`);
   }
   if (veto) out.veto_note = veto;
+  Object.assign(out, withMarket(tradeMarket(give.map(look), get.map(look))));
   if (lowConfidence(get).length) out.low_confidence = lowConfidence(get);
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
   eachNotes(out);
