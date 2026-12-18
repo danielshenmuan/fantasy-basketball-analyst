@@ -465,12 +465,14 @@ export function typicalAnyOpponents(
     leagues?: number; seed?: number; pickWeights?: number[]; daily?: import("./matchup").OpponentDays;
     /** Daily path only: leave out the double- / triple-double chance lists when the league scores neither (they are never read). */
     chances?: { dd: boolean; td: boolean };
+    /** Issue #226: real rosters to total instead of simulated drafts. */
+    rosters?: AnyDraftable[][];
   } = {},
 ): AnyTotals[] {
   const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
   const out: AnyTotals[] = [];
   const day = opts.daily ? dayPicker<AnyDraftable>(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
+  for (const league of opts.rosters ? [opts.rosters] : draftLeagues(players, settings, opts, "typicalAnyOpponents"))
     for (const r of league) {
       if (!day) { out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots)); continue; }
       // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.

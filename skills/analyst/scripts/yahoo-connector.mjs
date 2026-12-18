@@ -548,7 +548,7 @@ function simulateWeeks(me, opponents, opts = {}) {
 function typicalOpponents(players, settings, slots, gamesFor, opts = {}) {
   const out = [];
   const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalOpponents"))
+  for (const league of opts.rosters ? [opts.rosters] : draftLeagues(players, settings, opts, "typicalOpponents"))
     for (const r of league) {
       if (!day) {
         out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots));
@@ -1434,7 +1434,7 @@ function typicalAnyOpponents(players, settings, slots, gamesFor, opts = {}) {
   const wantDD = opts.chances?.dd ?? true, wantTD = opts.chances?.td ?? true;
   const out = [];
   const day = opts.daily ? dayPicker(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalAnyOpponents"))
+  for (const league of opts.rosters ? [opts.rosters] : draftLeagues(players, settings, opts, "typicalAnyOpponents"))
     for (const r of league) {
       if (!day) {
         out.push(anyTotals(r.map((p) => ({ base: p.base, games: gamesFor(p.team), value: p.value })), slots));
@@ -2288,6 +2288,7 @@ function buildTradeCard(o, c) {
     notes.push(eachPuntLine(c.eachPunt));
   if (o.schedule_incomplete)
     notes.push(TBD_NOTE);
+  const against = o.opponents === "schedule" ? "Against your real opponent each week (league schedule)" : o.opponents === "league_average" ? "Against your league's other teams (average)" : o.opponents === "typical" ? "Against typical opponents (league rosters not read)" : undefined;
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
   const span = o.horizon_span ? `${shortDate(o.horizon_span.start)} - ${shortDate(o.horizon_span.end)}` : "";
   const headLabel = o.horizon === "rest_of_season" ? `per week, ${span || "rest of season"}` : c.each ? matchupsLabel(headN) : weeksLabel(headN);
@@ -2343,7 +2344,7 @@ function buildTradeCard(o, c) {
       kind: "trade",
       mode: "search",
       ...unit,
-      header: { format },
+      header: { format, ...against ? { against } : {} },
       offers,
       offer_labels: { headline: headLabel, ...hasNext ? { next: nearLabel } : {} },
       ...anyFit ? { punt_basis: { punted: anyFit.punted, ...(o.offers ?? [])[0]?.you.each_punt_fit ? { kept: o.offers[0].you.each_punt_fit.kept } : {} } } : {},
@@ -2356,7 +2357,7 @@ function buildTradeCard(o, c) {
     kind: "trade",
     mode: "evaluate",
     ...unit,
-    header: { format, ...c.give ? { give: c.give } : {}, ...c.get ? { get: c.get } : {}, ...rule ? { roster_rule: rule } : {} },
+    header: { format, ...c.give ? { give: c.give } : {}, ...c.get ? { get: c.get } : {}, ...rule ? { roster_rule: rule } : {}, ...against ? { against } : {} },
     headline: {
       label: headLabel,
       delta_points: D(you),
@@ -2435,6 +2436,8 @@ function renderTradeCard(card) {
     html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
   if (h.roster_rule)
     html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
+  if (h.against)
+    html += `<div class="fa-rule">${esc(h.against)}</div>`;
   if (card.unresolved?.length)
     html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
   else if (card.mode === "evaluate" && card.headline) {
@@ -4540,11 +4543,11 @@ function rankForcedDrops(roster, over, env) {
   }
   return { drops, options, reference };
 }
-function evaluateTrade(roster, give, get, env) {
+function evaluateTrade(roster, give, get, env, afterEnv = env) {
   const giveIds = new Set(give.map((p) => p.id));
   const before = scoreRoster(roster, env);
   const next = roster.filter((p) => !giveIds.has(p.id)).concat(get);
-  const after = scoreRoster(next, env);
+  const after = scoreRoster(next, afterEnv);
   const fb = rosterFit(roster, env), fa = rosterFit(next, env);
   const wasDropped = new Set(fb.dropped.map((p) => p.id));
   const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
@@ -4582,6 +4585,7 @@ function subsets(xs, max) {
   return out.sort((a, b) => a.length - b.length);
 }
 function searchTrades(mine, theirs, env, opts = {}) {
+  const tEnv = opts.theirEnv ?? env;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const minGain = opts.minGain ?? 0, fairCost = opts.fairCost ?? 0;
@@ -4590,7 +4594,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
   const giveSet = opts.give?.length ? new Set(opts.give) : undefined, getSet = opts.get?.length ? new Set(opts.get) : undefined;
   const gains = (dm) => swapGains(dm, minGain);
   const fair = (dm, dt) => swapFair(dm, dt, minTheirs, fairCost);
-  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
+  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, tEnv, quick));
   const found = [];
   const near = [];
   const heldOut = [];
@@ -4627,7 +4631,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
       tooSmall++;
       return;
     }
-    const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
+    const dt = objective(scoreRoster(nextTheirs, tEnv, quick)) - baseTheirs;
     if (fair(dm, dt)) {
       if (!gets.some((g) => opts.holdOut?.(g)))
         found.push({ gives, gets, dm, dt });
@@ -4653,7 +4657,18 @@ function searchTrades(mine, theirs, env, opts = {}) {
   }
   found.sort((a, b) => b.dm - a.dm);
   const top = opts.top ?? 5;
-  const full = (list) => list.map(({ gives, gets }) => ({ give: gives[0], get: gets[0], gives, gets, mine: evaluateTrade(mine, gives, gets, env), theirs: evaluateTrade(theirs, gets, gives, env) }));
+  const nextOf = (gives, gets) => {
+    const ids = new Set(gets.map((p) => p.id));
+    return theirs.filter((p) => !ids.has(p.id)).concat(gives);
+  };
+  const full = (list) => list.map(({ gives, gets }) => ({
+    give: gives[0],
+    get: gets[0],
+    gives,
+    gets,
+    mine: evaluateTrade(mine, gives, gets, env, opts.afterEnv ? opts.afterEnv(nextOf(gives, gets)) : env),
+    theirs: evaluateTrade(theirs, gets, gives, tEnv)
+  }));
   const gainOf = (o) => mineScore(o.mine.after) - mineScore(o.mine.before);
   const holds = (o) => gains(gainOf(o)) && fair(gainOf(o), o.theirs.delta);
   const kept = full(found.slice(0, top * 2)).filter(holds).sort((a, b) => gainOf(b) - gainOf(a));
@@ -6271,27 +6286,32 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const scheduled = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list)).slice(0, horizon);
   const assumptions = [`Categories scored: ${codes.join(", ")}.`, formNote(horizonOf, splitsFor(snapshot.recent, seasonLabel(startYear(input.reference ?? snapshot.reference_season) + 1)))];
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
-  const mk = (start, games, p) => {
+  const mk = (start, games, p, rosters) => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
     const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team);
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {} }), ...daily ? { daily } : {} };
+    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalAnyOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily), chances: { dd: codes.includes("DD"), td: codes.includes("TD") } } : {}, ...rosters ? { rosters } : {} }), ...daily ? { daily } : {} };
   };
-  const weeks = scheduled.length > 0 ? scheduled.map((x) => mk(x.start, x.games, x)) : [mk(null, null)];
+  const rw = realWeeks(input, snapshot, estimated, mk);
+  const mkYou = rw ? rw.you : mk;
+  const weeks = scheduled.length > 0 ? scheduled.map((x) => mkYou(x.start, x.games, x)) : [mkYou(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const x of scheduled)
     if (x.tbd_slots)
       assumptions.push(`WARNING: ${x.tbd_slots} game slot(s) in the ${x.weeks !== 1 ? `matchup period ${x.start} to ${x.end}` : `week of ${x.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${x.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
-  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance (more categories won than lost) against typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts on this league's categories, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
+  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance (more categories won than lost) against ${rw ? "real teams (below)" : `typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts on this league's categories, positions ignored for them)`}, ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
   periodsNote(assumptions, scheduled);
   if (useDaily)
     dailyWording(assumptions, slots, slotList);
   const each = formatOf2(input.league).each;
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, engine, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
-  const season = seasonSetup(input, snapshot, env, mk, assumptions);
+  const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
-  return { env, openSpot, waiverSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  const real = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
+  if (rw)
+    assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((x) => x.start ?? "")));
+  return { env, openSpot, waiverSpot, ...season ? { season } : {}, ...real ? { real } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 var ZERO_BASE = () => ({
   minutes: 0,
@@ -9469,6 +9489,64 @@ function playersBasis(lists, snapshot, estimated) {
   }
   return out;
 }
+function realTeams(input, snapshot, estimated) {
+  const t = input.trade, lr = t?.league_rosters;
+  if (!t || !lr?.length)
+    return;
+  const teams = new Map(lr.map((x) => [x.team, resolveList(x.roster, snapshot, estimated, [])]));
+  let partner = lr.find((x) => x.partner)?.team;
+  if (!partner && t.other_roster?.length) {
+    const ids = new Set(resolveList(t.other_roster, snapshot, estimated, []).map((p) => p.id));
+    const best = [...teams].map(([n, r]) => [n, r.filter((p) => ids.has(p.id)).length]).sort((a, b) => b[1] - a[1])[0];
+    if (best && best[1] > 0)
+      partner = best[0];
+  }
+  const schedule = new Map;
+  for (const w of t.schedule ?? []) {
+    if (!teams.has(w.opponent))
+      throw new Error(`trade.schedule names "${w.opponent}", which is not a team in trade.league_rosters`);
+    schedule.set(w.week_start, w.opponent);
+  }
+  return { teams, ...partner ? { partner } : {}, schedule, mine: resolveList(input.roster, snapshot, estimated, []) };
+}
+function realWeeks(input, snapshot, estimated, mk) {
+  const real = realTeams(input, snapshot, estimated);
+  if (!real)
+    return;
+  const all = [...real.teams.values()];
+  const others = [...real.teams].filter(([n]) => n !== real.partner).map(([, r]) => r).concat([real.mine]);
+  const meta = new Map;
+  const you = (s, g, p) => {
+    if (s)
+      meta.set(s, { games: g, ...p ? { p } : {} });
+    const o = s ? real.schedule.get(s) : undefined;
+    return mk(s, g, p, o ? [real.teams.get(o)] : all);
+  };
+  return { you, them: (s, g, p) => mk(s, g, p, others), real, meta };
+}
+function realSetup(input, snapshot, rw, mk, env, season, scheduled) {
+  const real = rw.real;
+  const partnerEnv = { ...env, weeks: scheduled.length > 0 ? scheduled.map((w) => rw.them(w.start, w.games, w)) : [rw.them(null, null)] };
+  const partnerSeason = season ? seasonSetup(input, snapshot, partnerEnv, rw.them)?.env : undefined;
+  const meets = new Set([...real.schedule].filter(([, o]) => o === real.partner).map(([w]) => w));
+  const swap = (e, next) => ({ ...e, weeks: e.weeks.map((w) => {
+    if (!w.start || !meets.has(w.start))
+      return w;
+    const m = rw.meta.get(w.start);
+    return m ? mk(w.start, m.games, m.p, [next]) : w;
+  }) });
+  return {
+    basis: (season ? season.weeksUsed : env.weeks.map((w) => w.start ?? "")).some((w) => real.schedule.has(w)) ? "schedule" : "league_average",
+    partnerEnv,
+    ...partnerSeason ? { partnerSeason } : {},
+    ...meets.size > 0 ? { after: (next) => ({ env: swap(env, next), ...season ? { season: swap(season.env, next) } : {} }) } : {}
+  };
+}
+function realOpponentsNote(rw, weeksUsed) {
+  const real = rw.real, n = real.teams.size;
+  const met = weeksUsed.filter((w) => real.schedule.has(w)).length;
+  return (met > 0 ? `Your side is judged against your real opponent each week from your league's schedule (${met} of ${weeksUsed.length} week(s)${met < weeksUsed.length ? "; the rest against the average of the league's other " + n + " teams" : ""}).` : `Your side is judged against the average of the league's other ${n} teams (${real.schedule.size ? "the remaining schedule sent meets none of these weeks" : "no remaining schedule was sent"}).`) + ` The other team's side against the average of every team but theirs, yours included. Every roster as it is today (players on an injured-list slot count for nothing; no other trades, adds or drops modelled); in a week you face the trade partner, they have their roster after the trade.`;
+}
 function seasonSetup(input, snapshot, near, mk, assumptions) {
   if (!input.trade || input.trade.horizon === "weeks")
     return;
@@ -9536,27 +9614,32 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   const assumptions = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
-  const mk = (start, games, p) => {
+  const mk = (start, games, p, rosters) => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team) => games && team ? games[team] ?? 0 : DEFAULT_WEEK_GAMES;
     const gamesOf = (e) => e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team);
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {} }), ...daily ? { daily } : {} };
+    return { start, gamesFor, gamesOf, ...long ? { periodWeeks: long.weeks } : {}, opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...daily ? { daily: opponentDays(daily) } : {}, ...rosters ? { rosters } : {} }), ...daily ? { daily } : {} };
   };
-  const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games, w)) : [mk(null, null)];
+  const rw = realWeeks(input, snapshot, estimated, mk);
+  const mkYou = rw ? rw.you : mk;
+  const weeks = scheduled.length > 0 ? scheduled.map((w) => mkYou(w.start, w.games, w)) : [mkYou(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const w of scheduled)
     if (w.tbd_slots)
       assumptions.push(`WARNING: ${w.tbd_slots} game slot(s) in the ${w.weeks !== 1 ? `matchup period ${w.start} to ${w.end}` : `week of ${w.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${w.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
-  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance against typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
+  assumptions.push(gamesSource === "schedule" ? `Averaged over ${weeks.length} week(s) starting ${weeks[0].start}, counting each player's real games from the NBA schedule.` : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`, `Each score is a weekly win chance against ${rw ? "real teams (below)" : `typical opponents (${weeks[0].opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them)`}, ${simWeeks} simulated weeks with a fixed seed. ` + `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` + (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""));
   periodsNote(assumptions, scheduled);
   if (useDaily)
     dailyWording(assumptions, slots, slotList);
   const each = formatOf2(input.league).each;
   const env = { slots, ...slotList ? { slotList } : {}, weeks, simWeeks, seed, replacement, ...useDaily ? { rosterSpots: roster_spots } : {}, ...each ? { eachCategory: each } : {} };
-  const season = seasonSetup(input, snapshot, env, mk, assumptions);
+  const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
-  return { env, openSpot, waiverSpot, ...season ? { season } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  const real = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
+  if (rw)
+    assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((w) => w.start ?? "")));
+  return { env, openSpot, waiverSpot, ...season ? { season } : {}, ...real ? { real } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 function dailyMoves(input, snapshot, scheduled, assumptions) {
   if (input.league.lineup_lock !== "daily")
@@ -10118,10 +10201,26 @@ function tradeWith(input, snapshot, st) {
   };
   const nearEnv = { ...st.env, ...extra, replacement: st.openSpot };
   const env = st.season ? { ...st.season.env, ...extra, replacement: st.openSpot } : nearEnv;
+  const real = st.real;
+  const theirNear = real ? { ...real.partnerEnv, ...extra, replacement: st.openSpot } : nearEnv;
+  const theirEnv = real ? st.season && real.partnerSeason ? { ...real.partnerSeason, ...extra, replacement: st.openSpot } : theirNear : env;
+  const afterOf = (nextTheirs, near) => {
+    const a = real?.after?.(nextTheirs);
+    if (!a)
+      return near ? nearEnv : env;
+    return near || !st.season || !a.season ? { ...a.env, ...extra, replacement: st.openSpot } : { ...a.season, ...extra, replacement: st.openSpot };
+  };
+  const theirsAfter = (theirRoster, gets, gives) => {
+    const ids = new Set(gets.map((p) => p.id));
+    return theirRoster.filter((p) => !ids.has(p.id)).concat(gives);
+  };
+  const youSide = (m, gives, gets, th, near = false) => evaluateTrade(m, gives, gets, near ? nearEnv : env, afterOf(theirsAfter(th, gets, gives), near));
+  const themSide = (th, gets, gives, near = false) => evaluateTrade(th, gets, gives, near ? theirNear : theirEnv);
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = {
     horizon: st.season ? "rest_of_season" : "next_weeks",
     ...st.season ? { horizon_span: st.season.span } : {},
+    opponents: real ? real.basis : "typical",
     weeks_used: st.season ? st.season.weeksUsed : st.weeksUsed,
     games_source: st.gamesSource,
     schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete,
@@ -10179,6 +10278,7 @@ function tradeWith(input, snapshot, st) {
       top,
       stats,
       nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+      ...real ? { theirEnv, afterEnv: (next) => afterOf(next, false) } : {},
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100,
       fairCost: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...skipGet.size ? { skipGet } : {},
@@ -10190,7 +10290,7 @@ function tradeWith(input, snapshot, st) {
       mode: "search",
       ...base,
       offers: offers.map((o) => {
-        const nm = st.season ? evaluateTrade(mine, o.gives, o.gets, nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, o.gets, o.gives, nearEnv) : undefined;
+        const nm = st.season ? youSide(mine, o.gives, o.gets, theirs, true) : undefined, nt = st.season ? themSide(theirs, o.gets, o.gives, true) : undefined;
         return {
           give: nameList(o.gives),
           get: nameList(o.gets),
@@ -10203,7 +10303,7 @@ function tradeWith(input, snapshot, st) {
             if (!outs.length)
               return {};
             const L = outAMonth(outs, monthBack);
-            return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(evaluateTrade(L(mine), L(o.gives), L(o.gets), env), punted ?? eachPunt), other_team: sideOf(evaluateTrade(L(theirs), L(o.gets), L(o.gives), env)) } };
+            return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(youSide(L(mine), L(o.gives), L(o.gets), L(theirs)), punted ?? eachPunt), other_team: sideOf(themSide(L(theirs), L(o.gets), L(o.gives))) } };
           })(),
           ...lowConfidence(o.gets).length ? { low_confidence: lowConfidence(o.gets) } : {},
           ...riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}
@@ -10224,7 +10324,7 @@ function tradeWith(input, snapshot, st) {
       ]
     };
     const listApart = (o) => {
-      const nm = st.season ? evaluateTrade(mine, o.gives, o.gets, nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, o.gets, o.gives, nearEnv) : undefined;
+      const nm = st.season ? youSide(mine, o.gives, o.gets, theirs, true) : undefined, nt = st.season ? themSide(theirs, o.gets, o.gives, true) : undefined;
       return { give: nameList(o.gives), get: nameList(o.gets), you: sideOf(o.mine, punted ?? eachPunt), other_team: sideOf(o.theirs), ...nm && nt ? { next_weeks: { you: sideOf(nm, punted ?? eachPunt), other_team: sideOf(nt) } } : {} };
     };
     if (stats.heldOut?.length) {
@@ -10283,30 +10383,30 @@ function tradeWith(input, snapshot, st) {
   checkTradeSides(give, get, myIds);
   const look = looker(st.estimated, [t.give, t.get, input.roster, t.other_roster ?? []], snapshot.players);
   const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
-  const you = evaluateTrade(mine, give, get, env);
+  const you = youSide(mine, give, get, theirs.length ? theirs : [], false);
   const out = { mode: "evaluate", ...base, you: sideOf(you, punted ?? eachPunt), assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...punted ? [puntNote(punted)] : []] };
   if (theirs.length > 0) {
-    const them = evaluateTrade(theirs, get, giveToThem, env);
+    const them = themSide(theirs, get, giveToThem);
     out.other_team = sideOf(them);
   }
   if (st.season) {
-    const ny = evaluateTrade(mine, give, get, nearEnv);
+    const ny = youSide(mine, give, get, theirs, true);
     out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted ?? eachPunt) };
     if (theirs.length > 0) {
-      const nt = evaluateTrade(theirs, get, giveToThem, nearEnv);
+      const nt = themSide(theirs, get, giveToThem, true);
       out.next_weeks.other_team = sideOf(nt);
     }
   }
   const outs = [...give, ...get].filter(assumedBack);
   if (outs.length) {
     const L = outAMonth(outs, monthBack);
-    const alt = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), env), punted ?? eachPunt) };
+    const alt = { you: sideOf(youSide(L(mine), L(give), L(get), L(theirs)), punted ?? eachPunt) };
     if (theirs.length > 0)
-      alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), env));
+      alt.other_team = sideOf(themSide(L(theirs), L(get), L(giveToThem)));
     if (st.season) {
-      alt.next_weeks = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), nearEnv), punted ?? eachPunt) };
+      alt.next_weeks = { you: sideOf(youSide(L(mine), L(give), L(get), L(theirs), true), punted ?? eachPunt) };
       if (theirs.length > 0)
-        alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), nearEnv));
+        alt.next_weeks.other_team = sideOf(themSide(L(theirs), L(get), L(giveToThem), true));
     }
     const outNames = outs.map((p) => p.name);
     out.out_no_date = { players: outNames, back_next_week: outs[0].avail.returnDate, out_a_month: monthBack, if_out_a_month: alt };
@@ -14892,7 +14992,7 @@ async function analyzeYahooTrade(a, d) {
   const give = (a.give ?? []).map(String).filter((x) => x.trim()), get = (a.get ?? []).map(String).filter((x) => x.trim());
   if (!a.search && (!give.length || !get.length))
     throw new AnalysisError("Name the players the user gives and gets, or set search: true with the other team as partner.");
-  const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
+  const { league, notes: leagueNotes, remaining } = await d.reads.league(a.league_key, a.team_key);
   const notes = [...leagueNotes];
   const roto = league.format === "roto";
   if (roto && a.search)
@@ -14970,12 +15070,17 @@ async function analyzeYahooTrade(a, d) {
       trade: { ...trade, partner: totals.find((t) => t.team_key === partner.team_key)?.team ?? partner.team_name }
     };
   } else {
+    const others = teams.filter((t) => t.team_key !== a.team_key);
+    const dup = (n) => others.filter((t) => t.team_name === n).length > 1;
+    const label = new Map(others.map((t) => [t.team_key, dup(t.team_name) ? `${t.team_name} (${t.team_key})` : t.team_name]));
+    const league_rosters = others.map((t) => ({ team: label.get(t.team_key), ...t.team_key === partner.team_key ? { partner: true, roster: theirs } : { roster: t.players.map(refOf3) } }));
+    const schedule = (remaining ?? []).filter((w) => w.opponent_team_key && label.has(w.opponent_team_key)).map((w) => ({ week_start: w.week_start, opponent: label.get(w.opponent_team_key) }));
     request = {
       league,
       roster: mine,
       as_of: d.today,
       team_name: meRaw.team_name,
-      trade: { ...trade, other_roster: theirs }
+      trade: { ...trade, other_roster: theirs, league_rosters, ...schedule.length ? { schedule } : {} }
     };
   }
   const out = finishOut(runEngine(request, snapshot), snapshot, bundled, d.today);
@@ -15606,7 +15711,11 @@ var READ_TOOLS = [
       const int = (x) => Number.isInteger(x) && Number(x) > 0 ? Number(x) : undefined;
       const base = readsFor(y);
       const reads = {
-        league: base.league,
+        league: async (lk, t) => {
+          const sched = await y.get(`/team/${assertTeamKey(t)}/matchups`);
+          const { linked } = await leagueOf(y, lk, t, sched);
+          return { league: linked.league, notes: linked.notes, remaining: remainingMatchups(sched, t, linked.card.playoffs.start_week) };
+        },
         allRosters: base.allRosters,
         withRanks: (lk, players) => withRanks(y, lk, players),
         rotoTotals: async (lk) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk)))

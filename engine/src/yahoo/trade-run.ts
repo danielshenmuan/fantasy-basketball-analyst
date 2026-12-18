@@ -17,7 +17,8 @@ export interface TeamRoster { team_key: string; team_name: string; players: Yaho
 
 /** What the run reads from Yahoo; tools.ts wires these to its own reads. */
 export interface TradeReads {
-  league(leagueKey: string, teamKey: string): Promise<{ league: AnyObj; notes: string[] }>;
+  /** Issue #226: `remaining`, the user's regular-season matchups not finished yet (no extra call: the schedule is read for the periods anyway). */
+  league(leagueKey: string, teamKey: string): Promise<{ league: AnyObj; notes: string[]; remaining?: { week_start: string; opponent_team_key: string | null }[] }>;
   /** Every team's roster in the league, in 1 Yahoo call. */
   allRosters(leagueKey: string): Promise<TeamRoster[]>;
   /** Yahoo's season rank and % rostered for these players (1 call per 25). */
@@ -77,7 +78,7 @@ function namedPartner(partner: string, teams: TeamRoster[], myKey: string): Team
 export async function analyzeYahooTrade(a: TradeArgs, d: TradeDeps): Promise<AnyObj> {
   const give = (a.give ?? []).map(String).filter((x) => x.trim()), get = (a.get ?? []).map(String).filter((x) => x.trim());
   if (!a.search && (!give.length || !get.length)) throw new AnalysisError("Name the players the user gives and gets, or set search: true with the other team as partner.");
-  const { league, notes: leagueNotes } = await d.reads.league(a.league_key, a.team_key);
+  const { league, notes: leagueNotes, remaining } = await d.reads.league(a.league_key, a.team_key);
   const notes: string[] = [...leagueNotes];
   const roto = league.format === "roto";
   if (roto && a.search) throw new AnalysisError("Trade search is not available in a roto league: name the players to give and get.");
@@ -144,8 +145,14 @@ export async function analyzeYahooTrade(a: TradeArgs, d: TradeDeps): Promise<Any
     request = { league: { ...league, standings } as AnalyzeInput["league"], roster: mine, as_of: d.today, team_name: meRaw.team_name,
       trade: { ...trade, partner: totals.find((t) => t.team_key === partner.team_key)?.team ?? partner.team_name } } as AnalyzeInput;
   } else {
+    // Issue #226: every other team's roster and the user's remaining schedule, so the trade is judged against the real league.
+    const others = teams.filter((t) => t.team_key !== a.team_key);
+    const dup = (n: string) => others.filter((t) => t.team_name === n).length > 1;
+    const label = new Map(others.map((t) => [t.team_key, dup(t.team_name) ? `${t.team_name} (${t.team_key})` : t.team_name]));
+    const league_rosters = others.map((t) => ({ team: label.get(t.team_key)!, ...(t.team_key === partner.team_key ? { partner: true, roster: theirs } : { roster: t.players.map(refOf) }) }));
+    const schedule = (remaining ?? []).filter((w) => w.opponent_team_key && label.has(w.opponent_team_key)).map((w) => ({ week_start: w.week_start, opponent: label.get(w.opponent_team_key!)! }));
     request = { league: league as AnalyzeInput["league"], roster: mine, as_of: d.today, team_name: meRaw.team_name,
-      trade: { ...trade, other_roster: theirs } } as AnalyzeInput;
+      trade: { ...trade, other_roster: theirs, league_rosters, ...(schedule.length ? { schedule } : {}) } } as AnalyzeInput;
   }
 
   const out = finishOut(runEngine(request, snapshot), snapshot, bundled, d.today);

@@ -264,11 +264,11 @@ export function typicalOpponents(
   settings: { teams: number; rosterSpots: number },
   slots: number,
   gamesFor: (team: string | undefined) => number,
-  opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays } = {},
+  opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays; /** Issue #226: real rosters to total instead of simulated drafts. */ rosters?: DraftablePlayer[][] } = {},
 ): WeeklyTotals[] {
   const out: WeeklyTotals[] = [];
   const day = opts.daily ? dayPicker<DraftablePlayer>(opts.daily, slots) : undefined;
-  for (const league of draftLeagues(players, settings, opts, "typicalOpponents"))
+  for (const league of opts.rosters ? [opts.rosters] : draftLeagues(players, settings, opts, "typicalOpponents"))
     for (const r of league) {
       if (!day) { out.push(weeklyTotals(r.map((p) => ({ averages: p.averages, games: gamesFor(p.team), value: p.value })), slots)); continue; }
       // Daily-lock league (#40): each day the best `slots` among the players whose team plays that day.

@@ -581,6 +581,8 @@ export interface TradeCard {
     get?: string[];
     /** Daily-lock leagues: who the roster-size rule drops, or how many open spots it fills, because of the trade. One line. */
     roster_rule?: string;
+    /** Issue #226: who the trade is judged against (real schedule, league average, or typical opponents). */
+    against?: string;
   };
   /**
    * Evaluate: the change in the user's week win chance over the headline horizon, with before and after. Each-category leagues
@@ -687,6 +689,8 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     notes.push(`With your stated punt (${anyFit.punted.join(", ")}), the numbers count ${kept !== undefined ? `your ${kept} kept categories` : "the categories you kept"}; "overall" counts every category.`);
   } else if (c.each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
+  // Issue #226: who the trade is judged against, on the header.
+  const against = o.opponents === "schedule" ? "Against your real opponent each week (league schedule)" : o.opponents === "league_average" ? "Against your league's other teams (average)" : o.opponents === "typical" ? "Against typical opponents (league rosters not read)" : undefined;
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
   // Issue #225: the rest of the regular season from the next week, per week (fantasy playoffs left out).
@@ -735,7 +739,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
     const held = (o.near_misses ?? []).filter((x) => x.reason === "low_confidence");
     for (const x of held) notes.push(`Not offered: ${x.give} → ${x.get} (${x.low_confidence?.[0]?.replace(/^[^:]+: /, "") ?? "few games this season"}).`);
     return {
-      kind: "trade", mode: "search", ...unit, header: { format }, offers,
+      kind: "trade", mode: "search", ...unit, header: { format, ...(against ? { against } : {}) }, offers,
       offer_labels: { headline: headLabel, ...(hasNext ? { next: nearLabel } : {}) },
       ...(anyFit ? { punt_basis: { punted: anyFit.punted, ...((o.offers ?? [])[0]?.you.each_punt_fit ? { kept: o.offers![0]!.you.each_punt_fit!.kept } : {}) } } : {}),
       notes,
@@ -745,7 +749,7 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const rule = rosterRuleLine(you, o.other_team);
   const card: TradeCard = {
     kind: "trade", mode: "evaluate", ...unit,
-    header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}) },
+    header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}), ...(against ? { against } : {}) },
     headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you), ...(c.each ? { category_wins: W(D(you), headMul), matchups: headN } : {}),
       ...(byPunt && puntSide(you) ? { basis: "punt" as const, overall: { delta_points: OD(you), ...(c.each ? { category_wins: W(OD(you), headMul) } : {}) } } : {}) },
     ...(anyFit ? { punt_basis: { punted: anyFit.punted, ...(you.each_punt_fit ? { kept: you.each_punt_fit.kept } : {}) } } : {}),
@@ -814,6 +818,7 @@ export function renderTradeCard(card: TradeCard): string {
   let html = `<div class="fa-head"><span>${title}</span><span class="fa-pill">${esc(h.format)}</span></div>`;
   if (h.give && h.get) html += `<div class="fa-swap"><span>You give</span><span>${esc(h.give.join(", "))}</span><span>You get</span><span>${esc(h.get.join(", "))}</span></div>`;
   if (h.roster_rule) html += `<div class="fa-rule">${esc(h.roster_rule)}</div>`;
+  if (h.against) html += `<div class="fa-rule">${esc(h.against)}</div>`;
   if (card.unresolved?.length) html += card.unresolved.map((q) => `<div class="fa-mid">${esc(q)}</div>`).join("");
   else if (card.mode === "evaluate" && card.headline) {
     const hl = card.headline;
