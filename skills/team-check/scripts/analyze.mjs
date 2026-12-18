@@ -1398,6 +1398,7 @@ var PER_CATEGORY = 15;
 var PER_TARGET = 20;
 var FALLBACK = 5;
 var POOL_CAP = 60;
+var SCREENED_POOL_CAP = 100;
 var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
 var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
 var nameKey = (n) => nameTokens(n).join(" ");
@@ -1458,8 +1459,9 @@ function buildPool(lists, o) {
     kept.push({ ...x, g: g ?? 0 });
   }
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
-  dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
-  const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
+  const cap = o.cap ?? POOL_CAP;
+  dropped.over_cap = Math.max(0, kept.length - cap);
+  const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, simulated: candidates.length } };
 }
@@ -9030,6 +9032,7 @@ function overfull(input) {
   return { players: input.league.roster_spots + p.over, spots: input.league.roster_spots, drop: p.over, activate: p.activate };
 }
 var overLine = (o) => `${o.players} players for ${o.spots} spots: drop ${o.drop}${o.activate.length ? ` to activate ${o.activate.join(" and ")}` : ""}.`;
+var screens = (w) => w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0;
 function checkWaiverCandidates(w) {
   if (w.candidate_lists !== undefined)
     return;
@@ -9059,6 +9062,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     const built = buildPool(w.candidate_lists, {
       targets: parseTargets(w.targets, st.env.engine?.codes ?? CATEGORIES) ?? [],
       exclude: avail.excludeKeys,
+      ...screens(w) ? { cap: SCREENED_POOL_CAP } : {},
       games: (c) => {
         if (!w0first.start)
           return;
@@ -9109,7 +9113,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
-  const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
+  const screen = screens(w) ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...screen ? { screen } : {} });
   const winPct = (x) => Math.round(x * 100);
   const puntOf = (after) => punted && after.puntWeekWin !== undefined && base.puntWeekWin !== undefined ? { week_win_pct: winPct(after.puntWeekWin), delta_points: pct1(after.puntWeekWin - base.puntWeekWin) } : undefined;
