@@ -8,6 +8,10 @@ import {
 import { ENGINE_VERSION } from "./fantasyValue";
 import { lowConfidenceNote, missedSeasonNote, type FormEstimate, type PlayerBasis } from "./recent";
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2026-11-02" -> "Nov 2". */
+const dayLabel = (d: string) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+
 /** A note as a sentence: first letter capitalised, full stop. */
 const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}.`;
 
@@ -99,7 +103,10 @@ export function assessTeam(
   const assumptions: string[] = [];
   const players: PlayerAssessment[] = rows.map((x) => {
     let note = "";
+    const rk = x.est.basis?.rookie;
     if (x.status === "IL") note = "On IL: not counted.";
+    else if (rk?.counted_as === "average") note = `Rookie: counted as last season's average player until ${dayLabel(rk.until!)}, then his own games fade in.`;
+    else if (rk) note = `Rookie: his ${x.est.basis!.games.season} game${x.est.basis!.games.season === 1 ? "" : "s"} fade in over last season's average player (fully his own at 15 games; 25 for steals, blocks and threes).`;
     else if (x.est.confidence === "none") note = "No NBA data (rookie or no recent games): counted as an average rostered player.";
     else if (x.est.currentSeasonOnly) note = `No completed NBA seasons: judged on this season only (${x.est.effectiveGames.toFixed(0)} games, ${x.est.seasonsUsed[0]}). Small sample, treat with care.`;
     else if (x.est.basis?.few_games) note = sentence(lowConfidenceNote(x.est.basis)!);

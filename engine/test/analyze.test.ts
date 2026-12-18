@@ -87,7 +87,7 @@ describe("analyze: season blend of the league baseline (D1)", () => {
   });
 });
 
-describe("analyze: rookies are judged on this season (D10, option C)", () => {
+describe("analyze: rookies are judged on this season, faded in over last season's average player (D10; issue #212)", () => {
   const avgs = snapshot.players[0]!.seasons[0]!.averages;
   const hot = { ...avgs, pts: 28, reb: 9, ast: 8, stl: 2, blk: 1.5, fg3m: 3, turnovers: 2 };
   const snap: Snapshot = {
@@ -98,19 +98,18 @@ describe("analyze: rookies are judged on this season (D10, option C)", () => {
     ],
   };
   const withRookie = analyze({ league, roster: [{ name: "Hot Rookie" }] }, snap);
-  test("the rookie is no longer counted as an average player", () => {
+  test("12 games in: his own games fade in over last season's average player (issue #212)", () => {
     const p = withRookie.players[0]!;
-    expect(p.confidence).toBe("low");
-    expect(p.seasonsUsed).toEqual(["2026-27"]);
-    expect(p.note).toContain("this season");
+    expect(p.seasonsUsed).toEqual(["2026-27", "average player"]);
+    expect(p.note).toBe("Rookie: his 12 games fade in over last season's average player (fully his own at 15 games; 25 for steals, blocks and threes).");
     expect(withRookie.assumptions.some((a) => a.includes("no NBA data"))).toBe(false);
   });
   test("a star line moves the roster's scoring above an average player's", () => {
     const avgRoster = analyze({ league, roster: [{ name: "Not A Player" }] }, snap);
     expect(withRookie.categories.PTS.total).toBeGreaterThan(avgRoster.categories.PTS.total);
   });
-  test("the result says plainly that some players are judged on this season only", () => {
-    expect(withRookie.assumptions.some((a) => a.includes("this season only"))).toBe(true);
+  test("not judged on this season only any more (issue #212: the average player is his prior)", () => {
+    expect(withRookie.assumptions.some((a) => a.includes("this season only"))).toBe(false);
   });
 });
 

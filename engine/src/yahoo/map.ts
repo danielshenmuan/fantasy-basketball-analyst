@@ -169,7 +169,7 @@ export interface LinkedLeague {
     teams: number; roster_spots: number; slots: string[]; il_slots: number; il_eligible_statuses?: string[];
     format?: Format; categories?: string[]; scoring?: Record<string, number>;
     lineup_lock?: "daily" | "weekly"; matchup_periods: MatchupPeriod[];
-    season_end?: string; playoffs?: { first_week?: string; teams?: number }; trade_review?: "league_vote" | "commissioner" | "none";
+    season_end?: string; /** Issue #212: Yahoo's start_date. */ season_start?: string; playoffs?: { first_week?: string; teams?: number }; trade_review?: "league_vote" | "commissioner" | "none";
   };
   /** The rest of the league card. */
   card: {
@@ -250,6 +250,8 @@ export function linkedLeague(parsedSettings: AnyObj, weeks: GameWeek[]): LinkedL
   else notes.push(`Lineup deadline "${deadline}" was not mapped: ask whether lineups lock daily or weekly.`);
   const end = ymd(l?.end_date);
   if (end) league.season_end = end;
+  const start = ymd(l?.start_date);
+  if (start) league.season_start = start;
   const playoffTeams = num(s?.num_playoff_teams);
   const startWeek = str(s?.uses_playoff) === "0" ? null : num(s?.playoff_start_week);
   const firstWeek = startWeek !== null ? (weeks.find((w) => w.week === startWeek)?.start ?? null) : null;
