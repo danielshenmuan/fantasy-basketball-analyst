@@ -24,6 +24,7 @@ import {
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
+import { espnReturnLine, withEspnReturnDates } from "./espn-return";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
@@ -603,6 +604,8 @@ export interface NameResult {
 }
 
 export interface AnalyzeOutput extends TeamAssessment {
+  /** Issue #118: players given ESPN's published return date (Yahoo gives none). Say "ESPN return date" with each. */
+  espn_return_dates?: import("./espn-return").EspnReturn[];
   /** `source` "bundled": the download failed and the copy bundled with the plugin was used (issue #75). */
   snapshot: { generated_at: string; reference_season: string; source?: "bundled" };
   /** Issue #75: the data is more than two days older than `as_of` (or today) during the season. Every card says so. */
@@ -655,15 +658,21 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   // ANA-11: a request with `draft` is draft help (no roster needed); its output is DraftHelpOutput.
   if ((inputIn as { draft?: unknown }).draft) return draftHelp(inputIn as unknown as DraftInput, snapshotIn) as never;
   // Issue #79: give / get / add / drop as a name or {name}, everywhere.
-  const input = leagueEnd(normalizeMoves(inputIn));
-  check(input);
+  const normalized = leagueEnd(normalizeMoves(inputIn));
+  check(normalized);
+  // Issue #118: out with no date -> ESPN's published return date when ESPN has one (Yahoo gives none). Said on every output.
+  const espn = withEspnReturnDates(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const input = espn.input;
+  const espnLine = espnReturnLine(espn.used, snapshotIn);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
+    if (espnLine) r.assumptions.unshift(espnLine);
     const over = overfull(input);
     if (over) r.warnings.unshift(`WARNING: ${overLine(over)}`);
     r.team_card = buildTeamCheckCard(r, input.team_name);
     if (over) r.team_card.notes = r.team_card.notes.map((n) => n.replace(/^WARNING: /, ""));
     r.standings_card = buildRotoStandingsCard(r);
+    if (espnLine) r.team_card.notes.push(espnLine);
     if (input.as_of) markStale(r, snapshotIn, input.as_of);
     return r;
   }
@@ -681,6 +690,20 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
       : `The matchup period ${po.over.ended.start} to ${po.over.ended.end} is over, so ${po.over.showing!.start} to ${po.over.showing!.end} is shown, against typical opponents: the opponent read was the ended period's. Read the new opponent from the league page to compare with them.`);
   }
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
+  if (espnLine) {
+    out.assumptions.unshift(espnLine);
+    out.espn_return_dates = espn.used;
+    if (out.matchup) {
+      out.matchup.assumptions.unshift(espnLine);
+      const dates = new Map(espn.used.map((u) => [u.name.toLowerCase(), u.return_date]));
+      for (const r of [...out.matchup.rosters.you, ...(out.matchup.rosters.opponent ?? [])]) {
+        const d = dates.get(r.name.toLowerCase());
+        if (d && !r.note) r.note = `OUT: ESPN return date ${shortDate(d)}`;
+      }
+      out.matchup.card.notes = [...(out.matchup.card.notes ?? []), espnLine];
+      if (out.matchup.lineup_card) out.matchup.lineup_card.notes = [...out.matchup.lineup_card.notes, espnLine];
+    }
+  }
   if (fmt.note) out.warnings.unshift(`WARNING: ${fmt.note}`);
   // Issue #82: more active players than roster spots: one line first on the team check and the matchup cards.
   const over = overfull(input);
@@ -733,6 +756,7 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  if (espnLine) out.team_card.notes.push(espnLine);
   if (overText) out.team_card.notes = out.team_card.notes.map((n) => (n === `WARNING: ${overText}` ? overText : n));
   // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
   if (input.as_of) markStale(out, snapshotIn, input.as_of);

@@ -7121,6 +7121,58 @@ function periodOver(input, snapshot) {
   return { input: { ...input, matchup: next }, over: { ended, showing, note: `${span(ended)} is over; showing ${span(showing)}.` } };
 }
 
+// src/espn-return.ts
+var outWithoutDate = (r) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
+function withEspnReturnDates(input, snapshot, asOf) {
+  const feed = snapshot.injuries?.players;
+  if (!feed?.length)
+    return { input, used: [] };
+  const byId = new Map;
+  for (const e of feed) {
+    if (!e.return_date || !/^\d{4}-\d{2}-\d{2}$/.test(e.return_date) || e.return_date <= asOf)
+      continue;
+    let h = resolvePlayer(e.team ? `${e.name} ${e.team}` : e.name, snapshot.players);
+    if (h.status !== "matched")
+      h = resolvePlayer(e.name, snapshot.players);
+    if (h.status === "matched")
+      byId.set(h.player.id, e.return_date);
+  }
+  if (!byId.size)
+    return { input, used: [] };
+  const used = new Map;
+  const copy = structuredClone(input);
+  const visit = (x) => {
+    if (Array.isArray(x)) {
+      for (const v of x)
+        visit(v);
+      return;
+    }
+    if (!x || typeof x !== "object")
+      return;
+    const o = x;
+    if (typeof o.name === "string" && (o.injury !== undefined || o.status !== undefined) && outWithoutDate(o)) {
+      const h = resolvePlayer(o.name, snapshot.players);
+      const d = h.status === "matched" ? byId.get(h.player.id) : undefined;
+      if (d) {
+        o.return_date = d;
+        used.set(o.name.toLowerCase(), { name: o.name, return_date: d });
+      }
+    }
+    for (const v of Object.values(o))
+      if (v && typeof v === "object")
+        visit(v);
+  };
+  visit(copy);
+  return { input: copy, used: [...used.values()] };
+}
+function espnReturnLine(used, snapshot) {
+  if (!used.length)
+    return;
+  const asOf = snapshot.injuries?.fetched_at?.slice(0, 10);
+  const list = used.map((u) => `${u.name} ${shortDate(u.return_date)}`).join(", ");
+  return `ESPN return date used for ${list} (Yahoo gives no return date; ESPN injury report${asOf ? ` as of ${shortDate(asOf)}` : ""}).`;
+}
+
 // src/card-standings.ts
 function buildRotoStandingsCard(o) {
   const me = o.team_check.team;
@@ -7904,10 +7956,15 @@ function leagueEnd(input) {
 function analyzeLeague(inputIn, snapshotIn) {
   if (inputIn.draft)
     return draftHelp(inputIn, snapshotIn);
-  const input = leagueEnd(normalizeMoves(inputIn));
-  check(input);
+  const normalized = leagueEnd(normalizeMoves(inputIn));
+  check(normalized);
+  const espn = withEspnReturnDates(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const input = espn.input;
+  const espnLine = espnReturnLine(espn.used, snapshotIn);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
+    if (espnLine)
+      r.assumptions.unshift(espnLine);
     const over = overfull(input);
     if (over)
       r.warnings.unshift(`WARNING: ${overLine(over)}`);
@@ -7915,6 +7972,8 @@ function analyzeLeague(inputIn, snapshotIn) {
     if (over)
       r.team_card.notes = r.team_card.notes.map((n) => n.replace(/^WARNING: /, ""));
     r.standings_card = buildRotoStandingsCard(r);
+    if (espnLine)
+      r.team_card.notes.push(espnLine);
     if (input.as_of)
       markStale(r, snapshotIn, input.as_of);
     return r;
@@ -7932,6 +7991,22 @@ function analyzeLeague(inputIn, snapshotIn) {
   }
   if (input.outlook)
     out.outlook = outlookFor(input, snapshot);
+  if (espnLine) {
+    out.assumptions.unshift(espnLine);
+    out.espn_return_dates = espn.used;
+    if (out.matchup) {
+      out.matchup.assumptions.unshift(espnLine);
+      const dates = new Map(espn.used.map((u) => [u.name.toLowerCase(), u.return_date]));
+      for (const r of [...out.matchup.rosters.you, ...out.matchup.rosters.opponent ?? []]) {
+        const d = dates.get(r.name.toLowerCase());
+        if (d && !r.note)
+          r.note = `OUT: ESPN return date ${shortDate(d)}`;
+      }
+      out.matchup.card.notes = [...out.matchup.card.notes ?? [], espnLine];
+      if (out.matchup.lineup_card)
+        out.matchup.lineup_card.notes = [...out.matchup.lineup_card.notes, espnLine];
+    }
+  }
   if (fmt.note)
     out.warnings.unshift(`WARNING: ${fmt.note}`);
   const over = overfull(input);
@@ -7991,6 +8066,8 @@ function analyzeLeague(inputIn, snapshotIn) {
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  if (espnLine)
+    out.team_card.notes.push(espnLine);
   if (overText)
     out.team_card.notes = out.team_card.notes.map((n) => n === `WARNING: ${overText}` ? overText : n);
   if (input.as_of)

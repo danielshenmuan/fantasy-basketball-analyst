@@ -7736,6 +7736,58 @@ function assessTeam(roster, baseline, benchmark, opts) {
   return { categories, players, assumptions, engine_version: ENGINE_VERSION };
 }
 
+// src/espn-return.ts
+var outWithoutDate = (r) => !r.return_date && !outForSeason(r.injury) && (outNoDate(r.injury, r.return_date) || r.status === "IL");
+function withEspnReturnDates(input, snapshot, asOf) {
+  const feed = snapshot.injuries?.players;
+  if (!feed?.length)
+    return { input, used: [] };
+  const byId = new Map;
+  for (const e of feed) {
+    if (!e.return_date || !/^\d{4}-\d{2}-\d{2}$/.test(e.return_date) || e.return_date <= asOf)
+      continue;
+    let h = resolvePlayer(e.team ? `${e.name} ${e.team}` : e.name, snapshot.players);
+    if (h.status !== "matched")
+      h = resolvePlayer(e.name, snapshot.players);
+    if (h.status === "matched")
+      byId.set(h.player.id, e.return_date);
+  }
+  if (!byId.size)
+    return { input, used: [] };
+  const used = new Map;
+  const copy = structuredClone(input);
+  const visit = (x) => {
+    if (Array.isArray(x)) {
+      for (const v of x)
+        visit(v);
+      return;
+    }
+    if (!x || typeof x !== "object")
+      return;
+    const o = x;
+    if (typeof o.name === "string" && (o.injury !== undefined || o.status !== undefined) && outWithoutDate(o)) {
+      const h = resolvePlayer(o.name, snapshot.players);
+      const d = h.status === "matched" ? byId.get(h.player.id) : undefined;
+      if (d) {
+        o.return_date = d;
+        used.set(o.name.toLowerCase(), { name: o.name, return_date: d });
+      }
+    }
+    for (const v of Object.values(o))
+      if (v && typeof v === "object")
+        visit(v);
+  };
+  visit(copy);
+  return { input: copy, used: [...used.values()] };
+}
+function espnReturnLine(used, snapshot) {
+  if (!used.length)
+    return;
+  const asOf = snapshot.injuries?.fetched_at?.slice(0, 10);
+  const list = used.map((u) => `${u.name} ${shortDate(u.return_date)}`).join(", ");
+  return `ESPN return date used for ${list} (Yahoo gives no return date; ESPN injury report${asOf ? ` as of ${shortDate(asOf)}` : ""}).`;
+}
+
 // src/card-standings.ts
 function buildRotoStandingsCard(o) {
   const me = o.team_check.team;
@@ -8519,10 +8571,15 @@ function leagueEnd(input) {
 function analyzeLeague(inputIn, snapshotIn) {
   if (inputIn.draft)
     return draftHelp(inputIn, snapshotIn);
-  const input = leagueEnd(normalizeMoves(inputIn));
-  check(input);
+  const normalized = leagueEnd(normalizeMoves(inputIn));
+  check(normalized);
+  const espn = withEspnReturnDates(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const input = espn.input;
+  const espnLine = espnReturnLine(espn.used, snapshotIn);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
+    if (espnLine)
+      r.assumptions.unshift(espnLine);
     const over = overfull(input);
     if (over)
       r.warnings.unshift(`WARNING: ${overLine(over)}`);
@@ -8530,6 +8587,8 @@ function analyzeLeague(inputIn, snapshotIn) {
     if (over)
       r.team_card.notes = r.team_card.notes.map((n) => n.replace(/^WARNING: /, ""));
     r.standings_card = buildRotoStandingsCard(r);
+    if (espnLine)
+      r.team_card.notes.push(espnLine);
     if (input.as_of)
       markStale(r, snapshotIn, input.as_of);
     return r;
@@ -8547,6 +8606,22 @@ function analyzeLeague(inputIn, snapshotIn) {
   }
   if (input.outlook)
     out.outlook = outlookFor(input, snapshot);
+  if (espnLine) {
+    out.assumptions.unshift(espnLine);
+    out.espn_return_dates = espn.used;
+    if (out.matchup) {
+      out.matchup.assumptions.unshift(espnLine);
+      const dates = new Map(espn.used.map((u) => [u.name.toLowerCase(), u.return_date]));
+      for (const r of [...out.matchup.rosters.you, ...out.matchup.rosters.opponent ?? []]) {
+        const d = dates.get(r.name.toLowerCase());
+        if (d && !r.note)
+          r.note = `OUT: ESPN return date ${shortDate(d)}`;
+      }
+      out.matchup.card.notes = [...out.matchup.card.notes ?? [], espnLine];
+      if (out.matchup.lineup_card)
+        out.matchup.lineup_card.notes = [...out.matchup.lineup_card.notes, espnLine];
+    }
+  }
   if (fmt.note)
     out.warnings.unshift(`WARNING: ${fmt.note}`);
   const over = overfull(input);
@@ -8606,6 +8681,8 @@ function analyzeLeague(inputIn, snapshotIn) {
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  if (espnLine)
+    out.team_card.notes.push(espnLine);
   if (overText)
     out.team_card.notes = out.team_card.notes.map((n) => n === `WARNING: ${overText}` ? overText : n);
   if (input.as_of)
@@ -15422,7 +15499,7 @@ var TOOLS = [
       lineup: s("array", "Names of the starters the user sets, when different from the lineup on Yahoo.", { items: { type: "string" } }),
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
       plays: s("array", "[{name, plays:true|false}] for each OUT player not in an IL slot, after asking the user.", { items: { type: "object" } }),
-      return_dates: s("array", '[{name, side?: "you"|"opponent", return_date: "YYYY-MM-DD"}] when the user says when a player is back.', { items: { type: "object" } }),
+      return_dates: s("array", '[{name, side?: "you"|"opponent", return_date: "YYYY-MM-DD"}] when the user says when a player is back. Otherwise an OUT player with no date takes ESPN\'s published return date from the data file when ESPN has one (output `espn_return_dates`; say "ESPN return date").', { items: { type: "object" } }),
       start: s("array", 'Daily leagues: players to start, [{name, days: ["YYYY-MM-DD"]}].', { items: { type: "object" } }),
       bench: s("array", "Daily leagues: players to sit, same shape.", { items: { type: "object" } }),
       streaming: s("boolean", "true: also read the free agents in the categories still open and rank streaming pickups, with the adds left this week."),
@@ -15474,7 +15551,7 @@ var TOOLS = [
       include_low_confidence: s("boolean", "Search: also offer swaps bringing a player with few games this season (only when the user asks)."),
       horizon: s("string", '"weeks" only when the user asks about the next few weeks alone; default the rest of the season.', { enum: ["season", "weeks"] }),
       horizon_weeks: s("integer", "Near-term weeks shown beside the rest of the season (default 2, at most 4)."),
-      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when a player is back.', { items: { type: "object" } }),
+      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when a player is back. Otherwise an OUT player with no date takes ESPN\'s published return date from the data file when ESPN has one (output `espn_return_dates`; say "ESPN return date").', { items: { type: "object" } }),
       cards: s("boolean", "true when the chat can draw visuals: also returns the trade card as HTML in cards_html."),
       weeks: s("integer", "Simulated weeks per score (default 6000).")
     }, ["team_key"]),
@@ -15521,7 +15598,7 @@ var TOOLS = [
     inputSchema: obj({
       team_key: TEAM,
       punt: s("array", "Categories the user says they punt (their own choice; never suggest one).", { items: { type: "string" } }),
-      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when one of their players is back.', { items: { type: "object" } }),
+      return_dates: s("array", '[{name, return_date: "YYYY-MM-DD"}] when the user says when one of their players is back. Otherwise an OUT player with no date takes ESPN\'s published return date from the data file when ESPN has one (output `espn_return_dates`; say "ESPN return date").', { items: { type: "object" } }),
       league_rank: s("boolean", "false: skip the leaguemates' rosters (no rank in the league). Default true."),
       cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html.")
     }, ["team_key"]),

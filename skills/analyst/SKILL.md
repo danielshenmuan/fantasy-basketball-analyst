@@ -102,6 +102,7 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
   - Adds: "You've used 1 of 4 adds." Nothing about how the free-agent list was built unless asked.
   - The user's own scenario, as theirs: "with Embiid back Thursday, as you said".
   - An OUT player with no return date: "Counting Embiid as out this week and back next week (no return date)." In a two-week matchup period the engine counts him out for the whole matchup; quote its note: "Embiid: OUT, no return date, counted out for this matchup (through Dec 13)."
+  - An OUT player ESPN gives a return date for (issue #118: Yahoo's API has none, so the data file carries ESPN's injury report and the engine applies it; listed in `espn_return_dates`): always say it is ESPN's date, e.g. "Embiid: OUT, ESPN return date Dec 26." Never call it Yahoo's date or just "expected back".
   - Anything else the skill marks as changing what a number means (rougher numbers on an assumed schedule, a stale data file, a setting the model does not count).
 - **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "I didn't change anything", "entertainment, not betting advice"; which model or method was used, simulation counts, luck, seeds, run-to-run differences, data sources or dates; your own observations about the run. Read-only behaviour is a rule you follow, not something you announce.
 
