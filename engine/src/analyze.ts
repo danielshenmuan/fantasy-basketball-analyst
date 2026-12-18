@@ -603,7 +603,10 @@ export interface NameResult {
   closest?: { id: number; name: string; latest_season: string }[];
 }
 
-export interface AnalyzeOutput extends TeamAssessment {
+/** Issue #210: with the leaguemates' rosters read, the simulated-draft fields (`categories`, `ranking`, `percentile_basis`) are left out. */
+export interface AnalyzeOutput extends Omit<TeamAssessment, "categories"> {
+  /** Season strength per category against simulated drafts. Absent when `league_rank.source` is "leaguemates" (issue #210). */
+  categories?: TeamAssessment["categories"];
   /** Issue #118: players given ESPN's published return date (Yahoo gives none). Say "ESPN return date" with each. */
   espn_return_dates?: import("./espn-return").EspnReturn[];
   /** `source` "bundled": the download failed and the copy bundled with the plugin was used (issue #75). */
@@ -616,10 +619,10 @@ export interface AnalyzeOutput extends TeamAssessment {
   names: NameResult[];
   /** Players left out because their name was not found or could be more than one player. Mention these first, ahead of any number. */
   warnings: string[];
-  /** Plain list for the agent to speak from: strongest to weakest by percentile. */
-  ranking: { category: Category; band: Band; percentile: number }[];
-  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. */
-  percentile_basis: PercentileBasis;
+  /** Plain list for the agent to speak from: strongest to weakest by percentile. Absent with leaguemates (issue #210). */
+  ranking?: { category: Category; band: Band; percentile: number }[];
+  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. Absent with leaguemates (issue #210). */
+  percentile_basis?: PercentileBasis;
   matchup?: MatchupOutput;
   waiver?: WaiverOutput;
   trade?: TradeOutput;
@@ -756,11 +759,36 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  // Issue #210: the leaguemates were read, so the team check compares only with them: the simulated-draft percentiles and the
+  // week against typical opponents are left out of the output (the card already shows the leaguemate ranks).
+  if (out.league_rank?.source === "leaguemates") leaguematesOnly(out as unknown as Record<string, unknown>);
   if (espnLine) out.team_card.notes.push(espnLine);
   if (overText) out.team_card.notes = out.team_card.notes.map((n) => (n === `WARNING: ${overText}` ? overText : n));
   // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
   if (input.as_of) markStale(out, snapshotIn, input.as_of);
   return out;
+}
+
+/** Assumptions that describe only the simulated-draft comparison (assess.ts, the punt line), dropped with leaguemates (issue #210). */
+const SIMULATED_ONLY = /^(Benchmark: |Bands by percentile|Season-long strength|Daily lineup limits are not modelled|FG% and FT% are ranked by the team's rate|Your stated punt )/;
+
+/**
+ * Issue #210: with the leaguemates' rosters read, every comparison is with the real teams in the league (`league_rank`). The
+ * simulated-draft fields (`categories`, `ranking`, `percentile_basis`), the weekly simulation against typical opponents
+ * (`matchup`) and the punt view's percentiles go; the player notes and the assumptions stop mentioning percentiles.
+ */
+function leaguematesOnly(out: Record<string, unknown>): void {
+  delete out.categories; delete out.ranking; delete out.percentile_basis; delete out.matchup;
+  const lr = out.league_rank as import("./leaguerank").LeagueRank;
+  const pv = out.punt_view as import("./teampunt").TeamPuntView | undefined;
+  if (pv) { delete pv.ranking; delete pv.week; }
+  const assumptions = (out.assumptions as string[]).filter((a) => !SIMULATED_ONLY.test(a));
+  if (pv) assumptions.push(`Your stated punt (${pv.punted.join(", ")}): \`punt_view.league\` counts the team over the ${pv.kept.length} kept categories only, against your leaguemates; the overall numbers count every category. This is your stated strategy, not a finding.`);
+  assumptions.push(lr.say);
+  out.assumptions = assumptions;
+  for (const p of (out.players as { status: string; note: string }[] | undefined) ?? []) {
+    p.note = p.note.replace("On IL: not in the percentiles; the league rank counts him", "On IL: the league rank counts him");
+  }
 }
 
 /** Rest of season and playoffs: each week's win chance from the weekly simulation, then the season played out (outlook.ts). */

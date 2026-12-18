@@ -2142,7 +2142,7 @@ function buildTeamCheckCard(o, teamName) {
     };
   }
   const order = custom ? o.categories_used : [...CATEGORIES];
-  const byCat = new Map(o.ranking.map((r) => [r.category, r]));
+  const byCat = new Map((o.ranking ?? []).map((r) => [r.category, r]));
   return {
     kind: "team-check",
     header: { team: teamName ?? "Your team", format: `${order.length} categories` },
@@ -8720,6 +8720,8 @@ function analyzeLeague(inputIn, snapshotIn) {
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  if (out.league_rank?.source === "leaguemates")
+    leaguematesOnly(out);
   if (espnLine)
     out.team_card.notes.push(espnLine);
   if (overText)
@@ -8727,6 +8729,27 @@ function analyzeLeague(inputIn, snapshotIn) {
   if (input.as_of)
     markStale(out, snapshotIn, input.as_of);
   return out;
+}
+var SIMULATED_ONLY = /^(Benchmark: |Bands by percentile|Season-long strength|Daily lineup limits are not modelled|FG% and FT% are ranked by the team's rate|Your stated punt )/;
+function leaguematesOnly(out) {
+  delete out.categories;
+  delete out.ranking;
+  delete out.percentile_basis;
+  delete out.matchup;
+  const lr = out.league_rank;
+  const pv = out.punt_view;
+  if (pv) {
+    delete pv.ranking;
+    delete pv.week;
+  }
+  const assumptions = out.assumptions.filter((a) => !SIMULATED_ONLY.test(a));
+  if (pv)
+    assumptions.push(`Your stated punt (${pv.punted.join(", ")}): \`punt_view.league\` counts the team over the ${pv.kept.length} kept categories only, against your leaguemates; the overall numbers count every category. This is your stated strategy, not a finding.`);
+  assumptions.push(lr.say);
+  out.assumptions = assumptions;
+  for (const p of out.players ?? []) {
+    p.note = p.note.replace("On IL: not in the percentiles; the league rank counts him", "On IL: the league rank counts him");
+  }
 }
 function outlookFor(input, snapshot) {
   const periods = checkPeriods(input.league.matchup_periods, "league.matchup_periods");
@@ -14726,11 +14749,15 @@ async function analyzeYahooTeamCheck(a, d) {
     request.league.standings = totals.map((t) => t.team_key === a.team_key ? { team: t.team, me: true, totals: t.totals } : { team: t.team, totals: t.totals, roster: byKey.get(t.team_key)?.roster ?? [] });
     request.team_name = totals.find((t) => t.team_key === a.team_key).team;
   } else {
-    const d0 = new Date(today + "T00:00:00Z");
-    d0.setUTCDate(d0.getUTCDate() - (d0.getUTCDay() + 6) % 7);
-    request.matchup = { week_start: d0.toISOString().slice(0, 10) };
-    if (others.length)
+    if (others.length >= 2 && !league.scoring)
       request.league_rosters = others;
+    else {
+      const d0 = new Date(today + "T00:00:00Z");
+      d0.setUTCDate(d0.getUTCDate() - (d0.getUTCDay() + 6) % 7);
+      request.matchup = { week_start: d0.toISOString().slice(0, 10) };
+      if (others.length)
+        request.league_rosters = others;
+    }
   }
   const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);
   const cards = a.cards ? renderCards(out) : undefined;
