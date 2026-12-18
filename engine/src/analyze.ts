@@ -216,6 +216,12 @@ export interface WaiverInput extends MoveCommon {
    * a deep pool; the others are listed as not ranked. Default: every candidate in full.
    */
   screen_to?: number;
+  /**
+   * Issue #222: the calculator's time, in milliseconds, before the optional parts are skipped so the answer arrives before the host
+   * stops waiting: the best group of adds and this matchup's number for each move, in that order of what is cut first. The ranked
+   * moves are always measured in full. What was skipped is listed in `waiver.partial`. Default: no limit.
+   */
+  time_budget_ms?: number;
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -325,6 +331,8 @@ export interface WaiverOutput {
   pool?: PoolInfo;
   /** Issue #215: free agents left out because the league page lists them Doubtful (never suggested). */
   doubtful_skipped?: string[];
+  /** Issue #222: optional parts skipped to answer within the time budget, one line each. */
+  partial?: string[];
 }
 /**
  * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
@@ -1876,6 +1884,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
+  // Issue #222: past the time budget, the optional parts are skipped and listed in `partial`.
+  const t0 = performance.now();
+  const budget = typeof w.time_budget_ms === "number" && w.time_budget_ms >= 0 ? w.time_budget_ms : undefined;
+  const overBudget = () => budget !== undefined && performance.now() - t0 > budget;
+  const partial: string[] = [];
   const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...(screen ? { screen } : {}) });
   const winPct = (x: number) => Math.round(x * 100);
@@ -1889,7 +1902,19 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const w0 = st.env.weeks[0]!;
   const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse: WaiverOutput["best_use_of_adds"];
-  if (w.adds_left !== undefined) {
+  // Issue #68: this matchup's number for each ranked move, from the live streaming model (never blended with the horizon's).
+  // Issue #222: worked out before the group of adds, moves in rank order; past the budget the rest go without it.
+  const liveScores: (ThisMatchup | undefined)[] = [];
+  if (live) {
+    for (let i = 0; i < moves.length; i++) {
+      if (overBudget()) { partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name))); break; }
+      const e = moves[i]!.add;
+      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
+    }
+  }
+  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
+    partial.push(PARTIAL_GROUP);
+  } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
     else {
@@ -1983,8 +2008,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
     out.this_matchup_baseline = live.baseline;
     for (let i = 0; i < out.moves.length; i++) {
-      const e = moves[i]!.add;
-      const t = live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, out.moves[i]!.drop);
+      const t = liveScores[i];
       if (t) out.moves[i]!.this_matchup = t;
     }
     if (w.rank_by === "this_matchup") {
@@ -1993,6 +2017,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     }
     out.assumptions.unshift(LIVE_WAIVER_NOTE);
   }
+  if (partial.length) out.partial = partial;
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked) n.explanation = eachWording(n.explanation);
@@ -2102,6 +2127,9 @@ const FORCED_OPTIONS = 5;
 const SCREEN_WEEKS = 600;
 /** Issue #173: with a screen, the group of adds is chosen among the best this many screened candidates (each step re-ranks them). */
 const GROUP_FROM = 12;
+/** Issue #222: the lines for what the time budget skipped. */
+export const PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+export const partialMatchup = (adds: string[]) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 /** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */
