@@ -2898,6 +2898,7 @@ function buildWaiverCard(o, c) {
     notes.push(TBD_NOTE);
   if (o.doubtful_skipped?.length)
     notes.push(doubtfulSkipNote(o.doubtful_skipped));
+  notes.push(...o.partial ?? []);
   const n = c.periodWeeks.length || 1;
   const rows = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add,
@@ -9866,6 +9867,10 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
+  const t0 = performance.now();
+  const budget = typeof w.time_budget_ms === "number" && w.time_budget_ms >= 0 ? w.time_budget_ms : undefined;
+  const overBudget = () => budget !== undefined && performance.now() - t0 > budget;
+  const partial = [];
   const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...screen ? { screen } : {} });
   const winPct = (x) => Math.round(x * 100);
@@ -9879,7 +9884,20 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
   const w0 = st.env.weeks[0];
   const gamesFirst = (e) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse;
-  if (w.adds_left !== undefined) {
+  const liveScores = [];
+  if (live) {
+    for (let i = 0;i < moves.length; i++) {
+      if (overBudget()) {
+        partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name)));
+        break;
+      }
+      const e = moves[i].add;
+      liveScores.push(live.score({ name: e.name, ...e.positions ? { positions: e.positions } : {} }, moves[i].drop?.name ?? null));
+    }
+  }
+  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
+    partial.push(PARTIAL_GROUP);
+  } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0)
       throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0)
@@ -9993,8 +10011,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
   if (live) {
     out.this_matchup_baseline = live.baseline;
     for (let i = 0;i < out.moves.length; i++) {
-      const e = moves[i].add;
-      const t = live.score({ name: e.name, ...e.positions ? { positions: e.positions } : {} }, out.moves[i].drop);
+      const t = liveScores[i];
       if (t)
         out.moves[i].this_matchup = t;
     }
@@ -10004,6 +10021,8 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     }
     out.assumptions.unshift(LIVE_WAIVER_NOTE);
   }
+  if (partial.length)
+    out.partial = partial;
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked)
@@ -10110,6 +10129,8 @@ function inheritRefs(list, roster, snapshot) {
 var FORCED_OPTIONS = 5;
 var SCREEN_WEEKS = 600;
 var GROUP_FROM = 12;
+var PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+var partialMatchup = (adds) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 var PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 var openSpotWording = (a) => a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
 var streamWording = (a, st) => st && st.openSpot === st.env.replacement ? a : a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster or lineup spot is valued as a streaming spot: the average of the top 5 free agents, with 1.33 times a held player's games.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued as a streaming spot (the average of the top 5 free agents, with 1.33 times a held player's games)."));
@@ -14647,6 +14668,8 @@ var MAX_CONSIDER = 5;
 var POINTS_SORTS = 3;
 var MAX_CATEGORY_SORTS = 8;
 var SCREEN_TO = 30;
+var RUN_BUDGET_MS = 45000;
+var MIN_CALC_MS = 5000;
 function positionsCheck(league, roster, candidates) {
   if (!Array.isArray(league.slots) || !league.slots.length)
     return;
@@ -14776,7 +14799,8 @@ async function analyzeYahooWaiver(a, d) {
     ...a.top ? { top: a.top } : {},
     ...a.rank_by ? { rank_by: a.rank_by } : {},
     ...a.weeks ? { weeks: a.weeks } : {},
-    screen_to: SCREEN_TO
+    screen_to: SCREEN_TO,
+    time_budget_ms: Math.max(MIN_CALC_MS, RUN_BUDGET_MS - (performance.now() - t0))
   };
   request.waiver = waiver;
   const out = finishOut(calc(request, snapshot), snapshot, bundled, today);

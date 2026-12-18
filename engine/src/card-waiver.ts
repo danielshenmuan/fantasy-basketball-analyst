@@ -161,6 +161,7 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
   if (each && c.eachPunt?.length) notes.push(`Punting ${c.eachPunt.join(", ")}: moves are ranked on every category; "with your stated punt" counts the ${o.each_punt_fit?.kept ?? "kept"} kept categories only.`);
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   if (o.doubtful_skipped?.length) notes.push(doubtfulSkipNote(o.doubtful_skipped));
+  notes.push(...(o.partial ?? []));
   const n = c.periodWeeks.length || 1;
   const rows: WaiverCard["rows"] = (noAdds ? [] : o.moves).slice(0, MAX_ROWS).map((m) => ({
     add: m.add, drop: m.drop, delta_points: each ? m.delta_categories ?? 0 : m.delta_points,
