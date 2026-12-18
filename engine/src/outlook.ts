@@ -51,6 +51,8 @@ export interface OutlookSummary {
     tiebreak_decides_pct: number;
     /** Chance of winning each playoff round you play, given you are in it. */
     round_win_pct: number[];
+    /** Issue #186: the weekly simulation's win chance in each round's week against a typical opponent (what `round_win_pct` is drawn from). */
+    round_week_win_pct?: number[];
     title_pct: number;
   };
 }
@@ -91,7 +93,14 @@ export interface OutlookOutput extends OutlookSummary {
 }
 
 /** The season with a move, against the headline (no move). */
-export interface OutlookMoveResult { expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number; /** Each-category leagues: the projected final category record with the move. */ expected_final_record?: { wins: number; losses: number; ties: number } }
+export interface OutlookMoveResult { expected_final_wins: number; playoffs_make_pct?: number; title_pct?: number; delta_wins: number; delta_playoff_points?: number; delta_title_points?: number;
+  /**
+   * Issue #186: why the title chance can move apart from the projected wins. `week_delta_points`: the move's average change in
+   * the regular-season weeks' win chance (real opponents where known); `round_week_win_pct`: the win chance in each playoff
+   * round's week with the move (typical opponent), beside the headline's `playoffs.round_week_win_pct`; `round_delta_points`:
+   * their average change. In points of weekly win chance (in each-category leagues, the chance of taking more categories).
+   */
+  week_delta_points?: number; round_week_win_pct?: number[]; round_delta_points?: number; /** Each-category leagues: the projected final category record with the move. */ expected_final_record?: { wins: number; losses: number; ties: number } }
 
 /** What the weekly simulation says for one week and roster: win and tie chance (0 to 1). */
 export type WeekWin = (weekStart: string, roster: PlayerRef[], opponent: PlayerRef[] | undefined, weeks: number) => { win: number; tie: number; source: "schedule" | "assumed"; /** The week's schedule still has TBD games. */ incomplete?: boolean; /** Each-category leagues (issue #51): the week's category result. */ each?: EachCategoryResult;
@@ -219,9 +228,11 @@ export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: Week
     const playoff = Array.from({ length: rounds }, (_, k) => weekWin(addDays(inp.playoffs.first_week, 7 * k), r, undefined, weeks).win);
     const eachWeeks = each ? per.map((x) => { if (!x.each) throw new Error("outlook: an each-category league needs each week's category result"); return x.each; }) : undefined;
     const { summary, finalWins } = playOut(inp, per.map((x) => ({ win: x.win, tie: x.tie })), playoff, runs, seed, each && eachWeeks ? { weeks: eachWeeks, categories: each.categories, tieValue: each.tieValue } : undefined);
-    return { per, summary, finalWins };
+    return { per, playoff, summary, finalWins };
   };
   const base = sim(roster);
+  const pct1 = (x: number) => Math.round(x * 1000) / 10;
+  if (base.summary.playoffs) base.summary.playoffs.round_week_win_pct = base.playoff.map(pct1);
   const total = [...base.finalWins.values()].reduce((a, b) => a + b, 0);
   const finalWinsPct = Object.fromEntries([...base.finalWins.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => [String(k), Math.round((v / total) * 1000) / 10]));
   const out: OutlookOutput = {
@@ -248,7 +259,10 @@ export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: Week
       const mv = norm(raw);
       const drop = new Set([...(mv.drop ? [mv.drop] : []), ...(mv.give ?? [])].map((s) => s.toLowerCase()));
       const next = [...roster.filter((p) => !drop.has(p.name.toLowerCase())), ...(mv.add ? [mv.add] : []), ...(mv.get ?? [])];
-      const m = sim(next).summary;
+      const run = sim(next), m = run.summary;
+      const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+      const weekDelta = mean(run.per.map((x, i) => x.win - base.per[i]!.win));
+      const roundDelta = mean(run.playoff.map((x, i) => x - base.playoff[i]!));
       const label = [mv.add ? `add ${mv.add.name}` : "", mv.drop ? `drop ${mv.drop}` : "", mv.give?.length ? `give ${mv.give.join(", ")}` : "", mv.get?.length ? `get ${mv.get.map((g) => g.name).join(", ")}` : ""].filter(Boolean).join(", ");
       return {
         label, expected_final_wins: m.expected_final_wins, delta_wins: Math.round((m.expected_final_wins - base.summary.expected_final_wins) * 100) / 100,
@@ -257,7 +271,9 @@ export function runOutlook(inp: OutlookInput, roster: PlayerRef[], weekWin: Week
           playoffs_make_pct: m.playoffs.make_pct, title_pct: m.playoffs.title_pct,
           delta_playoff_points: Math.round((m.playoffs.make_pct - base.summary.playoffs!.make_pct) * 10) / 10,
           delta_title_points: Math.round((m.playoffs.title_pct - base.summary.playoffs!.title_pct) * 10) / 10,
+          round_week_win_pct: run.playoff.map(pct1), round_delta_points: pct1(roundDelta),
         } : {}),
+        week_delta_points: pct1(weekDelta),
       };
     };
     out.move = score(inp.move);
