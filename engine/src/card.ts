@@ -1,5 +1,5 @@
 import { ilFullNote } from "./ilroom";
-import { addDays, gameWeights } from "./availability";
+import { addDays, gameWeights, shortDate } from "./availability";
 import type { LiveScore } from "./banked";
 import type { DailyOutput } from "./daily";
 import { countedGames, countedLeft, type SideResult } from "./sideutil";
@@ -584,7 +584,7 @@ export interface TradeCard {
   };
   /**
    * Evaluate: the change in the user's week win chance over the headline horizon, with before and after. Each-category leagues
-   * (issue #67): also `category_wins`, the change a week times `matchups` (a two-week period is one matchup), which leads.
+   * (issue #67): also `category_wins`, the change a week times `matchups` (a two-week period is one matchup), which leads; with the rest-of-season headline it is the change per week (issue #225).
    */
   headline?: { label: string; delta_points: number; before_pct: number; after_pct: number; category_wins?: number; matchups?: number;
     /** Issue #120: with a stated punt the headline counts the kept categories only (`basis` "punt"); `overall` is every category. */
@@ -689,9 +689,11 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   if (o.schedule_incomplete) notes.push(TBD_NOTE);
   // Matchups in each horizon (a two-week period is one): each-category totals are category wins over them (issue #67).
   const headN = o.weeks_used.length, nearN = o.next_weeks?.weeks_used.length ?? c.nearWeeks;
-  // Issue #83: the playoff weeks in the rest of the season, when the league card gave them.
-  const pw = o.horizon === "rest_of_season" && o.playoff_weeks ? `incl. ${o.playoff_weeks} playoff week${o.playoff_weeks === 1 ? "" : "s"}` : "";
-  const headLabel = o.horizon === "rest_of_season" ? (c.each ? `rest of season (${headN} matchups${pw ? `, ${pw}` : ""})` : pw ? `rest of season (${pw})` : "rest of season") : c.each ? matchupsLabel(headN) : weeksLabel(headN);
+  // Issue #225: the rest of the regular season from the next week, per week (fantasy playoffs left out).
+  const span = o.horizon_span ? `${shortDate(o.horizon_span.start)} - ${shortDate(o.horizon_span.end)}` : "";
+  const headLabel = o.horizon === "rest_of_season" ? `per week, ${span || "rest of season"}` : c.each ? matchupsLabel(headN) : weeksLabel(headN);
+  // Issue #225: each-category leagues show the rest of the season per week too (the average matchup), not summed over it.
+  const headMul = o.horizon === "rest_of_season" ? 1 : headN;
   const nearLabel = c.each ? matchupsLabel(nearN) : weeksLabel(nearN);
   const W = (d: number, n: number) => Math.round(d * n * 100) / 100;
   // Each-category leagues (issue #51): the same fields, in expected categories won.
@@ -707,12 +709,12 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
       ...(x.next_weeks ? { next_delta_points: D(x.next_weeks.you) } : {}),
       ...(x.if_out_a_month ? { out_month_delta_points: D(x.if_out_a_month.you) } : {}),
       ...(c.each ? {
-        category_wins: W(D(x.you), headN),
+        category_wins: W(D(x.you), headMul),
         ...(x.next_weeks ? { next_category_wins: W(D(x.next_weeks.you), nearN) } : {}),
-        ...(x.if_out_a_month ? { out_month_category_wins: W(D(x.if_out_a_month.you), headN) } : {}),
+        ...(x.if_out_a_month ? { out_month_category_wins: W(D(x.if_out_a_month.you), headMul) } : {}),
       } : {}),
       ...(OD(x.other_team) < 0 ? { other_delta_points: OD(x.other_team) } : {}),
-      ...(byPunt ? { overall_delta_points: OD(x.you), ...(c.each ? { overall_category_wins: W(OD(x.you), headN) } : {}) } : {}),
+      ...(byPunt ? { overall_delta_points: OD(x.you), ...(c.each ? { overall_category_wins: W(OD(x.you), headMul) } : {}) } : {}),
     }));
     // Issue #106: a short list says why, in one line; the near-misses (cost them as much or more than they gain you) follow it.
     const per = (d: number) => (c.each ? `${signed2(d)} a week` : `${signed(d)} points`);
@@ -744,8 +746,8 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const card: TradeCard = {
     kind: "trade", mode: "evaluate", ...unit,
     header: { format, ...(c.give ? { give: c.give } : {}), ...(c.get ? { get: c.get } : {}), ...(rule ? { roster_rule: rule } : {}) },
-    headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you), ...(c.each ? { category_wins: W(D(you), headN), matchups: headN } : {}),
-      ...(byPunt && puntSide(you) ? { basis: "punt" as const, overall: { delta_points: OD(you), ...(c.each ? { category_wins: W(OD(you), headN) } : {}) } } : {}) },
+    headline: { label: headLabel, delta_points: D(you), before_pct: B(you), after_pct: A(you), ...(c.each ? { category_wins: W(D(you), headMul), matchups: headN } : {}),
+      ...(byPunt && puntSide(you) ? { basis: "punt" as const, overall: { delta_points: OD(you), ...(c.each ? { category_wins: W(OD(you), headMul) } : {}) } } : {}) },
     ...(anyFit ? { punt_basis: { punted: anyFit.punted, ...(you.each_punt_fit ? { kept: you.each_punt_fit.kept } : {}) } } : {}),
     notes,
   };
@@ -754,10 +756,10 @@ export function buildTradeCard(o: TradeOutput, c: TradeCardContext): TradeCard {
   const od = o.out_no_date;
   if (od?.if_out_a_month) {
     const a = od.if_out_a_month.you;
-    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: D(a), before_pct: B(a), after_pct: A(a), ...(c.each ? { category_wins: W(D(a), headN) } : {}) };
+    card.out_a_month = { players: od.players, back_next_week: od.back_next_week, return_date: od.out_a_month, delta_points: D(a), before_pct: B(a), after_pct: A(a), ...(c.each ? { category_wins: W(D(a), headMul) } : {}) };
   }
   if (you.punt_fit && !byPunt) card.punt = { punted: you.punt_fit.punted, delta_points: you.punt_fit.delta_points, before_pct: you.punt_fit.before_week_win_pct, after_pct: you.punt_fit.after_week_win_pct };
-  if (o.other_team) card.other_team = { delta_points: OD(o.other_team), ...(c.each ? { category_wins: W(OD(o.other_team), headN) } : {}) };
+  if (o.other_team) card.other_team = { delta_points: OD(o.other_team), ...(c.each ? { category_wins: W(OD(o.other_team), headMul) } : {}) };
   // Issue #72: the side left with an open roster spot.
   if (you.roster_rule?.filled) notes.push("Open roster spot: valued as a streaming spot.");
   if (o.other_team?.roster_rule?.filled) notes.push("Their open roster spot: valued as a streaming spot.");

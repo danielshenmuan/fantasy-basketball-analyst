@@ -1,3 +1,4 @@
+import { shortDate } from "../src/availability";
 import { describe, expect, test } from "bun:test";
 import { analyzeLeague, buildTradeCard, renderTradeCard, CATEGORIES, type AnalyzeInput, type Snapshot } from "../src";
 import type { TradeOutput } from "../src/analyze";
@@ -29,7 +30,8 @@ describe("#52 horizon text", () => {
     const a = o.assumptions.join("\n");
     expect(a).not.toContain("Averaged over");
     const line = o.assumptions.find((x) => x.startsWith("Two horizons"))!;
-    expect(line).toContain(`the rest of the regular season (${o.weeks_used.length} week(s), weeks of ${o.weeks_used[0]} to ${o.weeks_used[o.weeks_used.length - 1]})`);
+    // Issue #225: per week, from the week after as_of.
+    expect(line).toContain(`per week over the rest of the regular season (${o.weeks_used.length} matchup(s), ${shortDate(o.horizon_span!.start)} to ${shortDate(o.horizon_span!.end)})`);
     expect(line).toContain(`\`next_weeks\` covers the next ${o.next_weeks!.weeks_used.length} week(s) starting ${o.next_weeks!.weeks_used[0]}`);
   });
   test("next weeks only: the 'Averaged over' line stays as it was", () => {
@@ -108,8 +110,8 @@ describe("#52 OUT with no return date: trade", () => {
       before_pct: injured.out_no_date!.if_out_a_month!.you.before_week_win_pct, after_pct: injured.out_no_date!.if_out_a_month!.you.after_week_win_pct,
     });
     const html = renderTradeCard(c);
-    expect(html).toContain(`rest of season, ${ref(getP).name} back Nov 30:`);
-    expect(html).toContain("Rest of season, out a month (back Dec 23)");
+    expect(html).toContain(`per week, ${shortDate(injured.horizon_span!.start)} - ${shortDate(injured.horizon_span!.end)}, ${ref(getP).name} back Nov 30:`);
+    expect(html).toContain(`Per week, ${shortDate(injured.horizon_span!.start)} - ${shortDate(injured.horizon_span!.end)}, out a month (back Dec 23)`);
   });
   test("a return date in the request replaces both: no out_no_date", () => {
     const dated = run({ ...one, get: [out(getP, { return_date: "2026-12-14" })], other_roster: [...other.map(ref), out(getP, { return_date: "2026-12-14" })] });
