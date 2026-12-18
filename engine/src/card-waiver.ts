@@ -46,7 +46,7 @@ export interface WaiverCard {
     /** The added player's games in the first period of the horizon. Absent when the data has no schedule. */
     games?: number;
     /** Category leagues: the one or two categories this move changes most, whole points of win chance (punted ones left out when a punt was stated). */
-    categories?: { name: string; delta_points: number }[];
+    categories?: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[];
     /** Points leagues: change in expected week points. */
     expected_points_delta?: number;
     /** The added player's minutes moved lately by a measured amount (issue #45). */
@@ -143,6 +143,9 @@ function topCategories(d: Record<string, number>, order: string[], skip: string[
   return list.slice(0, 2).filter((c, i) => i === 0 || Math.abs(c.delta_points) >= second);
 }
 
+/** Issue #218: each listed category with its chance to win before → after, when the engine gave it. */
+const withPct = (cats: { name: string; delta_points: number }[], pct?: Record<string, [number, number]>) => cats.map((x) => (pct?.[x.name] ? { ...x, pct: pct[x.name]! } : x));
+
 /** Issue #68, live waiver: the weeks after this matchup. */
 export function afterLabel(periodWeeks: number[]): string {
   const long = periodWeeks.some((w) => w !== 1);
@@ -184,8 +187,8 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     ...(o.games_source === "schedule" && m.add_games !== undefined ? { games: m.add_games } : {}),
     ...(c.points
       ? (m.expected_week_points_delta !== undefined ? { expected_points_delta: m.expected_week_points_delta } : {})
-      : each && m.categories_delta ? { categories: topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats) }
-      : m.categories_delta_points ? { categories: topCategories(m.categories_delta_points, c.categoryOrder, [...(punted ?? []), ...decidedCats]) } : {}),
+      : each && m.categories_delta ? { categories: withPct(topCategories(wholePoints(m.categories_delta, m.delta_categories), c.categoryOrder, decidedCats), m.categories_pct) }
+      : m.categories_delta_points ? { categories: withPct(topCategories(m.categories_delta_points, c.categoryOrder, [...(punted ?? []), ...decidedCats]), m.categories_pct) } : {}),
     ...(m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}),
     ...(m.risk ? { risk: m.risk } : {}),
     ...(live && m.this_matchup ? { this_matchup: { delta: tmDelta(m.this_matchup), games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}),
@@ -331,7 +334,8 @@ export function renderWaiverCard(card: WaiverCard): string {
       if (r.this_matchup) meta.push(`<span>This matchup <b class="${dir(r.this_matchup.delta)}">${cats ? signedWins(r.this_matchup.delta) : signed(r.this_matchup.delta)}</b>, ${tmGames(r.this_matchup)}</span>`);
       if (r.games !== undefined) meta.push(`<span><b>${num(r.games)}</b> ${esc(r.games === 1 ? card.games_label.replace(/^games/, "game") : card.games_label)}</span>`);
       if (r.expected_points_delta !== undefined) meta.push(`<span>Expected week points <b class="${dir(r.expected_points_delta)}">${signed(r.expected_points_delta)}</b></span>`);
-      if (r.categories?.length) meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ")}</span>`);
+      // Issue #218: each category's chance to win before → after where the engine gave it.
+      if (r.categories?.length) meta.push(`<span>${r.categories.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${c.pct ? `${c.pct[0]}% → ${c.pct[1]}%` : `${signedPct(c.delta_points)} win chance`}</b>`).join(", ")}</span>`);
       if (r.role_change) meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
       if (r.risk) meta.push(`<span class="fa-risk">Risk: ${esc(r.risk)}</span>`);
       if (r.punt_categories) meta.push(`<span>With your stated punt <b class="${dir(r.punt_categories.delta)}">${signed2(r.punt_categories.delta)}</b> of ${r.punt_categories.kept}</span>`);
