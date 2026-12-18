@@ -10,8 +10,8 @@ import type { EachCategoryOut } from "./eachcat";
 export interface TeamPuntView {
   punted: string[];
   kept: string[];
-  /** The kept categories, strongest to weakest by percentile. */
-  ranking: { category: string; band: Band; percentile: number }[];
+  /** The kept categories, strongest to weakest by percentile (simulated drafts). Absent with leaguemates (issue #210). */
+  ranking?: { category: string; band: Band; percentile: number }[];
   /** With a weekly simulation: each kept category's win chance (whole percent), and in each-category leagues expected categories won a week over the kept ones. */
   week?: { categories_win_pct: Record<string, number>; expected_categories?: number; of: number };
   /** Nine-category team check: the active players by the sum of their category scores over the kept categories, weakest first. */
