@@ -384,7 +384,13 @@ export const READ_TOOLS: Tool[] = [
       const int = (x: unknown) => (Number.isInteger(x) && Number(x) > 0 ? Number(x) : undefined);
       const base = readsFor(y);
       const reads = {
-        league: base.league, allRosters: base.allRosters,
+        // Issue #226: the schedule read for the periods also gives the remaining matchups (no extra call).
+        league: async (lk: string, t: string) => {
+          const sched = await y.get<AnyObj>(`/team/${assertTeamKey(t)}/matchups`);
+          const { linked } = await leagueOf(y, lk, t, sched);
+          return { league: linked.league as AnyObj, notes: linked.notes, remaining: remainingMatchups(sched, t, linked.card.playoffs.start_week) };
+        },
+        allRosters: base.allRosters,
         withRanks: (lk: string, players: YahooPlayer[]) => withRanks(y, lk, players),
         rotoTotals: async (lk: string) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
       };

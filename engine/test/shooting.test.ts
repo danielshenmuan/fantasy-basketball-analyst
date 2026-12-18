@@ -82,8 +82,9 @@ describe("current form blends made and attempted shots, not rates", () => {
   test("older file without made shots: written percentages weighted by attempts", () => {
     const old = { seasons: [L(CUR, 10, 30, line({ fta: 2, ftm: undefined, ft_pct: 0.5 })), L(REF, 60, 30, line({ fta: 4, ftm: undefined, ft_pct: 0.75 }))] };
     const e = estimateForm(old, { ...o, horizon: "rest_of_season", recent: null });
-    // weights: this season 1 x 10 games x 2 attempts, last season 0.5 x 40 games x 4 attempts
-    expect(e.averages!.ft_pct).toBeCloseTo((10 * 2 * 0.5 + 0.5 * 40 * 4 * 0.75) / (10 * 2 + 0.5 * 40 * 4), 10);
+    // Issue #211: FT% shrinks toward last season by this season's attempts: w = 20 / (20 + 75).
+    const w = (10 * 2) / (10 * 2 + 75);
+    expect(e.averages!.ft_pct).toBeCloseTo(w * 0.5 + (1 - w) * 0.75, 10);
   });
   test("three-season estimate: blended made over blended attempted", () => {
     const e = estimateAverages({ player_id: 1, name: "x", seasons: p.seasons }, CUR, {});

@@ -432,11 +432,15 @@ export interface TradeResult {
 }
 
 /** What a trade does to one side: remove `give`, add `get`. */
-export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env: MoveEnv): TradeResult {
+/**
+ * `afterEnv` (issue #226): the weeks the roster after the trade plays, when they differ from `env`'s (the user's real schedule
+ * meets the trade partner, whose roster the trade changes too). Default: `env`.
+ */
+export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env: MoveEnv, afterEnv: MoveEnv = env): TradeResult {
   const giveIds = new Set(give.map((p) => p.id));
   const before = scoreRoster(roster, env);
   const next = roster.filter((p) => !giveIds.has(p.id)).concat(get);
-  const after = scoreRoster(next, env);
+  const after = scoreRoster(next, afterEnv);
   const fb = rosterFit(roster, env), fa = rosterFit(next, env);
   const wasDropped = new Set(fb.dropped.map((p) => p.id));
   const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
@@ -496,8 +500,13 @@ function subsets<T>(xs: T[], max: number): T[][] {
 export function searchTrades(
   mine: Entry[], theirs: Entry[], env: MoveEnv,
   opts: { top?: number; minTheirDelta?: number; minGain?: number; fairCost?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean;
-    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number; /** Issue #215: players never offered to you (listed Doubtful). */ skipGet?: Set<number> } = {},
+    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number; /** Issue #215: players never offered to you (listed Doubtful). */ skipGet?: Set<number>;
+    /** Issue #226: the other team's weeks (real opponents of theirs), when not `env`'s. */
+    theirEnv?: MoveEnv;
+    /** Issue #226: your weeks after a swap that leaves the other team with `nextTheirs` (used when re-scoring at full length). */
+    afterEnv?: (nextTheirs: Entry[]) => MoveEnv } = {},
 ): Offer[] {
+  const tEnv = opts.theirEnv ?? env;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const minGain = opts.minGain ?? 0, fairCost = opts.fairCost ?? 0;
@@ -507,7 +516,7 @@ export function searchTrades(
   // Issue #106: an offer gains the user a real amount, and costs the other team nothing, or a little and less than the user gains.
   const gains = (dm: number) => swapGains(dm, minGain);
   const fair = (dm: number, dt: number) => swapFair(dm, dt, minTheirs, fairCost);
-  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
+  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, tEnv, quick));
   type Found = { gives: Entry[]; gets: Entry[]; dm: number; dt: number };
   const found: Found[] = [];
   const near: Found[] = [];
@@ -533,7 +542,7 @@ export function searchTrades(
     if (dm <= 0) return;
     helpYou++;
     if (!gains(dm)) { tooSmall++; return; }
-    const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
+    const dt = objective(scoreRoster(nextTheirs, tEnv, quick)) - baseTheirs;
     if (fair(dm, dt)) {
       // Issue #60: a player held out goes apart only when the swap helps both sides; one that costs them is not listed.
       if (!gets.some((g) => opts.holdOut?.(g))) found.push({ gives, gets, dm, dt });
@@ -555,7 +564,9 @@ export function searchTrades(
   found.sort((a, b) => b.dm - a.dm);
   // Re-score twice as many as asked for at full length; keep only those that still gain you enough and stay fair to them, best for you first.
   const top = opts.top ?? 5;
-  const full = (list: Found[]): Offer[] => list.map(({ gives, gets }) => ({ give: gives[0]!, get: gets[0]!, gives, gets, mine: evaluateTrade(mine, gives, gets, env), theirs: evaluateTrade(theirs, gets, gives, env) }));
+  const nextOf = (gives: Entry[], gets: Entry[]) => { const ids = new Set(gets.map((p) => p.id)); return theirs.filter((p) => !ids.has(p.id)).concat(gives); };
+  const full = (list: Found[]): Offer[] => list.map(({ gives, gets }) => ({ give: gives[0]!, get: gets[0]!, gives, gets,
+    mine: evaluateTrade(mine, gives, gets, env, opts.afterEnv ? opts.afterEnv(nextOf(gives, gets)) : env), theirs: evaluateTrade(theirs, gets, gives, tEnv) }));
   const gainOf = (o: Offer) => mineScore(o.mine.after) - mineScore(o.mine.before);
   const holds = (o: Offer) => gains(gainOf(o)) && fair(gainOf(o), o.theirs.delta);
   const kept = full(found.slice(0, top * 2)).filter(holds).sort((a, b) => gainOf(b) - gainOf(a));
