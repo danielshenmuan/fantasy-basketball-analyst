@@ -465,7 +465,7 @@ export function typicalAnyOpponents(
     leagues?: number; seed?: number; pickWeights?: number[]; daily?: import("./matchup").OpponentDays;
     /** Daily path only: leave out the double- / triple-double chance lists when the league scores neither (they are never read). */
     chances?: { dd: boolean; td: boolean };
-    /** Issue #226: real rosters to total instead of simulated drafts. */
+    /** Issue #213: the league's real rosters (your leaguemates) in place of the simulated drafts. */
     rosters?: AnyDraftable[][];
   } = {},
 ): AnyTotals[] {

@@ -264,7 +264,7 @@ export function typicalOpponents(
   settings: { teams: number; rosterSpots: number },
   slots: number,
   gamesFor: (team: string | undefined) => number,
-  opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays; /** Issue #226: real rosters to total instead of simulated drafts. */ rosters?: DraftablePlayer[][] } = {},
+  opts: { leagues?: number; seed?: number; pickWeights?: number[]; daily?: OpponentDays; /** Issue #213: the league's real rosters (your leaguemates) in place of the simulated drafts (issue #226: a trade's real teams). */ rosters?: DraftablePlayer[][] } = {},
 ): WeeklyTotals[] {
   const out: WeeklyTotals[] = [];
   const day = opts.daily ? dayPicker<DraftablePlayer>(opts.daily, slots) : undefined;
