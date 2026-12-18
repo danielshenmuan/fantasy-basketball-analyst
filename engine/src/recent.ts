@@ -26,11 +26,22 @@ export const FORM_WEIGHTS: Record<Horizon, { minutes: Record<Part, number>; rate
   rest_of_season: { minutes: { last7: 2, last15: 2, last30: 2, season: 1 }, rates: { last7: 0, last15: 0, last30: 0, season: 1 } },
 };
 /**
- * Last season: weight per game relative to a game this season, games capped, and used only while this season has fewer than
- * `untilGames` games (owner's rule: no past season once there is enough this-season data). With no game this season it is
- * the whole estimate. Never an average of several seasons.
+ * Last season: read only while this season has fewer than `untilGames` games (owner's rule: no past season once there is
+ * enough this-season data); with no game this season it is the whole estimate (its games capped at `gamesCap`). In between
+ * it is the prior of the per-stat fade (issue #211, below). Never an average of several seasons.
  */
-export const PAST_SEASON = { weight: 0.5, gamesCap: 40, untilGames: 30 } as const;
+export const PAST_SEASON = { gamesCap: 40, untilGames: 30 } as const;
+/**
+ * Issue #211 (owner's decision Dec 18, back-tested on game logs 2023-24..2025-26, first 30 team games): early in the season each
+ * stat is a fixed fade from last season's per game to this season's, w = min(1, games this season / full), so this season counts
+ * fully after `full` games. Volume stats (and minutes) 15, steals, blocks and threes 25.
+ */
+export const FADE_FULL_GAMES = { volume: 15, slow: 25 } as const;
+const SLOW_STATS = new Set(["stl", "blk", "fg3m", "fg3a"]);
+/** Issue #211: FG% and FT% shrink toward last season by this season's attempts, w = A / (A + k). */
+export const PCT_SHRINK_ATTEMPTS = { fg_pct: 250, ft_pct: 75 } as const;
+/** This season's weight for one stat after `g` games (issue #211). */
+export const fadeWeight = (stat: string, g: number) => Math.min(1, g / (SLOW_STATS.has(stat) ? FADE_FULL_GAMES.slow : FADE_FULL_GAMES.volume));
 /**
  * Issue #96: a season with fewer games than this is not a real season of data (he missed it): the prior is the most recent
  * season, up to two back, with at least this many games, at the weight last season would get.
@@ -131,6 +142,36 @@ export function validWindow(w: RecentWindow | undefined): w is RecentWindow {
     && [...REQUIRED].every((f) => Number.isFinite((w.averages as unknown as Record<string, number>)[f]));
 }
 
+/** Minutes, per-minute rates and made / attempted shots blended over `pieces` (the formula at the top of this file). */
+function blendPieces(pieces: Piece[]): Record<string, number | undefined> {
+  const sum = (f: (x: Piece) => number, w: (x: Piece) => number, keep: (x: Piece) => boolean = () => true) =>
+    pieces.reduce((t, x) => (keep(x) ? t + w(x) * x.g * f(x) : t), 0);
+  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
+  const out: Record<string, number | undefined> = {};
+  for (const f of COUNTING) {
+    const has = (x: Piece) => typeof (x.avg as unknown as Record<string, number | undefined>)[f] === "number";
+    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
+    if (minDen <= 0) { if (REQUIRED.has(f)) out[f] = 0; continue; }
+    const rate = sum((x) => (x.avg as unknown as Record<string, number>)[f]!, (x) => x.wRate, has) / minDen;
+    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
+  }
+  for (const [f, made, att] of PCT) {
+    const num = (x: Piece) => (x.avg as unknown as Record<string, number | undefined>)[made];
+    const hasMade = (x: Piece) => typeof num(x) === "number" && Number.isFinite(num(x));
+    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
+      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
+      out[f] = den > 0 ? sum((x) => num(x)!, (x) => x.wRate, hasMade) / den : 0;
+      continue;
+    }
+    // Older files without made shots: the written percentages, weighted by attempts.
+    const hasPct = (x: Piece) => Number.isFinite(x.avg[f]);
+    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
+    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
+  }
+  out.min = minutes;
+  return out;
+}
+
 /**
  * One player's per-game estimate for a horizon, from his season to date, his recent windows (when the file has them) and,
  * while this season is short, last season. `recent` is the snapshot's top-level `recent` (null: the file has no splits,
@@ -168,42 +209,39 @@ export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Par
   }
   if (cur && cur.mpg > 0) pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
   if (past) {
-    const w = gS === 0 ? 1 : PAST_SEASON.weight;
-    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: w, wRate: w });
+    // With games this season it is the prior of the per-stat fade below (issue #211), not a weighted piece of the blend.
+    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: 1, wRate: 1 });
     games.last_season = past.gp;
   }
   if (pieces.length === 0 || (!past && gS < CURRENT_MIN_GAMES)) {
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
 
-  const sum = (f: (x: Piece) => number, w: (x: Piece) => number, keep: (x: Piece) => boolean = () => true) =>
-    pieces.reduce((t, x) => (keep(x) ? t + w(x) * x.g * f(x) : t), 0);
-  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
-  const out: Record<string, number> = {};
-  for (const f of COUNTING) {
-    const has = (x: Piece) => typeof (x.avg as unknown as Record<string, number | undefined>)[f] === "number";
-    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
-    if (minDen <= 0) { if (REQUIRED.has(f)) out[f] = 0; continue; }
-    const rate = sum((x) => (x.avg as unknown as Record<string, number>)[f]!, (x) => x.wRate, has) / minDen;
-    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
-  }
-  for (const [f, made, att] of PCT) {
-    const num = (x: Piece) => (x.avg as unknown as Record<string, number | undefined>)[made];
-    const hasMade = (x: Piece) => typeof num(x) === "number" && Number.isFinite(num(x));
-    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
-      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
-      out[f] = den > 0 ? sum((x) => num(x)!, (x) => x.wRate, hasMade) / den : 0;
-      continue;
+  // Issue #211: this season (its windows and season to date) is blended on its own; last season is then faded out per stat.
+  const own = pieces.filter((x) => x.part !== "past");
+  const thisPieces = gS > 0 && own.length ? own : pieces;
+  const out = blendPieces(thisPieces);
+  const pastPiece = gS > 0 && own.length ? pieces.find((x) => x.part === "past") : undefined;
+  if (pastPiece) {
+    const prior = blendPieces([pastPiece]);
+    for (const f of [...COUNTING, "min"] as const) {
+      if (out[f] === undefined || prior[f] === undefined) continue;
+      const w = fadeWeight(f, gS);
+      out[f] = w * out[f]! + (1 - w) * prior[f]!;
     }
-    // Older files without made shots: the written percentages, weighted by attempts.
-    const hasPct = (x: Piece) => Number.isFinite(x.avg[f]);
-    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
-    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
+    for (const [f, made, att] of PCT) {
+      if (out[f] === undefined || prior[f] === undefined) continue;
+      const attempts = cur!.averages[att] * gS;
+      const w = attempts / (attempts + PCT_SHRINK_ATTEMPTS[f]);
+      out[f] = w * out[f]! + (1 - w) * prior[f]!;
+      if (out[made] !== undefined) out[made] = out[att]! * out[f]!; // made stays attempts x rate
+    }
   }
-  out.min = minutes;
+  const minutes = out.min!;
   const averages = out as unknown as SeasonAverages;
 
-  const effectiveGames = gS + (past && gS > 0 ? PAST_SEASON.weight * Math.min(past.gp, PAST_SEASON.gamesCap) : past ? Math.min(past.gp, PAST_SEASON.gamesCap) : 0);
+  // Last season's games still counting: all of them (capped) with no game this season, then the volume fade's share (issue #211).
+  const effectiveGames = gS + (past ? Math.min(past.gp, PAST_SEASON.gamesCap) * (gS > 0 ? 1 - fadeWeight("pts", gS) : 1) : 0);
   const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
   const confidence: Confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || (gS > 0 && past && !few) ? "medium" : "low";
   const parts = [
@@ -288,7 +326,7 @@ export function formNote(horizon: Horizon, recent: SnapshotRecent | null): strin
   const head = horizon === "pickup"
     ? "Players are valued on current form for the next week:"
     : "Players are valued on current form for the rest of the season:";
-  const past = `last season counts only while this season has fewer than ${PAST_SEASON.untilGames} games (${PAST_SEASON.weight} per game, at most ${PAST_SEASON.gamesCap} games), and alone for a player with no game this season; never a multi-season average.`;
+  const past = `last season fades out per stat as this season's games add up: this season counts fully after ${FADE_FULL_GAMES.volume} games (${FADE_FULL_GAMES.slow} for steals, blocks and threes); FG% and FT% lean on last season by this season's attempts (${PCT_SHRINK_ATTEMPTS.fg_pct} and ${PCT_SHRINK_ATTEMPTS.ft_pct}) until ${PAST_SEASON.untilGames} games; alone for a player with no game this season; never a multi-season average.`;
   if (!recent) {
     return `${head} this data file has no last-7/15/30-day splits, so each player is valued on his season to date instead of his recent games; ${past}`;
   }
