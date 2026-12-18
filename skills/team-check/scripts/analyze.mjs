@@ -5215,6 +5215,44 @@ function blendPieces(pieces) {
   out.min = minutes;
   return out;
 }
+var AVERAGE_PLAYER = "average player";
+var ROOKIE_PRIORS = new WeakMap;
+var ymdPlus = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+function rookieAverageUntil(seasonStart) {
+  const dow = new Date(`${seasonStart}T00:00:00Z`).getUTCDay();
+  return ymdPlus(ymdPlus(seasonStart, -((dow + 6) % 7)), 13);
+}
+function rookieRuleFor(players, reference, asOf, seasonStart) {
+  let byRef = ROOKIE_PRIORS.get(players);
+  if (!byRef)
+    ROOKIE_PRIORS.set(players, byRef = new Map);
+  if (!byRef.has(reference)) {
+    const lines = players.map((p) => p.seasons.find((s) => s.season === reference && s.gp >= FULL_SEASON_MIN_GP && s.mpg > 0)).filter((s) => !!s);
+    if (!lines.length)
+      byRef.set(reference, null);
+    else {
+      const mean = (f) => {
+        const xs = lines.map(f).filter((x) => typeof x === "number" && Number.isFinite(x));
+        return xs.length ? xs.reduce((t, x) => t + x, 0) / xs.length : undefined;
+      };
+      const prior = {};
+      for (const f of COUNTING) {
+        const m = mean((s) => s.averages[f]);
+        if (m !== undefined)
+          prior[f] = m;
+      }
+      for (const [f, made, att] of PCT) {
+        const pm = prior[made], pa = prior[att];
+        prior[f] = pm !== undefined && pa ? pm / pa : mean((s) => s.averages[f]) ?? 0;
+      }
+      const mpg = mean((s) => s.mpg);
+      prior.min = mpg;
+      byRef.set(reference, { prior, mpg, players: lines.length });
+    }
+  }
+  const base = byRef.get(reference);
+  return base ? { ...base, asOf, ...seasonStart ? { averageUntil: rookieAverageUntil(seasonStart) } : {} } : undefined;
+}
 function estimateForm(p, o) {
   const W = FORM_WEIGHTS[o.horizon];
   const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
@@ -5227,7 +5265,14 @@ function estimateForm(p, o) {
     const line = (b) => p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
     past = [0, 1, 2].map(line).find((s) => s && s.gp >= FULL_SEASON_MIN_GP) ?? (gS === 0 ? [0, 1, 2].map(line).find((s) => s) : line(0));
   }
-  const missed = !!past && past.season !== o.reference && (p.seasons.find((s) => s.season === o.reference)?.gp ?? 0) < FULL_SEASON_MIN_GP;
+  const rookie = !past && o.rookie && !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
+  if (rookie && rookie.averageUntil && rookie.asOf <= rookie.averageUntil) {
+    const basis = { basis: "average_player", games, mpg: r1(rookie.mpg), confidence: "low", rookie: { counted_as: "average", until: rookie.averageUntil } };
+    return { averages: { ...rookie.prior }, confidence: "low", effectiveGames: 0, seasonsUsed: [], basis };
+  }
+  if (rookie && gS < PAST_SEASON.untilGames)
+    past = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
+  const missed = !!past && !rookie && past.season !== o.reference && (p.seasons.find((s) => s.season === o.reference)?.gp ?? 0) < FULL_SEASON_MIN_GP;
   if (o.recent) {
     for (const k of WINDOW_KEYS) {
       if (!o.recent.windows[k])
@@ -5244,7 +5289,8 @@ function estimateForm(p, o) {
     pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
   if (past) {
     pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: 1, wRate: 1 });
-    games.last_season = past.gp;
+    if (!rookie)
+      games.last_season = past.gp;
   }
   if (pieces.length === 0 || !past && gS < CURRENT_MIN_GAMES) {
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
@@ -5290,12 +5336,14 @@ function estimateForm(p, o) {
   if (missed && past)
     basis.missed_season = { season: o.reference, from: past.season };
   const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < RETURN_WINDOW_MIN_GAMES) : []);
-  const rc = roleChange(p, cur, past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
+  if (rookie && past)
+    basis.rookie = { counted_as: "fading", ...rookie.averageUntil ? { until: rookie.averageUntil } : {} };
+  const rc = roleChange(p, cur, rookie ? undefined : past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
   if (rc)
     basis.role_change = rc;
   const seasonsUsed = [...gS > 0 ? [o.current] : [], ...past ? [past.season] : []];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
-  return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted ? { currentSeasonOnly: true } : {}, basis };
+  return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted && !rookie ? { currentSeasonOnly: true } : {}, basis };
 }
 function roleChange(p, cur, last, recent, leftOut = new Set) {
   const gS = cur?.gp ?? 0;
@@ -7144,6 +7192,8 @@ function categoryZ(a, b) {
 }
 
 // src/assess.ts
+var MONTHS7 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var dayLabel = (d) => `${MONTHS7[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var sentence = (s) => `${s[0].toUpperCase()}${s.slice(1)}.`;
 function roleNote(rc) {
   const where = rc.window === "season" ? "this season" : `the ${rc.window === "last7" ? "last 7" : rc.window === "last15" ? "last 15" : "last 30"} days`;
@@ -7188,8 +7238,13 @@ function assessTeam(roster, baseline, benchmark, opts) {
   const assumptions = [];
   const players = rows.map((x) => {
     let note = "";
+    const rk = x.est.basis?.rookie;
     if (x.status === "IL")
       note = "On IL: not counted.";
+    else if (rk?.counted_as === "average")
+      note = `Rookie: counted as last season's average player until ${dayLabel(rk.until)}, then his own games fade in.`;
+    else if (rk)
+      note = `Rookie: his ${x.est.basis.games.season} game${x.est.basis.games.season === 1 ? "" : "s"} fade in over last season's average player (fully his own at 15 games; 25 for steals, blocks and threes).`;
     else if (x.est.confidence === "none")
       note = "No NBA data (rookie or no recent games): counted as an average rostered player.";
     else if (x.est.currentSeasonOnly)
@@ -7265,8 +7320,8 @@ var nextLabel = (label, steps) => {
   const m = label?.match(/^(.*?)(\d+)(\D*)$/);
   return m ? `${m[1]}${Number(m[2]) + steps}${m[3]}` : undefined;
 };
-var MONTHS7 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var shortDay = (d) => `${MONTHS7[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var MONTHS8 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var shortDay = (d) => `${MONTHS8[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var span = (p) => p.label ?? `${shortDay(p.start)} - ${shortDay(p.end)}`;
 function baseOfSide(x, nineKeys) {
   const b = zeroBase();
@@ -7539,6 +7594,20 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
     const x = est.get(id);
     return x ? { base: x.base, team: x.team, value: anyValue(x.base, codes, baseline) } : undefined;
   };
+  const rookieRule = rookieRuleFor(snapshot.players, reference, input.as_of ?? snapshot.generated_at.slice(0, 10), input.league.season_start);
+  const rosteredOf = (pl) => {
+    if (!rookieRule || pl.seasons.some((s) => s.season !== current && s.gp > 0))
+      return playerOf(pl.id);
+    const e = estimateForm(pl, { reference, current, horizon: "rest_of_season", recent, seasonGames, rookie: rookieRule });
+    if (!e.averages)
+      return;
+    try {
+      const base = baseOf({ ...e.averages, min: e.averages.min ?? 0 }, needed);
+      return { base, team: pl.team, value: anyValue(base, codes, baseline) };
+    } catch {
+      return;
+    }
+  };
   const asOf = input.as_of ?? snapshot.generated_at.slice(0, 10);
   const backNext = nextMonday(asOf);
   const ramp = input.ramp === false ? null : input.ramp ?? DEFAULT_RAMP;
@@ -7566,7 +7635,7 @@ function leagueRank(input, snapshot, codes, slots, each, opts = {}) {
           il.push({ mine, name, season: true });
         continue;
       }
-      const p = m.status === "matched" ? playerOf(m.player.id) : undefined;
+      const p = m.status === "matched" ? rosteredOf(m.player) : undefined;
       if (!p) {
         miss.push(r.name);
         continue;
@@ -7809,8 +7878,8 @@ function buildOutlookCard(o, inp, c) {
   return card;
 }
 var esc2 = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-var MONTHS8 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-var short3 = (d) => `${MONTHS8[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+var MONTHS9 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var short3 = (d) => `${MONTHS9[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
 var one = (x) => Number.isInteger(x) ? String(x) : x.toFixed(1);
 var dirClass2 = (d) => d > 0 ? "fa-up" : d < 0 ? "fa-down" : "";
 var OUTLOOK_CSS = `
@@ -8178,6 +8247,9 @@ function check(input) {
     throw new Error("roster must list at least one player");
   if (input.roster.length > 40)
     throw new Error("roster has more than 40 players");
+  const ss = input.league.season_start;
+  if (ss !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(ss))
+    throw new Error("league.season_start must be a date (YYYY-MM-DD): the league's first day");
 }
 function leagueEnd(input) {
   const o = input.outlook;
@@ -8303,6 +8375,9 @@ function analyzeLeague(inputIn, snapshotIn) {
   }
   if (out.league_rank?.source === "leaguemates")
     leaguematesOnly(out);
+  const rookies = ("players" in out && Array.isArray(out.players) ? out.players : []).filter((p) => p.basis?.rookie?.counted_as === "average");
+  if (rookies.length)
+    out.team_card.notes.push(`Rookie${rookies.length === 1 ? "" : "s"} counted as last season's average player until ${shortDate(rookies[0].basis.rookie.until)}: ${rookies.map((p) => p.name).join(", ")}.`);
   if (espnLine)
     out.team_card.notes.push(espnLine);
   if (overText)
@@ -8490,12 +8565,13 @@ function analyze(input, snapshotIn) {
   const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots: roster_spots });
   const names = [];
   const seasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  const rookie = rookieRuleFor(snapshot.players, reference, asOfOf(input, snapshot), input.league.season_start);
   const roster = input.roster.map((r) => {
     const m = resolvePlayer(r.name, snapshot.players);
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames });
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames, rookie });
       return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     names.push(unmatchedName(r.name, m));
