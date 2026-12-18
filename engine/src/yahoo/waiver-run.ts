@@ -7,6 +7,7 @@
 import type { AnalyzeInput, PlayerRef, WaiverInput } from "../analyze";
 import { categoryCode } from "../anycat";
 import { parsePositions } from "../lineup";
+import { toLeagueRosters } from "./map";
 import type { RotoStandingInput } from "../analyzeRoto";
 import { prepareYahooMatchup, type MatchupDeps, type MatchupReads } from "./matchup-run";
 import { AnalysisError, finishOut, refOf, renderCards, runEngine } from "./run-common";
@@ -169,7 +170,14 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
 
   // The free-agent lists (players on waivers too: a waiver claim is a move), plus the players the user named.
   const sorts = sortsFor(league, open, a.targets ?? []);
-  const [fa, asked] = await Promise.all([reads.freeAgents(a.league_key, sorts), considered(d, a.league_key, a.consider ?? [], notes)]);
+  // Issue #213: the leaguemates' real rosters, read alongside: moves are scored against those teams, not simulated drafts.
+  const [fa, asked, mates] = await Promise.all([reads.freeAgents(a.league_key, sorts), considered(d, a.league_key, a.consider ?? [], notes),
+    roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => undefined)]);
+  if (mates) {
+    const others = toLeagueRosters(mates, a.team_key);
+    if (others.length) request.league_rosters = others;
+    else notes.push("Your leaguemates' rosters could not be read, so moves after this matchup are scored against typical teams.");
+  } else if (!roto) notes.push("Your leaguemates' rosters could not be read, so moves after this matchup are scored against typical teams.");
   notes.unshift(...fa.notes);
   const lists: AnyObj[] = [...fa.lists];
   if (asked) lists.push(asked);

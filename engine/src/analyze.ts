@@ -1567,6 +1567,29 @@ export function openSpotValue(input: AnalyzeInput, snapshot: Snapshot, pool: Ent
   };
 }
 
+/**
+ * Issue #213 (Daniel's decision): with the leaguemates' rosters read (`league_rosters`), moves are scored against those real
+ * teams, not simulated drafts. Each roster's players as valued here; players in an IL slot or out for the season are left out.
+ * Undefined without at least one roster with a matched player.
+ */
+export function leaguemateRosters(input: AnalyzeInput, estimated: Map<number, Entry>, snapshot: Snapshot): Entry[][] | undefined {
+  const out: Entry[][] = [];
+  for (const t of input.league_rosters ?? []) {
+    const r: Entry[] = [];
+    for (const p of t.roster) {
+      if (p.status === "IL" || (outForSeason(p.injury) && !p.return_date)) continue;
+      const h = resolvePlayer(p.name, snapshot.players);
+      const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
+      if (e) r.push(e);
+    }
+    if (r.length) out.push(r);
+  }
+  return out.length ? out : undefined;
+}
+/** Issue #213: the opponents sentence of the move assumptions. */
+export const opponentsText = (real: number | undefined, typical: string) =>
+  real ? `against your ${real} leaguemates' real rosters (each week's opponent one of them, equally likely; positions ignored for them)` : `against typical opponents (${typical})`;
+
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
 export function moveSetup(
   input: AnalyzeInput, common: { lineup_slots?: number; horizon_weeks?: number; weeks?: number },
@@ -1586,13 +1609,14 @@ export function moveSetup(
   const assumptions: string[] = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
+  const real = leaguemateRosters(input, estimated, snapshot);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
   const mk = (start: string | null, games: Record<string, number> | null, p?: { end: string; weeks: number }): WeekEnv => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team?: string) => (games && team ? (games[team] ?? 0) : DEFAULT_WEEK_GAMES);
     const gamesOf = (e: Entry) => (e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team));
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...(long ? { periodWeeks: long.weeks } : {}), opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}) }), ...(daily ? { daily } : {}) };
+    return { start, gamesFor, gamesOf, ...(long ? { periodWeeks: long.weeks } : {}), opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}), ...(real ? { rosters: real } : {}) }), ...(daily ? { daily } : {}) };
   };
   const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games, w)) : [mk(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
@@ -1601,7 +1625,7 @@ export function moveSetup(
     gamesSource === "schedule"
       ? `Averaged over ${weeks.length} week(s) starting ${weeks[0]!.start}, counting each player's real games from the NBA schedule.`
       : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`,
-    `Each score is a weekly win chance against typical opponents (${weeks[0]!.opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` +
+    `Each score is a weekly win chance ${opponentsText(real?.length, `${weeks[0]!.opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them`)}, ${simWeeks} simulated weeks with a fixed seed. ` +
       `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` +
       (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""),
   );
