@@ -97,6 +97,8 @@ export interface AnyMatchupOutput {
 }
 
 export interface AnyAnalyzeOutput {
+  /** Issue #118: players given ESPN's published return date (Yahoo gives none). Say "ESPN return date" with each. */
+  espn_return_dates?: import("./espn-return").EspnReturn[];
   /** True: this league is scored on categories other than the standard nine. */
   custom_categories: true;
   categories_used: string[];

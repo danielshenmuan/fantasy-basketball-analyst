@@ -20,7 +20,15 @@ export interface Snapshot {
    * last game date counted. Absent in older files: players are then valued on their season to date and the output says so.
    */
   recent?: SnapshotRecent;
+  /**
+   * Issue #118: ESPN's public injury feed as read at export time (Yahoo's API has no return dates). `return_date` is ESPN's own
+   * expected return date, null when ESPN gives none. Absent in older files or when the feed could not be read.
+   */
+  injuries?: SnapshotInjuries;
 }
+/** One ESPN injury entry as nba_api writes it (DATA-92). Only `name`, `team` and `return_date` are read. */
+export interface SnapshotInjury { name: string; team: string | null; espn_id?: string | null; status: string | null; fantasy_status?: string | null; return_date: string | null; body_part?: string | null; reported?: string | null }
+export interface SnapshotInjuries { source: string; fetched_at: string; players: SnapshotInjury[] }
 export interface SnapshotWeek { start: string; games: Record<string, number>; tbd_slots?: number }
 export interface SnapshotSchedule {
   source: string;
