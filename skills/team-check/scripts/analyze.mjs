@@ -911,6 +911,10 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period
   const t = (tag ?? "").trim().toUpperCase();
   if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY")
     return { flag: `${t}: counted as playing (status as read from the league page)` };
+  if (t === "PROBABLE")
+    return { flag: "Probable: counted as playing (status as read from the league page)" };
+  if (t === "DOUBTFUL")
+    return { flag: "Doubtful: counted as playing, which is generous (Yahoo lists him doubtful); his games are not reduced yet (issue #191)" };
   if (outForSeason(tag) && !returnDate)
     return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
@@ -4859,7 +4863,7 @@ function typicalOpponentDays(input, snapshot, start, gamesFor, length) {
 // src/gtd.ts
 var GTD_GAP = 0.2;
 var GTD_POINTS_GAP = 2;
-var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY"]);
+var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY", "DOUBTFUL"]);
 var isPoints = (o) => o.expected_points !== undefined || o.daily?.likely_final.expected_points !== undefined;
 function weekWinPct(o) {
   if (!isPoints(o))
