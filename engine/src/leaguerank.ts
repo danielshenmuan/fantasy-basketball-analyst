@@ -1,6 +1,6 @@
 import type { Snapshot } from "./snapshot";
 import { resolvePlayer } from "./snapshot";
-import { estimateForm, seasonGamesOf, splitsFor } from "./recent";
+import { estimateForm, rookieRuleFor, seasonGamesOf, splitsFor } from "./recent";
 import { seasonLabel, startYear } from "./history";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gameWeights, nextMonday, outForSeason, shortDate, type Availability } from "./availability";
 import { mondayOf, draftLeagues, type OpponentDays } from "./matchup";
@@ -110,7 +110,7 @@ function scheduleDays(snapshot: Snapshot, from: string, weeks: number): Opponent
 
 export function leagueRank(
   input: {
-    league: { teams: number; roster_spots: number; lineup_lock?: string };
+    league: { teams: number; roster_spots: number; lineup_lock?: string; season_start?: string };
     roster: LeagueRosterPlayer[];
     league_rosters?: LeagueRosterInput[];
     team_name?: string; as_of?: string; reference?: string; seed?: number;
@@ -147,6 +147,15 @@ export function leagueRank(
   const { teams, roster_spots } = input.league;
   const baseline = buildAnyBaseline([...est.values()], codes, teams * roster_spots);
   const playerOf = (id: number): P | undefined => { const x = est.get(id); return x ? { base: x.base, team: x.team, value: anyValue(x.base, codes, baseline) } : undefined; };
+  // Issue #212: a rostered rookie (no completed season, on any team) counts as last season's average player for 2 fantasy weeks,
+  // then his own games fade in. Only rostered players: the pool and the yardstick above are left as they were.
+  const rookieRule = rookieRuleFor(snapshot.players, reference, input.as_of ?? snapshot.generated_at.slice(0, 10), input.league.season_start);
+  const rosteredOf = (pl: Snapshot["players"][number]): P | undefined => {
+    if (!rookieRule || pl.seasons.some((s) => s.season !== current && s.gp > 0)) return playerOf(pl.id);
+    const e = estimateForm(pl, { reference, current, horizon: "rest_of_season", recent, seasonGames, rookie: rookieRule });
+    if (!e.averages) return undefined;
+    try { const base = baseOf({ ...e.averages, min: e.averages.min ?? 0 }, needed); return { base, team: pl.team, value: anyValue(base, codes, baseline) }; } catch { return undefined; }
+  };
 
   // Issue #117: injured players count from the day they are back, as in the outlook and trades (#52, #61): a return date given
   // is used with the ramp-up; with none, an IL or OUT player is back next week (from today); out for the season never counts.
@@ -173,7 +182,7 @@ export function leagueRank(
       const m = resolvePlayer(r.name, snapshot.players);
       const name = m.status === "matched" ? m.player.name : r.name;
       if (av === null) { if (r.status === "IL") il.push({ mine, name, season: true }); continue; }
-      const p = m.status === "matched" ? playerOf(m.player.id) : undefined;
+      const p = m.status === "matched" ? rosteredOf(m.player) : undefined;
       if (!p) { miss.push(r.name); continue; }
       if (av) {
         const w = new Map(gameWeights(snapshot, p.team, from, sched.on(p.team).size, av, lastDay).games.map((g) => [g.date, g.w] as const));

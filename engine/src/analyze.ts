@@ -16,7 +16,7 @@ import { liveBaseline, liveMoveInput, thisMatchupOf, type LiveWaiver, type ThisM
 import { afterMatchup, costsMoreThanItGains, dropGuard, weeksAfter, DROP_COST_WEEKS, type DropCost, type DropGuard } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
-import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
+import { estimateForm, formNote, lowConfidenceNote, rookieRuleFor, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { evaluateTrade, rankForcedDrops, rankWaiverMoves, scoreRoster, searchTrades, type SearchStats, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
@@ -105,6 +105,11 @@ export interface AnalyzeInput {
      * it; without it the rest of the season runs to the NBA regular season's end.
      */
     season_end?: string;
+    /**
+     * Issue #212: the league's first day (YYYY-MM-DD; Yahoo's start_date). Rookies count as last season's average player through
+     * fantasy week 2; without it only the fade from that average applies.
+     */
+    season_start?: string;
     /** Issue #83: the league's playoffs as the league card reads them: the first playoff week (a Monday) and the teams in them. */
     playoffs?: { first_week?: string; teams?: number };
     categories?: string[];
@@ -674,6 +679,8 @@ function check(input: AnalyzeInput): void {
   if (!Number.isInteger(roster_spots) || roster_spots < 5 || roster_spots > 20) throw new Error("league.roster_spots must be a whole number from 5 to 20 (active slots, not IL)");
   if (!Array.isArray(input.roster) || input.roster.length === 0) throw new Error("roster must list at least one player");
   if (input.roster.length > 40) throw new Error("roster has more than 40 players");
+  const ss = input.league.season_start;
+  if (ss !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(ss)) throw new Error("league.season_start must be a date (YYYY-MM-DD): the league's first day");
 }
 
 /**
@@ -795,6 +802,9 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   // Issue #210: the leaguemates were read, so the team check compares only with them: the simulated-draft percentiles and the
   // week against typical opponents are left out of the output (the card already shows the leaguemate ranks).
   if (out.league_rank?.source === "leaguemates") leaguematesOnly(out as unknown as Record<string, unknown>);
+  // Issue #212: rookies counted as last season's average player, named with the day it ends.
+  const rookies = ("players" in out && Array.isArray(out.players) ? out.players as { name: string; basis?: PlayerBasis }[] : []).filter((p) => p.basis?.rookie?.counted_as === "average");
+  if (rookies.length) out.team_card.notes.push(`Rookie${rookies.length === 1 ? "" : "s"} counted as last season's average player until ${shortDate(rookies[0]!.basis!.rookie!.until!)}: ${rookies.map((p) => p.name).join(", ")}.`);
   if (espnLine) out.team_card.notes.push(espnLine);
   if (overText) out.team_card.notes = out.team_card.notes.map((n) => (n === `WARNING: ${overText}` ? overText : n));
   // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
@@ -974,12 +984,14 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
 
   const names: NameResult[] = [];
   const seasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  // Issue #212: your rookies count as last season's average player for 2 fantasy weeks, then fade into their own games.
+  const rookie = rookieRuleFor(snapshot.players, reference, asOfOf(input, snapshot), input.league.season_start);
   const roster: RosterPlayer[] = input.roster.map((r) => {
     const m = resolvePlayer(r.name, snapshot.players);
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames });
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames, rookie });
       return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     names.push(unmatchedName(r.name, m));
