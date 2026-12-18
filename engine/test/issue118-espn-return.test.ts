@@ -29,7 +29,7 @@ const base: Snapshot = {
 const snapshot: Snapshot = {
   ...base,
   injuries: { source: "espn", fetched_at: `${asOf}T06:20:00Z`, players: [
-    { name: nm(star), team: teamOf(star), status: "Out", return_date: espnBack, injury: "Calf" },
+    { name: nm(star), team: teamOf(star), status: "Out", return_date: espnBack, body_part: "Calf" },
     { name: nm(second), team: teamOf(second), status: "Out", return_date: null },          // ESPN gives no date
     { name: nm(third), team: teamOf(third), status: "Out", return_date: "2026-12-10" },    // ESPN's date already past
     { name: nm(fourth), team: teamOf(fourth), status: "Out", return_date: "2027-01-07" },  // out for season on the host

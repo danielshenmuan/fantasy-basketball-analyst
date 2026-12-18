@@ -26,7 +26,8 @@ export interface Snapshot {
    */
   injuries?: SnapshotInjuries;
 }
-export interface SnapshotInjury { name: string; team: string | null; status: string | null; return_date: string | null; injury?: string; reported?: string }
+/** One ESPN injury entry as nba_api writes it (DATA-92). Only `name`, `team` and `return_date` are read. */
+export interface SnapshotInjury { name: string; team: string | null; espn_id?: string | null; status: string | null; fantasy_status?: string | null; return_date: string | null; body_part?: string | null; reported?: string | null }
 export interface SnapshotInjuries { source: string; fetched_at: string; players: SnapshotInjury[] }
 export interface SnapshotWeek { start: string; games: Record<string, number>; tbd_slots?: number }
 export interface SnapshotSchedule {
