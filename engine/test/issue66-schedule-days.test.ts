@@ -14,7 +14,8 @@ const snapshot: Snapshot = { ...base, schedule: { source: "test", days } };
 const twoWeeks = Object.fromEntries(Object.entries(days).filter(([d]) => d <= day(13)));
 const league = { teams: 14, roster_spots: 13 };
 const trade = { weeks: 400, lineup_slots: 10, give: [ref(starters[0]!)], get: [ref(other[3]!)], other_roster: other.map(ref) };
-const run = (input: Partial<AnalyzeInput>, snap = snapshot) => (analyzeLeague({ league, roster: mine.map(ref), trade, ...input } as AnalyzeInput, snap) as ReturnType<typeof analyze>).trade!;
+// Issue #225: a trade counts from the week after as_of, so as_of is the Sunday before the first week.
+const run = (input: Partial<AnalyzeInput>, snap = snapshot) => (analyzeLeague({ league, roster: mine.map(ref), trade, as_of: day(-1), ...input } as AnalyzeInput, snap) as ReturnType<typeof analyze>).trade!;
 
 describe("schedule_days adds to the data file's schedule (#66)", () => {
   test("the request's days replace the file's only over the dates they cover", () => {
