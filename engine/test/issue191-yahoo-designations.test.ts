@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { analyzeLeague, type AnalyzeInput } from "../src";
 import { availabilityFromHost } from "../src/availability";
+import { mine, other, ref, snapshot } from "./daily-moves.fixture";
 
 /** Issue #191: Yahoo's P (Probable), D (Doubtful) and OFS (Out For Season) used to be collapsed to a game-time decision. */
 describe("#191 Yahoo designations reach the calculator", () => {
@@ -17,4 +19,22 @@ describe("#191 Yahoo designations reach the calculator", () => {
     const r = availabilityFromHost("DOUBTFUL", undefined, "2026-12-17");
     expect(r.flag).toContain("Doubtful");
   });
+});
+
+/** Issue #197: a doubtful player on a roster is counted at half his output. */
+describe("#197 a doubtful roster player counts at reduced output", () => {
+  const run = (tag: string | undefined) => {
+    const roster = mine.map((i, n) => (n < 6 ? { ...ref(i), ...(tag ? { injury: tag } : {}) } : ref(i)));
+    return analyzeLeague({ league: { teams: 12, roster_spots: 13, format: "h2h_each_category" }, as_of: "2026-11-25", roster,
+      matchup: { lineup_slots: 10, opponent: other.map(ref), weeks: 400 } } as AnalyzeInput, snapshot) as { matchup: { categories: Record<string, number>; assumptions: string[] } };
+  };
+  test("his team does worse than with him healthy, and the notes say why", () => {
+    const healthy = run(undefined), doubtful = run("DOUBTFUL");
+    const sum = (r: typeof healthy) => Object.values(r.matchup.categories).reduce((a, b) => a + b, 0);
+    expect(sum(doubtful)).toBeLessThan(sum(healthy));
+    expect(JSON.stringify(doubtful)).toContain("Doubtful (Yahoo)");
+  }, 60000);
+  test("probable does not change the number", () => {
+    expect(run("PROBABLE").matchup.categories).toEqual(run(undefined).matchup.categories);
+  }, 60000);
 });
