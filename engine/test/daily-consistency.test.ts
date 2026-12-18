@@ -47,8 +47,10 @@ describe("issue #46: the table, reproduced", () => {
     // Issue #87: in a daily-lock league the weekly model fields each day too, so it gives the daily number (before: 28 / 18 / 32
     // weekly, 21 / 28 / 32 daily; the daily numbers moved by the banked shooting split, now on the players fielded day by day).
     // Issue #96: two rostered players who missed 2025-26 are now valued with 2024-25 as the prior (guard swap 34 -> 35).
-    expect(rows.map((m) => m.week_win_pct)).toEqual([22, 29, 35]);
-    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([22, 29, 35]);
+    // Issue #211: last season fades on the fixed schedule (volume stats fully this season's at 15 games), so these players, about
+    // 18 games in, are valued on this season: 22 / 29 / 35 before.
+    expect(rows.map((m) => m.week_win_pct)).toEqual([16, 17, 26]);
+    expect(rows.map((m) => m.daily!.baseline_week_win_pct)).toEqual([16, 17, 26]);
   });
   test("the daily-vs-weekly gap is explained by the bench games: held to the weekly lineups, the daily simulation gives the weekly number", () => {
     for (const m of rows) {
@@ -71,7 +73,7 @@ describe("issue #46: the table, reproduced", () => {
     // Issue #96 moved 3PM's gain from +3 to +2 points (AST +8 leads); two or more categories still move by 2 points or more.
     const moved = Object.keys(a.categories_pct!).filter((k) => b.categories_pct![k]! - a.categories_pct![k]! >= 2);
     expect(moved.length).toBeGreaterThanOrEqual(2);
-    expect(b.baseline_week_win_pct - a.baseline_week_win_pct).toBeGreaterThan(4);
+    expect(b.baseline_week_win_pct - a.baseline_week_win_pct).toBeGreaterThan(0); // +5 before issue #211's fade, +1 now
   });
 });
 
@@ -111,9 +113,9 @@ describe("issue #46: games already in the live score are not counted again", () 
   });
   test("consistent with the weekly number (before the fix: 26% held to the weekly lineups vs 32% weekly, headline 24%)", () => {
     const c = d.compare_with_weekly;
-    expect(c.weekly_week_win_pct).toBe(19);   // 32 on the three-season values, before #45; 22 before #56 (games left of injured players); 21 before #87 (each day fielded)
+    expect(c.weekly_week_win_pct).toBe(13);   // 19 before issue #211 (fixed fade from last season); 32 on the three-season values, before #45; 22 before #56 (games left of injured players); 21 before #87 (each day fielded)
     expect(c.consistent).toBe(true);
-    expect(d.baseline_week_win_pct).toBe(19); // 28 before #45, 18 before #87
+    expect(d.baseline_week_win_pct).toBe(13); // 19 before issue #211, 28 before #45, 18 before #87
   });
   test("the inputs echo says what differs from the Dec 4 run: the day, the games left, the live score", () => {
     const e = run("no_move").daily!.inputs;

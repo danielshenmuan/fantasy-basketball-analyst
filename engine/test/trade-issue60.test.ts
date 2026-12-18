@@ -121,6 +121,6 @@ describe("live data of 2026-12-03: the 1-game player of the issue", () => {
   test("valued low confidence and flagged in a trade", () => {
     const e = run({ weeks: 300, lineup_slots: 10, horizon: "weeks", give: [mine[0]!], get: [{ name: KPJ }], other_roster: theirs });
     expect(e.players_basis![KPJ]!.confidence).toBe("low");
-    expect(e.low_confidence).toEqual([`${KPJ}: 1 game this season (13 min, projected 32.2): value is mostly last season's`]);
+    expect(e.low_confidence).toEqual([`${KPJ}: 1 game this season (13 min, projected 31.8): value is mostly last season's`]);
   });
 });
