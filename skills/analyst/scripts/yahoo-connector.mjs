@@ -1595,7 +1595,7 @@ function availabilityFromHost(tag, returnDate, asOf, ramp = DEFAULT_RAMP, period
   if (t === "PROBABLE")
     return { flag: "Probable: counted as playing (status as read from the league page)" };
   if (t === "DOUBTFUL")
-    return { flag: `Doubtful (Yahoo): counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of his output, your assumption: a doubtful player rarely plays (issue #197)` };
+    return { flag: `Doubtful (Yahoo): counted at ${Math.round(DOUBTFUL_SHARE * 100)}% of his output, your assumption, for this week's matchup only (issue #197)` };
   if (outForSeason(tag) && !returnDate)
     return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate)
@@ -5617,7 +5617,7 @@ function typicalOpponentDays(input, snapshot, start, gamesFor, length) {
 // src/gtd.ts
 var GTD_GAP = 0.2;
 var GTD_POINTS_GAP = 2;
-var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY", "DOUBTFUL"]);
+var GTD_TAGS = new Set(["GTD", "DTD", "Q", "QUESTIONABLE", "DAY-TO-DAY"]);
 var isPoints = (o) => o.expected_points !== undefined || o.daily?.likely_final.expected_points !== undefined;
 function weekWinPct(o) {
   if (!isPoints(o))
@@ -9487,8 +9487,7 @@ function resolveList(list, snapshot, estimated, names, suffix = "", ctx) {
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`))
             ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
-        const built = positions || avail || il ? { ...e, ...positions ? { positions } : {}, ...avail ? { avail } : {}, ...il ? { il: true } : {} } : e;
-        out.push(!il && (r.injury ?? "").trim().toUpperCase() === "DOUBTFUL" ? scaleEntry(built, DOUBTFUL_SHARE) : built);
+        out.push(positions || avail || il ? { ...e, ...positions ? { positions } : {}, ...avail ? { avail } : {}, ...il ? { il: true } : {} } : e);
       }
     } else
       names.push(unmatchedName(r.name + suffix, hit));
