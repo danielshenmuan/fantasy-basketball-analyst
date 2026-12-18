@@ -25,7 +25,7 @@ describe("trade card: nine categories", () => {
   test("header: you give / you get, format pill, no roster-size line in a weekly league", () => {
     expect(c.kind).toBe("trade");
     expect(c.mode).toBe("evaluate");
-    expect(c.header).toEqual({ format: "9 categories", give: [ref(starters[0]!).name], get: [ref(lateBench[3]!).name] });
+    expect(c.header).toEqual({ format: "9 categories", give: [ref(starters[0]!).name], get: [ref(lateBench[3]!).name], against: "Against typical opponents (league rosters not read)" });
   });
   test("headline is the rest-of-season change with before and after; the next weeks beside it", () => {
     expect(o.horizon).toBe("rest_of_season");
