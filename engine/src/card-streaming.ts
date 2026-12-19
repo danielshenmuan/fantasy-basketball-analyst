@@ -120,6 +120,15 @@ const dropParts = (m: { il?: string; drop_cost?: { text: string } }) => ({ ...(m
 type Pick = { categories_delta_points?: Record<string, number>; categories_pct?: Record<string, [number, number]>; categories_delta?: Record<string, number>; delta_categories?: number; delta_points: number; role_change?: RoleChange; expected?: Record<string, number> };
 /** A pick's change on the card's unit: points of week win chance, or expected categories won (each-category leagues, issue #51). */
 const deltaOf = (m: Pick, each: boolean) => (each ? m.delta_categories ?? 0 : m.delta_points);
+/** The summed change in category win chances, in points: what ranks moves that leave the headline number where it is. */
+const categoryGain = (m: Pick) => Object.values(m.categories_delta_points ?? {}).reduce((t, x) => t + x, 0);
+/** ANA-253 follow-up: a move helps when it raises the headline number, or leaves it unchanged (a settled week, or a gain that
+ * rounds to 0) while raising the category win chances, so a pickup is still named while adds are left. */
+const helpsOf = (m: Pick, each: boolean) => deltaOf(m, each) > 0 || (deltaOf(m, each) === 0 && categoryGain(m) > 0);
+/** The line a card adds when its pick leaves the headline number unchanged. */
+const flatLine = (each: boolean, before: number) => each
+  ? "None of these changes your expected categories won by 0.01 or more, so they are ranked by how much they raise your chances in single categories."
+  : `None of these changes your week win chance (${before}% now), so they are ranked by how much they raise your chances in single categories.`;
 /** What a card shows about one pick beside its numbers (issue #47): categories moved most, role change, expected totals. */
 const pickExtras = (m: Pick, status: CategoryStatus[] | undefined, each: boolean) => {
   const skip = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
@@ -148,12 +157,14 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
   const s = d.streaming;
   if (!s) return undefined;
   const each = s.baseline_expected_categories !== undefined;
-  const helping = s.moves.filter((m) => deltaOf(m, each) > 0);
+  const helping = s.moves.filter((m) => helpsOf(m, each));
   const noAdds = s.adds_left === 0;
   const top = noAdds ? undefined : helping[0];
+  const flat = top !== undefined && deltaOf(top, each) === 0 ? flatLine(each, each ? s.baseline_expected_categories! : s.baseline_week_win_pct) : undefined;
   const sp = d.stream_plan;
-  if (sp && top && sp.steps.length > 0) return buildPlanCard(d, sp, helping, c, each);
+  if (sp && top && sp.steps.length > 0) return buildPlanCard(d, sp, helping, c, each, flat);
   const notes: string[] = [];
+  if (flat) notes.push(flat);
   if (each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
   if (c.scheduleIncomplete) notes.push(TBD_NOTE);
   if (s.il_full) notes.push(s.il_full);
@@ -180,9 +191,10 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
 }
 
 /** The multi-day plan: the engine's steps in order, the day-by-day timeline of the streaming spot, the three win chances. */
-function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"]>, helping: NonNullable<DailyOutput["streaming"]>["moves"], c: DailyStreamingContext, each = false): StreamingCard {
+function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"]>, helping: NonNullable<DailyOutput["streaming"]>["moves"], c: DailyStreamingContext, each = false, flat?: string): StreamingCard {
   const s = d.streaming!;
   const notes: string[] = [];
+  if (flat && (each ? (sp.each?.delta_categories ?? 0) === 0 : sp.delta_points === 0)) notes.push(flat);
   if (each && c.eachPunt?.length) notes.push(eachPuntLine(c.eachPunt));
   if (c.scheduleIncomplete) notes.push(TBD_NOTE);
   if (s.il_full) notes.push(s.il_full);

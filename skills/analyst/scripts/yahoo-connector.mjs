@@ -3108,6 +3108,9 @@ function renderWaiverCard(card) {
 var MAX_ALTERNATIVES = 4;
 var dropParts = (m) => ({ ...m.il ? { il: m.il } : {}, ...m.drop_cost?.text ? { drop_cost: m.drop_cost.text } : {} });
 var deltaOf = (m, each) => each ? m.delta_categories ?? 0 : m.delta_points;
+var categoryGain = (m) => Object.values(m.categories_delta_points ?? {}).reduce((t, x) => t + x, 0);
+var helpsOf = (m, each) => deltaOf(m, each) > 0 || deltaOf(m, each) === 0 && categoryGain(m) > 0;
+var flatLine = (each, before) => each ? "None of these changes your expected categories won by 0.01 or more, so they are ranked by how much they raise your chances in single categories." : `None of these changes your week win chance (${before}% now), so they are ranked by how much they raise your chances in single categories.`;
 var pickExtras = (m, status, each) => {
   const skip = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
   const whole = each ? m.categories_delta ? wholePoints(m.categories_delta, m.delta_categories) : undefined : m.categories_delta_points ? Object.fromEntries(Object.entries(m.categories_delta_points).map(([k, v]) => [k, Math.round(v)])) : undefined;
@@ -3130,13 +3133,16 @@ function buildDailyStreamingCard(d, c) {
   if (!s)
     return;
   const each = s.baseline_expected_categories !== undefined;
-  const helping = s.moves.filter((m) => deltaOf(m, each) > 0);
+  const helping = s.moves.filter((m) => helpsOf(m, each));
   const noAdds = s.adds_left === 0;
   const top = noAdds ? undefined : helping[0];
+  const flat = top !== undefined && deltaOf(top, each) === 0 ? flatLine(each, each ? s.baseline_expected_categories : s.baseline_week_win_pct) : undefined;
   const sp = d.stream_plan;
   if (sp && top && sp.steps.length > 0)
-    return buildPlanCard(d, sp, helping, c, each);
+    return buildPlanCard(d, sp, helping, c, each, flat);
   const notes = [];
+  if (flat)
+    notes.push(flat);
   if (each && c.eachPunt?.length)
     notes.push(eachPuntLine(c.eachPunt));
   if (c.scheduleIncomplete)
@@ -3163,9 +3169,11 @@ function buildDailyStreamingCard(d, c) {
     notes
   };
 }
-function buildPlanCard(d, sp, helping, c, each = false) {
+function buildPlanCard(d, sp, helping, c, each = false, flat) {
   const s = d.streaming;
   const notes = [];
+  if (flat && (each ? (sp.each?.delta_categories ?? 0) === 0 : sp.delta_points === 0))
+    notes.push(flat);
   if (each && c.eachPunt?.length)
     notes.push(eachPuntLine(c.eachPunt));
   if (c.scheduleIncomplete)
@@ -4873,7 +4881,8 @@ function moveTiming(drop, start, firstAdd, playStart, nextDay, asOf, from = play
   const text = today ? "Do today" : after ? `Do after ${when(after)}` : `Do by ${dayName(by)}`;
   return { by, ...after && !today ? { after } : {}, today, games_kept: n, text };
 }
-var scoreOf = (o) => o.each?.score ?? o.win;
+var categoryChance = (o) => o.categories ? Object.values(o.categories).reduce((t, x) => t + x, 0) : 0;
+var scoreOf = (o) => o.each?.score ?? o.win + (o.expected ? 0 : categoryChance(o) * 0.000001);
 function likelyFinal(o) {
   const r1 = (x) => Math.round(x * 10) / 10;
   if (o.expected)

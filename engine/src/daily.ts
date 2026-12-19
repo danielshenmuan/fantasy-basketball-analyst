@@ -452,7 +452,11 @@ export interface DailyEngine<T> {
 /** What one simulation of the week gives: the win chance (0 to 1) and either the categories-won distribution or expected points. */
 export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number>; ties?: Record<string, number>; /** Each-category leagues (issue #51). */ each?: EachCategoryResult }
 /** What streaming moves and plan steps are ranked by: the week win chance, or expected categories won (each-category leagues, issue #51). */
-const scoreOf = (o: DailyOutcome): number => o.each?.score ?? o.win;
+/** Category win chances summed: the tiebreak when the week win chance is the same (a settled week, ANA-253 follow-up). */
+const categoryChance = (o: DailyOutcome): number => (o.categories ? Object.values(o.categories).reduce((t, x) => t + x, 0) : 0);
+/** In a win-chance league a settled week leaves every move at the same win chance; a tiny weight on the summed category win
+ * chances then ranks the moves by what they do to the categories, so a pickup is still named while adds are left. */
+const scoreOf = (o: DailyOutcome): number => o.each?.score ?? (o.win + (o.expected ? 0 : categoryChance(o) * 1e-6));
 
 function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
   const r1 = (x: number) => Math.round(x * 10) / 10;
