@@ -41,19 +41,19 @@ describe("#106 the same rule in week-win-chance leagues (categories and points)"
 describe("#106 explain says why", () => {
   const s = { pairs: 169, slotBlocked: 0, helpYou: 96, tooSmall: 40, helpBoth: 1, costThem: 3, rescored: 4, held: 4, nearMisses: [] };
   test("each-category wording", () => {
-    expect(searchExplain(s, 4, 5, true)).toBe("169 one-for-one swaps were scored. 96 raise your expected categories won; 40 of those do so by less than 0.02 categories a week, too little to propose. Of the other 56, only 1 does not lower the other team's, and 3 lower it by less than they raise yours (by at most 0.05 categories a week), so they are offers too. So 4 offers are listed, not the 5 asked for.");
+    expect(searchExplain(s, 4, 5, true)).toBe("169 one-for-one swaps were scored. 96 raise your expected categories won; 40 of those do so by less than 0.02 categories a week, too little to propose. Of the other 56, only 1 leaves the other team at least as well off, and 3 more cost them a little, less than they gain you (at most 0.05 categories a week), so they are offers too. So 4 offers are listed, not the 5 asked for.");
   });
   test("week win chance wording", () => {
-    expect(searchExplain({ ...s, costThem: 0, held: 1, rescored: 1 }, 1, 5)).toBe("169 one-for-one swaps were scored. 96 raise your week win chance; 40 of those do so by less than 1 point, too little to propose. Of the other 56, only 1 does not lower the other team's. So 1 offer is listed, not the 5 asked for.");
+    expect(searchExplain({ ...s, costThem: 0, held: 1, rescored: 1 }, 1, 5)).toBe("169 one-for-one swaps were scored. 96 raise your week win chance; 40 of those do so by less than 1 point, too little to propose. Of the other 56, only 1 leaves the other team at least as well off. So 1 offer is listed, not the 5 asked for.");
   });
   test("none rather than 'only 0' when every swap lowers theirs (PR 111 review)", () => {
     const e = searchExplain({ ...s, helpYou: 97, tooSmall: 4, helpBoth: 0, costThem: 3, rescored: 3, held: 3 }, 3, 5);
-    expect(e).toContain("Of the other 93, every one lowers the other team's, and 3 lower it by less than they raise yours");
+    expect(e).toContain("Of the other 93, none leaves the other team at least as well off, but 3 cost them a little, less than they gain you");
     expect(e).not.toContain("only 0");
-    expect(searchExplain({ ...s, tooSmall: 0, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toContain("96 raise your week win chance; every one lowers the other team's. So no offer is listed");
+    expect(searchExplain({ ...s, tooSmall: 0, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toContain("96 raise your week win chance; every one leaves the other team worse off. So no trade with this team helps both sides right now");
   });
   test("all too small", () => {
-    expect(searchExplain({ ...s, helpYou: 2, tooSmall: 2, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toBe("169 one-for-one swaps were scored. 2 raise your week win chance; all do so by less than 1 point, too little to propose. So no offer is listed (5 asked for).");
+    expect(searchExplain({ ...s, helpYou: 2, tooSmall: 2, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toBe("169 one-for-one swaps were scored. 2 raise your week win chance; all do so by less than 1 point, too little to propose. So no trade with this team helps both sides right now.");
   });
 });
 
