@@ -3968,7 +3968,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
       slotBlocked++;
       return;
     }
-    const dm = mineScore(scoreRoster(nextMine, env, quick)) - baseMine;
+    const dm = mineScore(scoreRoster(nextMine, opts.afterEnv ? opts.afterEnv(nextTheirs) : env, quick)) - baseMine;
     if (gives.length === 1 && gets.length === 1) {
       note(bestGive, gives[0].id, dm);
       note(bestGet, gets[0].id, dm);
@@ -9166,11 +9166,18 @@ function realSetup(input, snapshot, rw, mk, env, season, scheduled) {
   const partnerEnv = { ...env, weeks: scheduled.length > 0 ? scheduled.map((w) => rw.them(w.start, w.games, w)) : [rw.them(null, null)] };
   const partnerSeason = season ? seasonSetup(input, snapshot, partnerEnv, rw.them)?.env : undefined;
   const meets = new Set([...real.schedule].filter(([, o]) => o === real.partner).map(([w]) => w));
+  const base = real.partner ? real.teams.get(real.partner) ?? [] : [];
+  const baseIds = new Set(base.map((p) => p.id));
+  const mineById = new Map(real.mine.map((p) => [p.id, p]));
+  const aligned = (next) => {
+    const ids = new Set(next.map((p) => p.id));
+    return base.filter((p) => ids.has(p.id)).concat(next.flatMap((p) => baseIds.has(p.id) || !mineById.has(p.id) ? [] : [mineById.get(p.id)]));
+  };
   const swap = (e, next) => ({ ...e, weeks: e.weeks.map((w) => {
     if (!w.start || !meets.has(w.start))
       return w;
     const m = rw.meta.get(w.start);
-    return m ? mk(w.start, m.games, m.p, [next]) : w;
+    return m ? mk(w.start, m.games, m.p, [aligned(next)]) : w;
   }) });
   return {
     basis: (season ? season.weeksUsed : env.weeks.map((w) => w.start ?? "")).some((w) => real.schedule.has(w)) ? "schedule" : "league_average",
@@ -9797,15 +9804,16 @@ var lowConfidence = (list) => list.flatMap((e) => {
   return n ? [`${e.name}: ${n}`] : [];
 });
 var isLowConfidence = (e) => e.basis?.few_games === true;
-function searchExplain(s, listed, top, each = false, packages = false) {
+function searchExplain(s, listed, top, each = false, packages = false, size = packages ? 2 : 1) {
   const one = (k) => k === 1;
   const win = each ? "expected categories won" : "week win chance";
   const amount = (pts, cats) => each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`;
   const parts = [`${s.pairs} ${packages ? "" : "one-for-one "}swap${one(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
   const small = s.tooSmall ?? 0, cost = s.costThem ?? 0;
+  const asWell = (n) => one(n) ? "leaves the other team at least as well off" : "leave the other team at least as well off";
   const both = `${s.helpBoth < top && s.helpBoth + cost < top ? "only " : ""}${s.helpBoth}`;
-  const lower = cost ? `, and ${cost} lower${one(cost) ? "s" : ""} it by less than ${one(cost) ? "it raises" : "they raise"} yours (by at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
-  const noneBoth = (n) => s.helpBoth === 0 ? one(n) ? "it lowers the other team's" : "every one lowers the other team's" : `${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`;
+  const lower = cost ? `${s.helpBoth === 0 ? ", but" : ", and"} ${cost} ${s.helpBoth === 0 ? "" : "more "}cost${one(cost) ? "s" : ""} them a little, less than ${one(cost) ? "it gains" : "they gain"} you (at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
+  const noneBoth = (n) => s.helpBoth === 0 ? cost ? `none ${asWell(1)}` : one(n) ? "it leaves the other team worse off" : "every one leaves the other team worse off" : `${both} ${asWell(s.helpBoth)}`;
   if (s.helpYou === 0)
     parts.push(`None raises your ${win}.`);
   else if (small) {
@@ -9814,10 +9822,10 @@ function searchExplain(s, listed, top, each = false, packages = false) {
     if (rest > 0)
       parts.push(`Of the other ${rest}, ${noneBoth(rest)}${lower}.`);
   } else
-    parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`}${lower}.`);
+    parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${asWell(s.helpBoth)}`}${lower}.`);
   if (s.held < s.rescored)
-    parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
-  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+    parts.push(`A closer check with more simulated weeks keeps ${s.held} of the best ${s.rescored}.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no ${size > 1 ? `swap of up to ${size} players a side` : "one-for-one swap"} with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k)
     parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
@@ -9941,7 +9949,7 @@ function tradeWith(input, snapshot, st) {
       return ids;
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
-    const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    let maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
     const injuryOf = new Map;
     for (const r of t.other_roster ?? []) {
       if (typeof r === "string" || !r.injury)
@@ -9954,13 +9962,13 @@ function tradeWith(input, snapshot, st) {
     const doubtfulNote = skipGet.size ? [doubtfulSkipNote(theirs.filter((p) => skipGet.has(p.id)).map((p) => p.name))] : [];
     const riskOf = (gets) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)));
     const puntScore = eachPunt ? (x) => keptScore(x, eachPunt) : punted ? (x) => x.puntWeekWin ?? x.weekWin : undefined;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+    const runSearch = (mp, into) => searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
       ...puntScore ? { score: puntScore } : {},
       ...giveIds ? { give: giveIds } : {},
       ...getIds ? { get: getIds } : {},
-      maxPlayers,
+      maxPlayers: mp,
       top,
-      stats,
+      stats: into,
       nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...real ? { theirEnv, afterEnv: (next) => afterOf(next, false) } : {},
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100,
@@ -9968,6 +9976,16 @@ function tradeWith(input, snapshot, st) {
       ...skipGet.size ? { skipGet } : {},
       ...t.include_low_confidence ? {} : { holdOut: isLowConfidence }
     });
+    let offers = runSearch(maxPlayers, stats);
+    let widened = false;
+    if (offers.length === 0 && t.max_players === undefined) {
+      const wide = {};
+      const more = runSearch(2, wide);
+      widened = true;
+      maxPlayers = 2;
+      offers = more;
+      Object.assign(stats, wide);
+    }
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched = {
@@ -9994,7 +10012,7 @@ function tradeWith(input, snapshot, st) {
           ...riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}
         };
       }),
-      explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
+      explain: `${widened ? "No one-for-one swap helps both sides, so swaps of up to 2 players a side were tried too. " : ""}${searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1, maxPlayers)}`,
       assumptions: [
         ...streamWording(st.assumptions, st),
         ...horizonNote,

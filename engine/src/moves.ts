@@ -545,7 +545,8 @@ export function searchTrades(
     pairs++;
     const nextMine = mine.filter((p) => !giveIds.has(p.id)).concat(gets), nextTheirs = theirs.filter((p) => !getIds.has(p.id)).concat(gives);
     if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; return; }
-    const dm = mineScore(scoreRoster(nextMine, env, quick)) - baseMine;
+    // Issue #245: the screen scores your side the way the full re-score does (the weeks you meet the partner see their new roster).
+    const dm = mineScore(scoreRoster(nextMine, opts.afterEnv ? opts.afterEnv(nextTheirs) : env, quick)) - baseMine;
     if (gives.length === 1 && gets.length === 1) { note(bestGive, gives[0]!.id, dm); note(bestGet, gets[0]!.id, dm); }
     if (dm <= 0) return;
     helpYou++;
