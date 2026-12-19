@@ -1259,19 +1259,81 @@ function choleskyOf(m) {
 }
 var LUCK_CHOL = choleskyOf(BASE_LUCK_CORRELATION);
 var Z_BUF = Array(LUCK_STATS.length).fill(0);
+var C_BUF = Array(LUCK_STATS.length).fill(0);
+var SH = LUCK_STATS.map((k) => BASE_LUCK_SHARE[k]);
+if (LUCK_STATS.join() !== "minutes,fgm,fga,ftm,fta,fg3m,fg3a,oreb,dreb,ast,stl,blk,turnovers,pf")
+  throw new Error("applyLuck is out of step with LUCK_STATS");
+var [SH0, SH1, SH2, SH3, SH4, SH5, SH6, SH7, SH8, SH9, SH10, SH11, SH12, SH13] = SH;
+if (BASE_KEYS.join() !== "minutes,fgm,fga,ftm,fta,fg3m,fg3a,oreb,dreb,ast,stl,blk,turnovers,pf,dd,td")
+  throw new Error("addBase is out of step with the base keys");
+function copyBase(e) {
+  return {
+    minutes: e.minutes,
+    fgm: e.fgm,
+    fga: e.fga,
+    ftm: e.ftm,
+    fta: e.fta,
+    fg3m: e.fg3m,
+    fg3a: e.fg3a,
+    oreb: e.oreb,
+    dreb: e.dreb,
+    ast: e.ast,
+    stl: e.stl,
+    blk: e.blk,
+    turnovers: e.turnovers,
+    pf: e.pf,
+    dd: e.dd,
+    td: e.td
+  };
+}
+function addBase(t, e) {
+  t.minutes += e.minutes;
+  t.fgm += e.fgm;
+  t.fga += e.fga;
+  t.ftm += e.ftm;
+  t.fta += e.fta;
+  t.fg3m += e.fg3m;
+  t.fg3a += e.fg3a;
+  t.oreb += e.oreb;
+  t.dreb += e.dreb;
+  t.ast += e.ast;
+  t.stl += e.stl;
+  t.blk += e.blk;
+  t.turnovers += e.turnovers;
+  t.pf += e.pf;
+  t.dd += e.dd;
+  t.td += e.td;
+}
+function applyLuck(t, scale, c) {
+  t.minutes = Math.max(0, t.minutes * (1 + SH0 * scale * c[0]));
+  t.fgm = Math.max(0, t.fgm * (1 + SH1 * scale * c[1]));
+  t.fga = Math.max(0, t.fga * (1 + SH2 * scale * c[2]));
+  t.ftm = Math.max(0, t.ftm * (1 + SH3 * scale * c[3]));
+  t.fta = Math.max(0, t.fta * (1 + SH4 * scale * c[4]));
+  t.fg3m = Math.max(0, t.fg3m * (1 + SH5 * scale * c[5]));
+  t.fg3a = Math.max(0, t.fg3a * (1 + SH6 * scale * c[6]));
+  t.oreb = Math.max(0, t.oreb * (1 + SH7 * scale * c[7]));
+  t.dreb = Math.max(0, t.dreb * (1 + SH8 * scale * c[8]));
+  t.ast = Math.max(0, t.ast * (1 + SH9 * scale * c[9]));
+  t.stl = Math.max(0, t.stl * (1 + SH10 * scale * c[10]));
+  t.blk = Math.max(0, t.blk * (1 + SH11 * scale * c[11]));
+  t.turnovers = Math.max(0, t.turnovers * (1 + SH12 * scale * c[12]));
+  t.pf = Math.max(0, t.pf * (1 + SH13 * scale * c[13]));
+}
 function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
-  const t = { ...a.t };
+  const t = copyBase(a.t);
   if (luck) {
-    const n = LUCK_STATS.length, z = Z_BUF;
+    const n = LUCK_STATS.length, z = Z_BUF, c = C_BUF;
     for (let i = 0;i < n; i++)
       z[i] = g();
     for (let i = 0;i < n; i++) {
-      const row = LUCK_CHOL[i], k = LUCK_STATS[i];
-      let c = 0;
+      const row = LUCK_CHOL[i];
+      let ci = 0;
       for (let j = 0;j < row.length; j++)
-        c = c + row[j] * z[j];
-      t[k] = Math.max(0, t[k] * (1 + BASE_LUCK_SHARE[k] * scale * c));
+        ci = ci + row[j] * z[j];
+      c[i] = ci;
     }
+    applyLuck(t, scale, c);
     if (needDD) {
       let n = 0;
       for (const p of a.ddGames)
@@ -1288,8 +1350,7 @@ function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
     }
   }
   if (extra)
-    for (const k of BASE_KEYS)
-      t[k] += extra[k];
+    addBase(t, extra);
   return t;
 }
 function simulateAny(me, opponents, codes, opts = {}) {
