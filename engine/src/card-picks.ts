@@ -3,7 +3,7 @@ import { gapText, type DecidedLine } from "./catstatus";
 import type { RoleChange } from "./recent";
 
 /** Pieces the streaming and waiver cards share (issue #47): the role-change flag, expected totals, the category status lines. */
-const WINDOW = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "this season" } as const;
+const WINDOW = { last7: "last 7 days", last14: "last 14 days", last15: "last 15 days", last30: "last 30 days", season: "this season" } as const;
 /** "Minutes 31 → 18 (last 7 days)": the measured role change (issue #45). */
 export const roleText = (r: RoleChange) => `Minutes ${Math.round(r.from_mpg)} → ${Math.round(r.to_mpg)} (${WINDOW[r.window]})`;
 /**

@@ -4,8 +4,9 @@ import { estimateForm, missedSeasonNote, type SnapshotRecent } from "../src/rece
 import type { SeasonAverages, SeasonLine } from "../src/types";
 
 /**
- * Issue #96: a player who missed last season (Haliburton: no 2025-26) is valued from his most recent full season (2024-25)
- * with this season's few games, and a one-game return window does not move the estimate.
+ * Issue #96: a player who missed last season (Haliburton: no 2025-26) is valued from his season before it (2024-25) with this
+ * season's few games, and a one-game return window does not move the estimate. Since ANA-223/224 (ADR 0008) the season before
+ * is simply the two-seasons-ago source (weight 0.5) and every window needs 3 games.
  */
 const snap = JSON.parse(readFileSync(new URL("../../skills/team-check/data/snapshot.json", import.meta.url), "utf8"));
 const hali = snap.players.find((p: { name: string }) => p.name === "Tyrese Haliburton");
@@ -19,16 +20,14 @@ describe("missed last season (issue #96)", () => {
     expect(hali.recent.last7.gp).toBe(1);
   });
   for (const h of ["pickup", "rest_of_season"] as const) {
-    test(`${h}: 2024-25 is the prior; AST and STL sit near his 2024-25 rates, not the return game`, () => {
+    test(`${h}: this season and 2024-25 at weight 0.5; the one-game windows are left out`, () => {
       const e = estimateForm(hali, o(h));
       expect(e.seasonsUsed).toEqual(["2026-27", "2024-25"]);
       expect(e.basis!.basis).toBe("season+2024-25");
       expect(e.basis!.missed_season).toEqual({ season: "2025-26", from: "2024-25" });
       const old = line("2024-25"), now = line("2026-27");
-      expect(e.averages!.ast).toBeGreaterThan(8.5);
-      expect(e.averages!.stl).toBeGreaterThan(1.25);
-      expect(Math.abs(e.averages!.ast - old.ast)).toBeLessThan(Math.abs(old.ast - 6) * 0.25 + 0.3);
-      expect(e.averages!.stl).toBeLessThanOrEqual(Math.max(old.stl, now.stl) + 1e-9);
+      expect(e.averages!.ast).toBeCloseTo((1 * now.ast + 0.5 * old.ast) / 1.5, 9);
+      expect(e.averages!.stl).toBeCloseTo((1 * now.stl + 0.5 * old.stl) / 1.5, 9);
       expect(e.basis!.mpg).toBeGreaterThan(30);
       expect(e.confidence).toBe("medium");
     });
@@ -37,18 +36,20 @@ describe("missed last season (issue #96)", () => {
     const e = estimateForm(hali, o("rest_of_season"));
     expect(missedSeasonNote(e.basis)).toBe("Missed 2025-26: valued from 2024-25 and 5 games this season.");
   });
-  test("a player who played last season is unchanged: last season is the prior and his one-game window still counts", () => {
+  test("a player who played last season: last season counts at weight 1 and no missed-season note", () => {
     const p = { ...hali, seasons: [hali.seasons[0], { ...hali.seasons[1], season: "2025-26" }] };
     const e = estimateForm(p, o("pickup"));
-    expect(e.basis!.basis).toBe("last7+last15+season+2025-26");
+    expect(e.basis!.basis).toBe("season+2025-26");
     expect(e.basis!.missed_season).toBeUndefined();
   });
-  test("a short last season (under 20 games) counts as missed when an earlier full season exists", () => {
-    const short = { ...hali.seasons[1], season: "2025-26", gp: 8 };
-    const e = estimateForm({ ...hali, seasons: [hali.seasons[0], short, hali.seasons[1]] }, o("rest_of_season"));
-    expect(e.basis!.missed_season).toEqual({ season: "2025-26", from: "2024-25" });
+  test("a short last season counts once it has 3 games; under 3 it is missed and the season before carries the past", () => {
+    const at = (gp: number) => estimateForm({ ...hali, seasons: [hali.seasons[0], { ...hali.seasons[1], season: "2025-26", gp }, hali.seasons[1]] }, o("rest_of_season"));
+    expect(at(8).basis!.basis).toBe("season+2025-26+2024-25");
+    expect(at(8).basis!.missed_season).toBeUndefined();
+    expect(at(2).basis!.basis).toBe("season+2024-25");
+    expect(at(2).basis!.missed_season).toEqual({ season: "2025-26", from: "2024-25" });
   });
-  test("no game this season: the most recent full season, with the note", () => {
+  test("no game this season: 2024-25 (with 2023-24 three seasons back left out), with the note", () => {
     const e = estimateForm({ seasons: hali.seasons.slice(1) }, o("rest_of_season"));
     expect(e.seasonsUsed).toEqual(["2024-25"]);
     expect(missedSeasonNote(e.basis)).toBe("Missed 2025-26: valued from 2024-25.");

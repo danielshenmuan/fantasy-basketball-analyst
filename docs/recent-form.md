@@ -1,5 +1,7 @@
 # Current form: the measured weights (issue #45)
 
+> **Superseded (Dec 18, ANA-223 / ANA-224, [ADR 0008](adr/0008-weighted-per-game-value.md)).** Players are now valued on one weighted average of per-game stats: last 7 days 0.5, last 14 days 1, last 30 days 1, this season 1, last season 1, two seasons ago 0.5, any source with fewer than 3 games left out and the rest rescaled. The minutes x per-minute model, its weights and issue #211's fade below are kept as the record of the earlier model and its back-test. The role-change flag (below) still runs as described.
+
 Before #45 every player was valued from his last three completed seasons; this season was ignored except for players with no completed season. A veteran whose role shrank was overrated: Nikola Vucevic, a 12.9-minute backup on 2026-12-03 (28.4 MPG in 2025-26), was the streaming plan's #1 add. This page records how players are valued now and the back-test behind each number. The code is `engine/src/recent.ts`; which tool uses which basis is in [ADR 0004](adr/0004-current-form-basis.md).
 
 ## Data
