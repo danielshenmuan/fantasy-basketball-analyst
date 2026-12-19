@@ -4,9 +4,20 @@ Goal: after the user names a league, read **everything the question needs in one
 
 Read-only, always: never ask for or type a password, never click add, drop, trade, propose, accept, lineup or any save button. If a page needs a login, ask the user to sign in themselves in that window, then carry on.
 
-Say in **one line** which route you are using. If a route fails, say why in a few words and try the next.
+Say in **one line** which route you are using, once the Needs Node check below has passed. If a route fails, say why in a few words and try the next. Missing Node is the exception: it ends the run (below).
+
+## Needs Node (check this first)
+
+In Claude Code the plugin's Yahoo connector and its calculator (`analyze.mjs`) both run on Node.js 18 or newer, which Claude Code's own installer does not include (issue #205). Without it the `yahoo_*` tools never appear and every calculation fails. Never fall back silently:
+
+- When the `yahoo_*` tools are not in the session and you can run commands, run `node --version` once, **before any route below and before any question to the user** (which site, which league). This is step 0 of every run, on every host: the calculator needs Node even when the league is read from pages or pasted text.
+- If it fails (`node: command not found`, "not recognized") or prints a version below 18, tell the user in one line and stop there, because no number can be worked out without it. That line is the whole reply: no route line before it, no question after it, and do not go on to the other routes, since none of them can work out a number without Node: "This plugin needs Node.js 18 or newer for Yahoo sign-in and its calculations, and this computer doesn't have it. Install the LTS version from https://nodejs.org, then restart Claude Code." Answer once they say it is installed.
+- If Node is there but the tools are still missing, say in one line that the plugin's Yahoo connector didn't start and that `/mcp` in Claude Code shows why, then carry on with the Yahoo pages below.
+- The same Node line applies when `analyze.mjs` fails because `node` is not found, on any host.
 
 ## Fallback ladder (same order for every item)
+
+Start only after the Needs Node check above.
 
 1. A connected league tool (an MCP connector or plugin for that host), if this session has one. For Yahoo this is the plugin's own **Yahoo connector** (the `yahoo_*` tools; see "Yahoo-linked mode" below).
 2. **Claude in Chrome** (the user's own signed-in browser). Load its tools in one ToolSearch call first, open a new tab, and read with `get_page_text` or `javascript_tool`.
@@ -83,18 +94,9 @@ If any `yahoo_*` call fails (Yahoo down, sign-in expired, access ended), say so 
 - Never use Yahoo data to tune or test rankings, weights or backtests.
 - End every answer that used the connector with one line: "Fantasy data provided by Yahoo Fantasy." (the tools return it as `attribution`).
 
-### Needs Node
-
-In Claude Code the plugin's Yahoo connector and its calculator (`analyze.mjs`) both run on Node.js 18 or newer, which Claude Code's own installer does not include (issue #205). Without it the `yahoo_*` tools never appear and every calculation fails. Never fall back silently:
-
-- When the `yahoo_*` tools are not in the session and you can run commands, run `node --version` once before going to the Yahoo pages.
-- If it fails (`node: command not found`, "not recognized") or prints a version below 18, tell the user in one line and stop there, because no number can be worked out without it: "This plugin needs Node.js 18 or newer for Yahoo sign-in and its calculations, and this computer doesn't have it. Install the LTS version from https://nodejs.org, then restart Claude Code." Answer once they say it is installed.
-- If Node is there but the tools are still missing, say in one line that the plugin's Yahoo connector didn't start and that `/mcp` in Claude Code shows why, then carry on with the Yahoo pages below.
-- The same Node line applies when `analyze.mjs` fails because `node` is not found, on any host.
-
 ## Yahoo (basketball.fantasysports.yahoo.com/nba/<league-id>/...)
 
-The page route: use it when the Yahoo connector is not in the session, is not set up, or a call fails.
+The page route: use it when the Yahoo connector is not in the session, is not set up, or a call fails, and only after the Needs Node check at the top of this file has passed.
 
 Ask for the league name or URL only if the card does not give the id. With the user signed in, open these in Chrome or the built-in browser and read the page text:
 
