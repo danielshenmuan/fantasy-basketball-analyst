@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fx from "./fixtures/players-2025-26.json";
-import { analyze, type AnalyzeInput, type PlayerSeason, type Snapshot } from "../src";
+import { analyze, analyzeLeague, type AnalyzeInput, type PlayerSeason, type Snapshot } from "../src";
 
 // Issue #107: a roto waiver request built the documented way (the free-agent pool as `candidate_lists`) must score those
 // players, not silently ignore them and say "No pickup raises your expected roto points".
@@ -49,6 +49,16 @@ describe("issue #213: waiver against the real leaguemates", () => {
     expect(a).toContain("against your 5 leaguemates' real rosters");
     expect(a).not.toContain("typical opponents");
   }, 120000);
+  test("any-category league with daily lineups: no assumption says typical opponents once the leaguemates are read", () => {
+    const ELEVEN = ["MIN", "FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO", "PF"];
+    const league = { teams: S, roster_spots: 11, categories: ELEVEN, format: "h2h_each_category", lineup_lock: "daily" };
+    // The any-category path (eleven categories, so not the standard nine) builds its own move assumptions.
+    const any = (extra: object) => (analyzeLeague({ league, roster: rosters[0]!.map((name) => ({ name })), as_of: "2026-11-16", seed: 3, waiver: { candidates: fa, top: 20, weeks: 600, adds_left: 2 }, ...extra } as never, snapshot) as { waiver: { assumptions: string[] } }).waiver;
+    const w = any({ league_rosters: mates });
+    expect(w.assumptions.join(" ")).toContain("against your 5 leaguemates' real rosters");
+    expect(w.assumptions.some((x) => /typical opponents/i.test(x))).toBe(false);
+    expect(any({}).assumptions.join(" ")).toContain("Typical opponents are fielded the same way");
+  }, 180000);
   test("the numbers are measured against those teams: a different league gives different numbers", () => {
     const real = h2h({ league_rosters: mates } as never).waiver!, typical = h2h({}).waiver!;
     expect(typical.assumptions.join(" ")).toContain("typical opponents");
