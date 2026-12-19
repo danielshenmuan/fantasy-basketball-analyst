@@ -22,7 +22,7 @@ import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
   type DraftablePlayer, type WeeklyPlayer, type WeeklyTotals,
 } from "./matchup";
-import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
+import { CATEGORIES, type Band, type Category, type PlayerSeason, type SeasonAverages } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { espnReturnLine, withEspnReturnDates } from "./espn-return";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
@@ -980,7 +980,17 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
   let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
-  const sim: SimPlayer[] = pool.map((p) => {
+  // ANA-257: the simulated teams are drafted from the same rest-of-season form your own players are valued on (as the
+  // any-category path does), not from last season's averages: a team valued on this season's form was being ranked against
+  // teams of last season's players.
+  const simSeasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  const simRecent = splitsFor(snapshot.recent, currentSeason);
+  const simForm: { player_id: number; averages: SeasonAverages }[] = [];
+  for (const sp of snapshot.players) {
+    const e = estimateForm(sp, { reference, current: currentSeason, horizon: "rest_of_season", recent: simRecent, seasonGames: simSeasonGames });
+    if (e.averages) simForm.push({ player_id: sp.id, averages: e.averages });
+  }
+  const sim: SimPlayer[] = simForm.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
