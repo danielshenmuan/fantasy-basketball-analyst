@@ -281,6 +281,12 @@ export interface Unranked {
   /** For breaks-slot: the required slots no player on the roster could fill after the best-on-paper move. */ empty_slots?: string[];
 }
 
+/**
+ * Issue #187: waiver moves rank by total gain (`delta`), so a no-drop add into an open spot with a bigger gain ranks above a
+ * swap with a smaller one, however much the swap's add contributes beyond its drop. Ties go to the bigger add effect.
+ */
+export const byTotalGain = (a: { delta: number; addDelta: number }, b: { delta: number; addDelta: number }): number => b.delta - a.delta || b.addDelta - a.addDelta;
+
 /** Does `entry` count in the lineup of `roster` (padded with the replacement player like scoreRoster)? Same pick as weeklyTotals. */
 export function entersLineup(roster: Entry[], entry: Entry, env: MoveEnv): boolean {
   const pad = Math.max(0, env.slots - roster.length);
@@ -311,9 +317,10 @@ export function slotsBroken(before: Entry[], after: Entry[], env: MoveEnv): stri
 }
 
 /**
- * Best add for each candidate (with the drop that serves it best), ranked by what the ADDED player contributes beyond
- * the drop itself. A candidate who would not enter the lineup, or whose gain is only the drop, is not ranked: its
- * numbers would be the effect of removing a player, identical for every such candidate.
+ * Best add for each candidate (with the drop that serves it best), ranked by the move's total gain (`delta`: the change
+ * against the roster as it stands; issue #187, Daniel's call). A candidate who would not enter the lineup, or whose gain is
+ * only the drop (what the ADDED player contributes beyond the drop is zero or less), is not ranked: its numbers would be the
+ * effect of removing a player, identical for every such candidate.
  * Rank with a quick pass, then re-score the top few at full length so the reported numbers are steady.
  */
 export function rankWaiverMoves(
@@ -368,7 +375,8 @@ export function rankWaiverMoves(
       if (addGain <= 0) { unranked.push({ add, reason: pick.win > dropOnlyAt(null, weeks, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop }); continue; }
       picks.push({ ...pick, addGain });
     }
-    return picks.sort((a, b) => b.addGain - a.addGain);
+    // Issue #187: by total gain (the baseline is the same for every pick, so the score after the move orders them).
+    return picks.sort((a, b) => b.win - a.win || b.addGain - a.addGain);
   };
   const unranked: Unranked[] = [];
   let kept = candidates;
@@ -378,7 +386,7 @@ export function rankWaiverMoves(
     for (const p of screened.slice(opts.screen.keep)) unranked.push({ add: p.add, reason: "below-top" });
   }
   const picks = measure(kept, quick, unranked);
-  // Rank by what the add contributes, then re-score the best few at full length so the reported numbers are steady.
+  // Rank by total gain, then re-score the best few at full length so the reported numbers are steady.
   const baseline = scoreRoster(roster, env);
   const dropOnlyFull = new Map<number, Score>();
   const moves: Move[] = [];
@@ -392,7 +400,7 @@ export function rankWaiverMoves(
     if (objective(after) - objective(baseline) <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...(pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {}) });
   }
-  moves.sort((a, b) => b.addDelta - a.addDelta);
+  moves.sort(byTotalGain);
   return { baseline, moves, unranked, kept };
 }
 
@@ -432,11 +440,15 @@ export interface TradeResult {
 }
 
 /** What a trade does to one side: remove `give`, add `get`. */
-export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env: MoveEnv): TradeResult {
+/**
+ * `afterEnv` (issue #226): the weeks the roster after the trade plays, when they differ from `env`'s (the user's real schedule
+ * meets the trade partner, whose roster the trade changes too). Default: `env`.
+ */
+export function evaluateTrade(roster: Entry[], give: Entry[], get: Entry[], env: MoveEnv, afterEnv: MoveEnv = env): TradeResult {
   const giveIds = new Set(give.map((p) => p.id));
   const before = scoreRoster(roster, env);
   const next = roster.filter((p) => !giveIds.has(p.id)).concat(get);
-  const after = scoreRoster(next, env);
+  const after = scoreRoster(next, afterEnv);
   const fb = rosterFit(roster, env), fa = rosterFit(next, env);
   const wasDropped = new Set(fb.dropped.map((p) => p.id));
   const dropped = fa.dropped.filter((p) => !wasDropped.has(p.id)).map((p) => p.name), filled = Math.max(0, fa.filled - fb.filled);
@@ -496,8 +508,13 @@ function subsets<T>(xs: T[], max: number): T[][] {
 export function searchTrades(
   mine: Entry[], theirs: Entry[], env: MoveEnv,
   opts: { top?: number; minTheirDelta?: number; minGain?: number; fairCost?: number; quickWeeks?: number; stats?: SearchStats; nearMiss?: number; holdOut?: (get: Entry) => boolean;
-    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number } = {},
+    score?: (s: Score) => number; give?: number[]; get?: number[]; maxPlayers?: number; /** Issue #215: players never offered to you (listed Doubtful). */ skipGet?: Set<number>;
+    /** Issue #226: the other team's weeks (real opponents of theirs), when not `env`'s. */
+    theirEnv?: MoveEnv;
+    /** Issue #226: your weeks after a swap that leaves the other team with `nextTheirs` (used when re-scoring at full length). */
+    afterEnv?: (nextTheirs: Entry[]) => MoveEnv } = {},
 ): Offer[] {
+  const tEnv = opts.theirEnv ?? env;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 2000);
   const minTheirs = opts.minTheirDelta ?? 0;
   const minGain = opts.minGain ?? 0, fairCost = opts.fairCost ?? 0;
@@ -507,7 +524,7 @@ export function searchTrades(
   // Issue #106: an offer gains the user a real amount, and costs the other team nothing, or a little and less than the user gains.
   const gains = (dm: number) => swapGains(dm, minGain);
   const fair = (dm: number, dt: number) => swapFair(dm, dt, minTheirs, fairCost);
-  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, env, quick));
+  const baseMine = mineScore(scoreRoster(mine, env, quick)), baseTheirs = objective(scoreRoster(theirs, tEnv, quick));
   type Found = { gives: Entry[]; gets: Entry[]; dm: number; dt: number };
   const found: Found[] = [];
   const near: Found[] = [];
@@ -522,17 +539,19 @@ export function searchTrades(
     if (gets.some((g) => giveIds.has(g.id) || mine.some((p) => p.id === g.id)) || gives.some((g) => theirs.some((p) => p.id === g.id))) return;
     // Issue #61: players on an injured list count in their rosters' scores but are not offered in the search.
     if (gives.some((p) => p.il) || gets.some((p) => p.il)) return;
+    if (opts.skipGet && gets.some((p) => opts.skipGet!.has(p.id))) return;
     if (giveSet && !gives.some((p) => giveSet.has(p.id))) return;
     if (getSet && !gets.some((p) => getSet.has(p.id))) return;
     pairs++;
     const nextMine = mine.filter((p) => !giveIds.has(p.id)).concat(gets), nextTheirs = theirs.filter((p) => !getIds.has(p.id)).concat(gives);
     if (slotsBroken(mine, nextMine, env).length > 0 || slotsBroken(theirs, nextTheirs, env).length > 0) { slotBlocked++; return; }
-    const dm = mineScore(scoreRoster(nextMine, env, quick)) - baseMine;
+    // Issue #245: the screen scores your side the way the full re-score does (the weeks you meet the partner see their new roster).
+    const dm = mineScore(scoreRoster(nextMine, opts.afterEnv ? opts.afterEnv(nextTheirs) : env, quick)) - baseMine;
     if (gives.length === 1 && gets.length === 1) { note(bestGive, gives[0]!.id, dm); note(bestGet, gets[0]!.id, dm); }
     if (dm <= 0) return;
     helpYou++;
     if (!gains(dm)) { tooSmall++; return; }
-    const dt = objective(scoreRoster(nextTheirs, env, quick)) - baseTheirs;
+    const dt = objective(scoreRoster(nextTheirs, tEnv, quick)) - baseTheirs;
     if (fair(dm, dt)) {
       // Issue #60: a player held out goes apart only when the swap helps both sides; one that costs them is not listed.
       if (!gets.some((g) => opts.holdOut?.(g))) found.push({ gives, gets, dm, dt });
@@ -554,7 +573,9 @@ export function searchTrades(
   found.sort((a, b) => b.dm - a.dm);
   // Re-score twice as many as asked for at full length; keep only those that still gain you enough and stay fair to them, best for you first.
   const top = opts.top ?? 5;
-  const full = (list: Found[]): Offer[] => list.map(({ gives, gets }) => ({ give: gives[0]!, get: gets[0]!, gives, gets, mine: evaluateTrade(mine, gives, gets, env), theirs: evaluateTrade(theirs, gets, gives, env) }));
+  const nextOf = (gives: Entry[], gets: Entry[]) => { const ids = new Set(gets.map((p) => p.id)); return theirs.filter((p) => !ids.has(p.id)).concat(gives); };
+  const full = (list: Found[]): Offer[] => list.map(({ gives, gets }) => ({ give: gives[0]!, get: gets[0]!, gives, gets,
+    mine: evaluateTrade(mine, gives, gets, env, opts.afterEnv ? opts.afterEnv(nextOf(gives, gets)) : env), theirs: evaluateTrade(theirs, gets, gives, tEnv) }));
   const gainOf = (o: Offer) => mineScore(o.mine.after) - mineScore(o.mine.before);
   const holds = (o: Offer) => gains(gainOf(o)) && fair(gainOf(o), o.theirs.delta);
   const kept = full(found.slice(0, top * 2)).filter(holds).sort((a, b) => gainOf(b) - gainOf(a));

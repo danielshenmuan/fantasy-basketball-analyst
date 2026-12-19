@@ -93,6 +93,7 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
 - **Length**: the cards, then the headline (one line), the facts that decide it, the measured moves, and at most 2-3 notes. No closing summary, no recap of the method.
 - **Explain like a fantasy player.** Lead with what decides the week: the categories still in play and how close they are. Say once, in one line, which categories are already decided ("REB and STL are settled: no move changes them"), and never give a number for a category that cannot change. Use `matchup.category_status` (decided, in play or swing) for this; without it (no real opponent), call no category decided.
 - **Category lists show the percentage only.** No column or tag of words beside it ("Yours", "Likely lost", "Toss-up"); the card's bars already show it. "Toss-up" may appear in a sentence for a category near 50%.
+- **Never advise saving an add** (issue #220): adds refresh every week, so an unused add is simply lost. A pickup's only cost is the player dropped (`drop_cost` when shown). Never say "save your add", "hold an add for later" or "wait for a better pickup"; quote the moves the result gives.
 - **One model per answer.** In a daily-lineup league every number comes from the daily section: the week win chance with daily lineups (`daily.baseline_week_win_pct`), its categories (`daily.categories_pct`) and likely final (`daily.likely_final`). Never put the plain weekly `week_win_pct` or `categories` in the same answer.
 - **Notes you may add** (only when they apply, one short line each, the schedule warning always first):
   - The schedule is not final (`schedule_incomplete`): "Some games still TBD: game counts may be low." Say it before any number.
@@ -102,7 +103,8 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
   - Adds: "You've used 1 of 4 adds." Nothing about how the free-agent list was built unless asked.
   - The user's own scenario, as theirs: "with Embiid back Thursday, as you said".
   - An OUT player with no return date: "Counting Embiid as out this week and back next week (no return date)." In a two-week matchup period the engine counts him out for the whole matchup; quote its note: "Embiid: OUT, no return date, counted out for this matchup (through Dec 13)."
+  - An OUT player ESPN gives a return date for (issue #118: Yahoo's API has none, so the data file carries ESPN's injury report and the engine applies it; listed in `espn_return_dates`): always say it is ESPN's date, e.g. "Embiid: OUT, ESPN return date Dec 26." Never call it Yahoo's date or just "expected back".
   - Anything else the skill marks as changing what a number means (rougher numbers on an assumed schedule, a stale data file, a setting the model does not count).
 - **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "I didn't change anything", "entertainment, not betting advice"; which model or method was used, simulation counts, luck, seeds, run-to-run differences, data sources or dates; your own observations about the run. Read-only behaviour is a rule you follow, not something you announce.
 
-If the engine cannot run, say the analysis is unavailable. Do not estimate.
+If the engine cannot run, say the analysis is unavailable. Do not estimate. If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `reading-a-league.md` instead.

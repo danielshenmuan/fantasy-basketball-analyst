@@ -54,7 +54,11 @@ describe("players", () => {
     expect(ref.il_slot_but_healthy).toBe(true);
   });
   test("unknown status codes are questionable", () => {
-    expect(injuryTag({ status: "Q", status_code: "P" })).toBe("GTD");
+    expect(injuryTag({ status: "Q", status_code: "NEWCODE" })).toBe("GTD");
+    // Issue #191: Yahoo's own P / D / OFS codes are kept apart
+    expect(injuryTag({ status: "Q", status_code: "P" })).toBe("PROBABLE");
+    expect(injuryTag({ status: "Q", status_code: "D" })).toBe("DOUBTFUL");
+    expect(injuryTag({ status: "Q", status_code: "OFS" })).toBe("OFS");
     expect(injuryTag({ status: "Q", status_code: "DTD" })).toBe("DTD");
     expect(injuryTag({ status: "O", status_code: "O" })).toBe("OUT");
     expect(injuryTag({ status: "OK", status_code: "" })).toBeUndefined();
@@ -74,7 +78,7 @@ describe("league settings -> league card", () => {
       teams: 12, roster_spots: 13, slots: ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "UTIL", "UTIL"], il_slots: 3,
       il_eligible_statuses: ["OUT", "INJ"], format: "h2h_each_category",
       categories: ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"], lineup_lock: "daily",
-      matchup_periods: [{ start: "2026-11-30", end: "2026-12-13" }], season_end: "2027-03-28",
+      matchup_periods: [{ start: "2026-11-30", end: "2026-12-13" }], season_end: "2027-03-28", season_start: "2026-10-20",
       playoffs: { first_week: "2027-03-08", teams: 6 }, trade_review: "league_vote",
     });
     expect(l.card).toMatchObject({ starters: 10, bench_spots: 3, weekly_add_limit: 4, trade_deadline: "2027-02-20", playoffs: { start_week: 20, weeks: 3 } });

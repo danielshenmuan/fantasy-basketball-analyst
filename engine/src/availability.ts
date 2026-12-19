@@ -100,6 +100,8 @@ export function availabilityFromHost(
 ): { av?: Availability; flag?: string } {
   const t = (tag ?? "").trim().toUpperCase();
   if (t === "GTD" || t === "DTD" || t === "Q" || t === "QUESTIONABLE" || t === "DAY-TO-DAY") return { flag: `${t}: counted as playing (status as read from the league page)` };
+  if (t === "PROBABLE") return { flag: "Probable: counted as playing (status as read from the league page)" };
+  if (t === "DOUBTFUL") return { flag: "Doubtful (Yahoo): counted as playing here; this week's matchup counts him at 0% (issue #215)" };
   if (outForSeason(tag) && !returnDate) return { av: { outFrom: asOf, returnDate: null }, flag: "out for the season: counted out for every week left" };
   if (t !== "OUT" && t !== "O" && t !== "INJ" && t !== "IL" && !returnDate) return {};
   if (returnDate) return { av: { outFrom: asOf, returnDate, ...(ramp ? { ramp } : {}) } };

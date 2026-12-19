@@ -115,16 +115,16 @@ describe("moves are ranked by expected categories won", () => {
       const sum = Object.values(m.categories_delta!).reduce((a, b) => a + b, 0);
       expect(Math.abs(sum - m.delta_categories!)).toBeLessThan(0.06);
     }
-    const eff = we.moves.map((m) => m.add_effect_categories!);
-    expect([...eff].sort((a, b) => b - a)).toEqual(eff);
+    const total = we.moves.map((m) => m.delta_categories!); // issue #187: ranked by total gain
+    expect([...total].sort((a, b) => b - a)).toEqual(total);
     expect(we.best_use_of_adds!.delta_categories).toBeGreaterThan(0);
     expect(we.assumptions.join(" ")).toContain("expected categories won");
   });
   test("waiver (one win): no category-count fields, ranked by week win chance", () => {
     expect(wo.baseline_expected_categories).toBeUndefined();
     for (const m of wo.moves) expect(m.delta_categories).toBeUndefined();
-    const eff = wo.moves.map((m) => m.add_effect_points);
-    expect([...eff].sort((a, b) => b - a)).toEqual(eff);
+    const total = wo.moves.map((m) => m.delta_points); // issue #187: ranked by total gain
+    expect([...total].sort((a, b) => b - a)).toEqual(total);
   });
   test("trade (each-category): before, after and change in expected categories, per category", () => {
     const t = analyze({ league: EACH, roster, trade: { weeks: 600, lineup_slots: 10, horizon: "weeks", horizon_weeks: 1, give: [roster[0]!], get: [opponent[0]!], other_roster: opponent } }, snapshot).trade!;

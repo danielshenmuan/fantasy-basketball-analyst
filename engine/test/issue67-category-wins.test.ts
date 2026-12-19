@@ -20,17 +20,19 @@ const ORDER = ["FG%", "FT%", "3PM", "PTS", "REB", "AST", "STL", "BLK", "TO"];
 describe("issue #67: trade card in an each-category league", () => {
   const card = buildTradeCard(trade(), { categoryOrder: ORDER, points: false, daily: false, each: true, nearWeeks: 2 });
   const html = renderTradeCard(card);
-  test("a change of 0.09 a week over 18 matchups is +1.6 category wins", () => {
-    expect(card.headline!.category_wins).toBe(1.62);
-    expect(html).toContain("+1.6 category wins");
-    expect(html).toContain("Rest of season (18 matchups)");
+  // Issue #225: the rest-of-season headline is per week (the average matchup), no longer summed over the 18 matchups.
+  test("a change of 0.09 a week over the rest of the season shows +0.09 category wins per week", () => {
+    expect(card.headline!.category_wins).toBe(0.09);
+    expect(card.headline!.matchups).toBe(18);
+    expect(html).toContain("+0.09 category wins");
+    expect(html).toContain("Per week, rest of season");
     expect(html).toContain("3.33 → 3.42 categories a week");
   });
-  test("the next matchups and the other team in category wins", () => {
+  test("the next matchups (summed over them) and the other team per week in category wins", () => {
     expect(html).toContain("Next 2 matchups");
     expect(html).toContain("+0.04");
-    expect(card.other_team!.category_wins).toBe(-0.54);
-    expect(html).toContain("Other team <b>−0.5</b>");
+    expect(card.other_team!.category_wins).toBe(-0.03);
+    expect(html).toContain("Other team <b>−0.03 category wins</b>");
   });
   test("category rows are whole points of win chance that add up to the weekly change ×100", () => {
     const rows = card.categories!;

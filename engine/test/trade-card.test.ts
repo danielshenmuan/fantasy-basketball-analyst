@@ -1,3 +1,4 @@
+import { shortDate } from "../src/availability";
 import { describe, expect, test } from "bun:test";
 import { analyzeLeague, buildTradeCard, renderTradeCard, CATEGORIES, type AnalyzeInput, type Snapshot, type TradeCard } from "../src";
 import type { TradeOutput } from "../src/analyze";
@@ -24,11 +25,11 @@ describe("trade card: nine categories", () => {
   test("header: you give / you get, format pill, no roster-size line in a weekly league", () => {
     expect(c.kind).toBe("trade");
     expect(c.mode).toBe("evaluate");
-    expect(c.header).toEqual({ format: "9 categories", give: [ref(starters[0]!).name], get: [ref(lateBench[3]!).name] });
+    expect(c.header).toEqual({ format: "9 categories", give: [ref(starters[0]!).name], get: [ref(lateBench[3]!).name], against: "Against typical opponents (league rosters not read)" });
   });
   test("headline is the rest-of-season change with before and after; the next weeks beside it", () => {
     expect(o.horizon).toBe("rest_of_season");
-    expect(c.headline).toEqual({ label: "rest of season", delta_points: o.you!.delta_points, before_pct: o.you!.before_week_win_pct, after_pct: o.you!.after_week_win_pct });
+    expect(c.headline).toEqual({ label: `per week, ${shortDate(o.horizon_span!.start)} - ${shortDate(o.horizon_span!.end)}`, delta_points: o.you!.delta_points, before_pct: o.you!.before_week_win_pct, after_pct: o.you!.after_week_win_pct });
     const n = o.next_weeks!.you!;
     expect(c.next).toEqual({ label: "next 2 weeks", delta_points: n.delta_points, before_pct: n.before_week_win_pct, after_pct: n.after_week_win_pct });
     expect(c.other_team).toEqual({ delta_points: o.other_team!.delta_points });
@@ -123,7 +124,7 @@ describe("trade card: offer search", () => {
       // Issue #106: an offer that lowers the other team's carries their change.
       expect(x).toEqual({ give: e.give, get: e.get, delta_points: e.you.delta_points, next_delta_points: e.next_weeks!.you.delta_points, ...(e.other_team.delta_points < 0 ? { other_delta_points: e.other_team.delta_points } : {}) });
     });
-    expect(c.offer_labels).toEqual({ headline: "rest of season", next: "next 2 weeks" });
+    expect(c.offer_labels).toEqual({ headline: `per week, ${shortDate(o.horizon_span!.start)} - ${shortDate(o.horizon_span!.end)}`, next: "next 2 weeks" });
   }, 60000);
   test("rendered as a compact list", () => {
     const html = renderTradeCard(c);

@@ -16,7 +16,7 @@ import { liveBaseline, liveMoveInput, thisMatchupOf, type LiveWaiver, type ThisM
 import { afterMatchup, costsMoreThanItGains, dropGuard, weeksAfter, DROP_COST_WEEKS, type DropCost, type DropGuard } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
-import { estimateForm, formNote, lowConfidenceNote, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
+import { estimateForm, formNote, lowConfidenceNote, rookieRuleFor, seasonGamesOf, splitsFor, type Horizon, type PlayerBasis } from "./recent";
 import { evaluateTrade, rankForcedDrops, rankWaiverMoves, scoreRoster, searchTrades, type SearchStats, type Entry, type MoveEnv, type Score, type TradeResult, type WeekEnv } from "./moves";
 import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
@@ -24,11 +24,12 @@ import {
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
+import { espnReturnLine, withEspnReturnDates } from "./espn-return";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
 import { buildDailyStreamingCard, buildWaiverStreamingCard } from "./card-streaming";
-import { looker, vetoNote, type TradeReview, type VetoNote } from "./veto";
+import { looker, tradeMarket, vetoNote, type Market, type TradeReview, type VetoNote } from "./veto";
 import { applyLeagueRank, buildMatchupCard, buildTeamCheckCard, buildTradeCard, whatIfLine, type TradeCardContext } from "./card";
 import { teamPuntLine, teamPuntView } from "./teampunt";
 import { leagueRank } from "./leaguerank";
@@ -41,6 +42,7 @@ import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from 
 import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
+import { doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable, withoutDoubtful } from "./pool";
 import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
 import { luckScale, type EachCategory } from "./matchup";
 import { categoryScores, eachOut, eachWording, formatOf, r2, type EachCategoryOut, type ScoringFormat } from "./eachcat";
@@ -103,6 +105,11 @@ export interface AnalyzeInput {
      * it; without it the rest of the season runs to the NBA regular season's end.
      */
     season_end?: string;
+    /**
+     * Issue #212: the league's first day (YYYY-MM-DD; Yahoo's start_date). Rookies count as last season's average player through
+     * fantasy week 2; without it only the fade from that average applies.
+     */
+    season_start?: string;
     /** Issue #83: the league's playoffs as the league card reads them: the first playoff week (a Monday) and the teams in them. */
     playoffs?: { first_week?: string; teams?: number };
     categories?: string[];
@@ -214,6 +221,12 @@ export interface WaiverInput extends MoveCommon {
    * a deep pool; the others are listed as not ranked. Default: every candidate in full.
    */
   screen_to?: number;
+  /**
+   * Issue #222: the calculator's time, in milliseconds, before the optional parts are skipped so the answer arrives before the host
+   * stops waiting: the best group of adds and this matchup's number for each move, in that order of what is cut first. The ranked
+   * moves are always measured in full. What was skipped is listed in `waiver.partial`. Default: no limit.
+   */
+  time_budget_ms?: number;
 }
 export interface TradeInput extends MoveCommon {
   /** Roto: the other team in the trade, by its name in league.standings. */
@@ -223,6 +236,14 @@ export interface TradeInput extends MoveCommon {
   get?: PlayerRef[];
   /** The other team's roster: needed to search offers and to score their side. */
   other_roster?: PlayerRef[];
+  /**
+   * Issue #226: every other team's roster in the league, the trade partner's included (`partner: true`). With them the trade is
+   * judged against the real teams, not simulated typical opponents: your side against `schedule`'s opponent each week (the
+   * average of these teams in a week it leaves out), the other team's side against the average of the teams other than theirs.
+   */
+  league_rosters?: { team: string; partner?: boolean; roster: PlayerRef[] }[];
+  /** Issue #226: your remaining regular-season matchups: the Monday each starts and the opponent's team name as in `league_rosters`. */
+  schedule?: { week_start: string; opponent: string }[];
   /**
    * Search offers with `other_roster` that help you without hurting them. Issue #120: with `give` and/or `get`, every offer gives
    * at least one of `give` (sell a named player) and gets at least one of `get`; with a stated `punt`, offers are chosen and ranked
@@ -256,7 +277,7 @@ export interface WaiverOutput {
   baseline_week_win_pct: number;
   /** Each-category leagues (issue #51): expected categories won a week as it stands (the moves are ranked by its change). */
   baseline_expected_categories?: number;
-  /** Ranked by what the added player contributes beyond the drop (`add_effect_points`; each-category leagues: `add_effect_categories`). Every move here enters the lineup. */
+  /** Ranked by total gain (`delta_points`; each-category leagues: `delta_categories`), issue #187. Every move here enters the lineup and its add contributes something beyond the drop. */
   moves: ({
     /** `drop` is null when an open roster spot or injured-list slot means nobody has to go. */
     add: string; drop: string | null; week_win_pct: number;
@@ -276,6 +297,8 @@ export interface WaiverOutput {
     add_basis?: PlayerBasis;
     /** Not given for points leagues (no categories): see `expected_week_points_delta`. */
     categories_delta_points?: MoveCategoryDelta;
+    /** Issue #218: each category's chance to win before → after (whole percent), over the same weeks. */
+    categories_pct?: Record<string, [number, number]>;
     /** Points leagues only: change in expected fantasy points for the week against the roster as it stands. */
     expected_week_points_delta?: number;
     /** When you stated a punt: this move's week win chance and change with the punted categories counted as lost, and the change in each category not punted. */
@@ -284,6 +307,8 @@ export interface WaiverOutput {
     each_punt_fit?: { kept: number; expected_categories: number; delta_categories: number };
     /** Issue #68: this matchup on the live model, the streaming plan's number for the same move (live score, real opponent, games from as_of). */
     this_matchup?: ThisMatchup;
+    /** Issue #215: the added player is listed Questionable (or a game-time decision): the risk, in one line. */
+    risk?: string;
   } & Partial<EachMoveFields>)[];
   /** When you stated a punt: the categories, and the week win chance as it stands with them counted as lost every week. Moves are still ranked on the overall numbers. */
   punt_fit?: { punted: string[]; baseline_week_win_pct: number };
@@ -319,9 +344,13 @@ export interface WaiverOutput {
   players_basis?: Record<string, PlayerBasis>;
   /** With `candidate_lists` (issue #48): how the pool was built (sorts read, names read, dropped, simulated). For the JSON only. */
   pool?: PoolInfo;
+  /** Issue #215: free agents left out because the league page lists them Doubtful (never suggested). */
+  doubtful_skipped?: string[];
+  /** Issue #222: optional parts skipped to answer within the time budget, one line each. */
+  partial?: string[];
 }
 /**
- * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
+ * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `delta_categories` (issue #187); `delta_categories`
  * is the change in expected categories won a week; `categories_delta` is each category's part of it (win chance plus tie value x
  * tie chance), and they add up to `delta_categories`.
  */
@@ -343,7 +372,7 @@ export interface NotRanked {
   /** Plain-words sentence to relay, including the model limit. */
   explanation: string;
 }
-export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
+export interface TradeSide { before_week_win_pct: number; after_week_win_pct: number; delta_points: number; /** Not given for points leagues (there are no categories): see `expected_week_points_delta`. */ categories_delta_points?: MoveCategoryDelta; /** Issue #218: each category's chance to win before → after, whole percent. */ categories_pct?: Record<string, [number, number]>; /** Points leagues only: change in expected fantasy points for the week. */ expected_week_points_delta?: number; /** Required slots nobody can fill after the trade. Not recommended when this is not empty. */ empty_slots?: string[]; /** Your side only, when you stated a punt: the same numbers with the punted categories counted as lost every week. */ punt_fit?: PuntFit;
   /** Daily-lock leagues: what the roster-size rule does because of the trade. `dropped`: players left off for being past the roster spots (lowest-valued first out); `filled`: open roster spots, each valued as a streaming spot (issue #72). Absent when it does nothing. */
   roster_rule?: { dropped: string[]; filled: number };
   /** Issue #81, daily-lock leagues: injured-list players back during the horizon (`back`), and the players who then sit (`sit`, lowest-valued first; `over` of them). Until each return day the bench and any open spot play. */
@@ -364,8 +393,13 @@ export interface TradeOutput {
   /** What the headline numbers cover (issue #39): the rest of the regular season, or the next `horizon_weeks`. */
   horizon: "rest_of_season" | "next_weeks";
   weeks_used: string[];
-  /** Issue #83: matchups of the rest-of-season headline in the fantasy playoffs (with `league.playoffs.first_week`). */
-  playoff_weeks?: number;
+  /** Issue #225: first and last day of the rest-of-season headline: from the next week (the week under way is left out) to the end of the regular season (fantasy playoffs left out). */
+  horizon_span?: { start: string; end: string };
+  /**
+   * Issue #226: who the trade is judged against. "schedule": your real opponent each week from your league's schedule;
+   * "league_average": the average of the league's other teams; "typical": simulated typical opponents (no league rosters sent).
+   */
+  opponents: "schedule" | "league_average" | "typical";
   /** With the rest-of-season headline: the same trade over the next `horizon_weeks` only. */
   next_weeks?: { weeks_used: string[]; you?: TradeSide; other_team?: TradeSide };
   games_source: "schedule" | "assumed";
@@ -374,10 +408,12 @@ export interface TradeOutput {
   injury_notes: string[];
   you?: TradeSide;
   other_team?: TradeSide;
-  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote;
+  offers?: { give: string; get: string; you: TradeSide; other_team: TradeSide; /** Rest-of-season headline only: the next weeks' numbers. */ next_weeks?: { you: TradeSide; other_team: TradeSide }; /** Issue #50: how the offer may look to the league. Never changes which offers are listed or their order. */ veto_note?: VetoNote; /** Issue #227: Yahoo ownership of the offer's players and which side the other owner may favour. */ market?: Market;
     /** Issue #52: the offer moves a player tagged OUT with no return date. The same offer scored with him out a month. */ if_out_a_month?: { players: string[]; you: TradeSide; other_team: TradeSide };
     /** Issue #60: the player you get is low confidence: "Name: 1 game this season (13 min): value is mostly last season's". Only with `include_low_confidence`. */
-    low_confidence?: string[] }[];
+    low_confidence?: string[];
+    /** Issue #215: a player you get is listed Questionable (or a game-time decision): the risk, one line each. */
+    risk?: string[] }[];
   /** Search (issue #52): how many one-for-one swaps were scored, and why the list is as long as it is. Plain words, to relay. */
   explain?: string;
   /**
@@ -409,6 +445,11 @@ export interface TradeOutput {
   card?: import("./card").TradeCard;
   /** Evaluate (issue #50): present when the two sides look lopsided by rank and percent rostered. Information only: no number depends on it. */
   veto_note?: VetoNote;
+  /**
+   * Evaluate (issue #227): each traded player's Yahoo % rostered and rank beside this model's rank, and which side the other
+   * owner may favour by ownership. Whether they would accept leans on this, not on this model's numbers; it changes no number.
+   */
+  market?: Market;
   /** Evaluate (issue #69): players received OUT or IL whose new team's injured-list slots are full: each is counted in an active roster spot. */
   il_full?: { you?: string[]; other_team?: string[] };
   /** Evaluate (issue #60): players you would get whose value rests mostly on last season, each "Name: why". */
@@ -562,7 +603,7 @@ export interface PlayerGames {
 export interface PercentileBasis {
   /** What the team is compared with: simulated drafts of a league the same size, not the user's real league. */
   benchmark: string;
-  /** Players summed: your best lineup of active players. */
+  /** Players summed: every active player, bench included (issue #209). */
   counted_players: number;
   counted: string;
   /** Players on IL: left out of every percentile. */
@@ -572,16 +613,16 @@ export interface PercentileBasis {
   /** One plain sentence to say before quoting any percentile. */
   say: string;
   /**
-   * Issue #64: daily-lock leagues. The team check uses weekly lineups, so a bench player counts 0 though he starts on nights a
-   * starter has no game: it does not measure one player's value (adding or dropping him). Say it whenever the check is used for that.
+   * Issue #64: daily-lock leagues. Since issue #209 every active player counts in the percentiles, with no daily starter limit:
+   * it does not measure one player's value (adding or dropping him). Say it whenever the check is used for that.
    */
   daily_lineups_note?: string;
 }
 /** Issue #64: the team check in a daily-lock league. */
-export const TEAM_CHECK_DAILY_NOTE = "Weekly lineups: bench players count 0 here, though in your daily-lineup league they start on nights a starter has no game. This check does not measure one player's value; the waiver and trade tools score that with daily lineups.";
+export const TEAM_CHECK_DAILY_NOTE = "Every active player counts here, bench included, as if each plays all his games; the daily limit on starters is not applied to these percentiles. This check does not measure one player's value; the waiver and trade tools score that with daily lineups.";
 export function percentileBasis(o: { teams: number; leagues: number; counted: number; il: string[]; bench?: string[]; week: boolean; daily?: boolean }): PercentileBasis {
   const benchmark = `teams from ${o.leagues} simulated ${o.teams}-team snake drafts (a benchmark of a league the same size, not a rank in your league)`;
-  const counted = `your best ${o.counted} active players (the lineup that counts)${o.week ? ", with this week's games" : ""}`;
+  const counted = `all ${o.counted} of your active players, bench included${o.week ? ", with this week's games" : ""}`;
   const left = [
     ...(o.il.length ? [`${o.il.join(", ")} (IL)`] : []),
     ...(o.bench?.length ? [`${o.bench.join(", ")} (bench)`] : []),
@@ -602,7 +643,12 @@ export interface NameResult {
   closest?: { id: number; name: string; latest_season: string }[];
 }
 
-export interface AnalyzeOutput extends TeamAssessment {
+/** Issue #210: with the leaguemates' rosters read, the simulated-draft fields (`categories`, `ranking`, `percentile_basis`) are left out. */
+export interface AnalyzeOutput extends Omit<TeamAssessment, "categories"> {
+  /** Season strength per category against simulated drafts. Absent when `league_rank.source` is "leaguemates" (issue #210). */
+  categories?: TeamAssessment["categories"];
+  /** Issue #118: players given ESPN's published return date (Yahoo gives none). Say "ESPN return date" with each. */
+  espn_return_dates?: import("./espn-return").EspnReturn[];
   /** `source` "bundled": the download failed and the copy bundled with the plugin was used (issue #75). */
   snapshot: { generated_at: string; reference_season: string; source?: "bundled" };
   /** Issue #75: the data is more than two days older than `as_of` (or today) during the season. Every card says so. */
@@ -613,10 +659,10 @@ export interface AnalyzeOutput extends TeamAssessment {
   names: NameResult[];
   /** Players left out because their name was not found or could be more than one player. Mention these first, ahead of any number. */
   warnings: string[];
-  /** Plain list for the agent to speak from: strongest to weakest by percentile. */
-  ranking: { category: Category; band: Band; percentile: number }[];
-  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. */
-  percentile_basis: PercentileBasis;
+  /** Plain list for the agent to speak from: strongest to weakest by percentile. Absent with leaguemates (issue #210). */
+  ranking?: { category: Category; band: Band; percentile: number }[];
+  /** What every percentile here is measured against (issue #34). Say `say` before quoting any percentile. Absent with leaguemates (issue #210). */
+  percentile_basis?: PercentileBasis;
   matchup?: MatchupOutput;
   waiver?: WaiverOutput;
   trade?: TradeOutput;
@@ -635,6 +681,8 @@ function check(input: AnalyzeInput): void {
   if (!Number.isInteger(roster_spots) || roster_spots < 5 || roster_spots > 20) throw new Error("league.roster_spots must be a whole number from 5 to 20 (active slots, not IL)");
   if (!Array.isArray(input.roster) || input.roster.length === 0) throw new Error("roster must list at least one player");
   if (input.roster.length > 40) throw new Error("roster has more than 40 players");
+  const ss = input.league.season_start;
+  if (ss !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(ss)) throw new Error("league.season_start must be a date (YYYY-MM-DD): the league's first day");
 }
 
 /**
@@ -655,15 +703,21 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   // ANA-11: a request with `draft` is draft help (no roster needed); its output is DraftHelpOutput.
   if ((inputIn as { draft?: unknown }).draft) return draftHelp(inputIn as unknown as DraftInput, snapshotIn) as never;
   // Issue #79: give / get / add / drop as a name or {name}, everywhere.
-  const input = leagueEnd(normalizeMoves(inputIn));
-  check(input);
+  const normalized = leagueEnd(normalizeMoves(inputIn));
+  check(normalized);
+  // Issue #118: out with no date -> ESPN's published return date when ESPN has one (Yahoo gives none). Said on every output.
+  const espn = withEspnReturnDates(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const input = espn.input;
+  const espnLine = espnReturnLine(espn.used, snapshotIn);
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
+    if (espnLine) r.assumptions.unshift(espnLine);
     const over = overfull(input);
     if (over) r.warnings.unshift(`WARNING: ${overLine(over)}`);
     r.team_card = buildTeamCheckCard(r, input.team_name);
     if (over) r.team_card.notes = r.team_card.notes.map((n) => n.replace(/^WARNING: /, ""));
     r.standings_card = buildRotoStandingsCard(r);
+    if (espnLine) r.team_card.notes.push(espnLine);
     if (input.as_of) markStale(r, snapshotIn, input.as_of);
     return r;
   }
@@ -681,6 +735,20 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
       : `The matchup period ${po.over.ended.start} to ${po.over.ended.end} is over, so ${po.over.showing!.start} to ${po.over.showing!.end} is shown, against typical opponents: the opponent read was the ended period's. Read the new opponent from the league page to compare with them.`);
   }
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
+  if (espnLine) {
+    out.assumptions.unshift(espnLine);
+    out.espn_return_dates = espn.used;
+    if (out.matchup) {
+      out.matchup.assumptions.unshift(espnLine);
+      const dates = new Map(espn.used.map((u) => [u.name.toLowerCase(), u.return_date]));
+      for (const r of [...out.matchup.rosters.you, ...(out.matchup.rosters.opponent ?? [])]) {
+        const d = dates.get(r.name.toLowerCase());
+        if (d && !r.note) r.note = `OUT: ESPN return date ${shortDate(d)}`;
+      }
+      out.matchup.card.notes = [...(out.matchup.card.notes ?? []), espnLine];
+      if (out.matchup.lineup_card) out.matchup.lineup_card.notes = [...out.matchup.lineup_card.notes, espnLine];
+    }
+  }
   if (fmt.note) out.warnings.unshift(`WARNING: ${fmt.note}`);
   // Issue #82: more active players than roster spots: one line first on the team check and the matchup cards.
   const over = overfull(input);
@@ -733,10 +801,39 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
     out.team_card.rows = out.team_card.rows.filter((r) => kept.has(r.name));
     out.team_card.notes.push(teamPuntLine(out.punt_view));
   }
+  // Issue #210: the leaguemates were read, so the team check compares only with them: the simulated-draft percentiles and the
+  // week against typical opponents are left out of the output (the card already shows the leaguemate ranks).
+  if (out.league_rank?.source === "leaguemates") leaguematesOnly(out as unknown as Record<string, unknown>);
+  // Issue #212: rookies counted as last season's average player, named with the day it ends.
+  const rookies = ("players" in out && Array.isArray(out.players) ? out.players as { name: string; basis?: PlayerBasis }[] : []).filter((p) => p.basis?.rookie?.counted_as === "average");
+  if (rookies.length) out.team_card.notes.push(`Rookie${rookies.length === 1 ? "" : "s"} counted as last season's average player until ${shortDate(rookies[0]!.basis!.rookie!.until!)}: ${rookies.map((p) => p.name).join(", ")}.`);
+  if (espnLine) out.team_card.notes.push(espnLine);
   if (overText) out.team_card.notes = out.team_card.notes.map((n) => (n === `WARNING: ${overText}` ? overText : n));
   // Issue #75: old data, on the output and every card. Without `as_of` the CLI checks against today.
   if (input.as_of) markStale(out, snapshotIn, input.as_of);
   return out;
+}
+
+/** Assumptions that describe only the simulated-draft comparison (assess.ts, the punt line), dropped with leaguemates (issue #210). */
+const SIMULATED_ONLY = /^(Benchmark: |Bands by percentile|Season-long strength|Daily lineup limits are not modelled|FG% and FT% are ranked by the team's rate|Your stated punt )/;
+
+/**
+ * Issue #210: with the leaguemates' rosters read, every comparison is with the real teams in the league (`league_rank`). The
+ * simulated-draft fields (`categories`, `ranking`, `percentile_basis`), the weekly simulation against typical opponents
+ * (`matchup`) and the punt view's percentiles go; the player notes and the assumptions stop mentioning percentiles.
+ */
+function leaguematesOnly(out: Record<string, unknown>): void {
+  delete out.categories; delete out.ranking; delete out.percentile_basis; delete out.matchup;
+  const lr = out.league_rank as import("./leaguerank").LeagueRank;
+  const pv = out.punt_view as import("./teampunt").TeamPuntView | undefined;
+  if (pv) { delete pv.ranking; delete pv.week; }
+  const assumptions = (out.assumptions as string[]).filter((a) => !SIMULATED_ONLY.test(a));
+  if (pv) assumptions.push(`Your stated punt (${pv.punted.join(", ")}): \`punt_view.league\` counts the team over the ${pv.kept.length} kept categories only, against your leaguemates; the overall numbers count every category. This is your stated strategy, not a finding.`);
+  assumptions.push(lr.say);
+  out.assumptions = assumptions;
+  for (const p of (out.players as { status: string; note: string }[] | undefined) ?? []) {
+    p.note = p.note.replace("On IL: not in the percentiles; the league rank counts him", "On IL: the league rank counts him");
+  }
 }
 
 /** Rest of season and playoffs: each week's win chance from the weekly simulation, then the season played out (outlook.ts). */
@@ -884,17 +981,19 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
       shots: { fgm: a.fgm ?? a.fga * a.fg_pct, fga: a.fga, ftm: a.ftm ?? a.fta * a.ft_pct, fta: a.fta },
     };
   });
-  const lineupSlots = lineupSetting(input, input.matchup?.lineup_slots ?? input.waiver?.lineup_slots ?? input.trade?.lineup_slots).slots;
-  const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots });
+  // Issue #209: the simulated teams count every roster spot, the same way the user's whole active roster is counted.
+  const benchmark = simulateBenchmark(sim, { teams, rosterSpots: roster_spots }, { leagues: input.leagues ?? 500, seed: input.seed ?? 1, lineupSlots: roster_spots });
 
   const names: NameResult[] = [];
   const seasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  // Issue #212: your rookies count as last season's average player for 2 fantasy weeks, then fade into their own games.
+  const rookie = rookieRuleFor(snapshot.players, reference, asOfOf(input, snapshot), input.league.season_start);
   const roster: RosterPlayer[] = input.roster.map((r) => {
     const m = resolvePlayer(r.name, snapshot.players);
     const status = r.status === "IL" ? "IL" : undefined;
     if (m.status === "matched") {
       names.push({ input: r.name, status: "matched", matched: m.player.name });
-      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames });
+      const estimate = estimateForm(m.player, { reference, current: currentSeason, horizon: "rest_of_season", recent: splitsFor(snapshot.recent, currentSeason), seasonGames, rookie });
       return { name: m.player.name, status, history: historyOf(m.player), estimate };
     }
     names.push(unmatchedName(r.name, m));
@@ -923,7 +1022,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     percentile_basis: percentileBasis({
       teams, leagues: benchmark.leagues, counted: result.players.filter((p) => p.counted).length, week: false,
       il: result.players.filter((p) => p.status === "IL").map((p) => p.name),
-      bench: result.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name), daily: input.league.lineup_lock === "daily",
+      daily: input.league.lineup_lock === "daily",
     }),
     warnings: [...leftOutWarnings([names, matchup?.names, waiver?.names, trade?.names]), ...(matchup?.so_far_notes ?? []).map((n) => `WARNING: ${n}`)],
     ...(matchup ? { matchup } : {}),
@@ -1015,6 +1114,26 @@ export const untilSeasonEnd = <T extends { start: string }>(input: AnalyzeInput,
   const e = seasonEndOf(input);
   return e ? list.filter((w) => w.start <= e) : list;
 };
+
+/**
+ * Issue #225: trades count the regular season only. With `league.playoffs.first_week`, weeks or matchup periods from it on are
+ * left out (Daniel, Dec 18). Waivers and outlooks keep their own horizons (`input.trade` absent there).
+ */
+export const beforePlayoffs = <T extends { start: string }>(input: AnalyzeInput, list: T[]): T[] => {
+  const pf = input.trade ? input.league.playoffs?.first_week : undefined;
+  return pf ? list.filter((w) => w.start < pf) : list;
+};
+
+/**
+ * Issue #225: trades are valued per week from the next matchup period after `as_of`: the period under way and past ones are
+ * left out. The snapshot moves to the day after the period holding `as_of`, and `as_of` is pinned so injury windows still count
+ * from today.
+ */
+export function tradeStart(input: AnalyzeInput, snapshot: Snapshot): { input: AnalyzeInput; snapshot: Snapshot } {
+  const asOf = asOfOf(input, snapshot);
+  const period = periodAt(mondayOf(asOf), checkPeriods(input.league.matchup_periods, "league.matchup_periods"));
+  return { input: { ...input, as_of: asOf }, snapshot: afterMatchup(snapshot, period.end) };
+}
 
 /**
  * The matchup period at `weekStartIn` (issue #43): an ordinary week, or a longer period from `matchup.period_end` or
@@ -1400,9 +1519,101 @@ export interface MoveSetup {
   assumptions: string[];
   /** Issue #56: the last day of the first matchup period (its first and last day) when it is longer than a week (an OUT tag with no date is out through it). */
   firstPeriod?: { start: string; end: string };
+  /** Issue #226: trades with the league's real rosters. */
+  real?: RealSetup;
 }
 
-export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomplete: boolean; note: string; /** Issue #83: matchups of the horizon in the fantasy playoffs (from `league.playoffs.first_week`). */ playoffWeeks?: number }
+/** Issue #226: a trade judged against the league's real teams. */
+export interface RealSetup {
+  /** "schedule": your side faces the opponent on your schedule each week; "league_average": the average of the other teams. */
+  basis: "schedule" | "league_average";
+  /** The other team's weeks (near-term and rest of season): against the average of the teams other than theirs. */
+  partnerEnv: MoveEnv; partnerSeason?: MoveEnv;
+  /** Your weeks after the trade, when your schedule meets the trade partner (their roster changes too). */
+  after?: (nextTheirs: Entry[]) => { env: MoveEnv; season?: MoveEnv };
+}
+type Mk = (start: string | null, games: Record<string, number> | null, p?: { end: string; weeks: number }, rosters?: Entry[][]) => WeekEnv;
+
+/**
+ * Issue #226: the league's real teams for a trade (`trade.league_rosters`), or undefined without them. Rosters are read as they
+ * are today; players on an injured-list slot count for nothing. The partner is the team flagged `partner`, else the one sharing
+ * the most players with `trade.other_roster`.
+ */
+export function realTeams(input: AnalyzeInput, snapshot: Snapshot, estimated: Map<number, Entry>): { teams: Map<string, Entry[]>; partner?: string; schedule: Map<string, string>; mine: Entry[] } | undefined {
+  const t = input.trade, lr = t?.league_rosters;
+  if (!t || !lr?.length) return undefined;
+  const teams = new Map(lr.map((x) => [x.team, resolveList(x.roster, snapshot, estimated, [])]));
+  let partner = lr.find((x) => x.partner)?.team;
+  if (!partner && t.other_roster?.length) {
+    const ids = new Set(resolveList(t.other_roster, snapshot, estimated, []).map((p) => p.id));
+    const best = [...teams].map(([n, r]) => [n, r.filter((p) => ids.has(p.id)).length] as const).sort((a, b) => b[1] - a[1])[0];
+    if (best && best[1] > 0) partner = best[0];
+  }
+  const schedule = new Map<string, string>();
+  for (const w of t.schedule ?? []) {
+    if (!teams.has(w.opponent)) throw new Error(`trade.schedule names "${w.opponent}", which is not a team in trade.league_rosters`);
+    schedule.set(w.week_start, w.opponent);
+  }
+  return { teams, ...(partner ? { partner } : {}), schedule, mine: resolveList(input.roster, snapshot, estimated, []) };
+}
+
+/**
+ * Issue #226: the weeks of a trade against real teams. `mk` builds a week against the given rosters. Your weeks: the opponent on
+ * your schedule, else every other team. The other team's: every team but theirs, yours included (rosters as they are today).
+ */
+export function realWeeks(input: AnalyzeInput, snapshot: Snapshot, estimated: Map<number, Entry>, mk: Mk): { you: Mk; real: ReturnType<typeof realTeams>; them: Mk; meta: Map<string, { games: Record<string, number> | null; p?: { end: string; weeks: number } }> } | undefined {
+  const real = realTeams(input, snapshot, estimated);
+  if (!real) return undefined;
+  const all = [...real.teams.values()];
+  const others = [...real.teams].filter(([n]) => n !== real.partner).map(([, r]) => r).concat([real.mine]);
+  const meta = new Map<string, { games: Record<string, number> | null; p?: { end: string; weeks: number } }>();
+  const you: Mk = (s, g, p) => {
+    if (s) meta.set(s, { games: g, ...(p ? { p } : {}) });
+    const o = s ? real.schedule.get(s) : undefined;
+    return mk(s, g, p, o ? [real.teams.get(o)!] : all);
+  };
+  return { you, them: (s, g, p) => mk(s, g, p, others), real, meta };
+}
+
+/** Issue #226: the real-opponent part of a trade's move setup, from the weeks already built with `realWeeks(...).you`. */
+export function realSetup(input: AnalyzeInput, snapshot: Snapshot, rw: NonNullable<ReturnType<typeof realWeeks>>, mk: Mk, env: MoveEnv, season: SeasonSetup | undefined, scheduled: PeriodWeek[]): RealSetup {
+  const real = rw.real!;
+  const partnerEnv: MoveEnv = { ...env, weeks: scheduled.length > 0 ? scheduled.map((w) => rw.them(w.start, w.games, w)) : [rw.them(null, null)] };
+  const partnerSeason = season ? seasonSetup(input, snapshot, partnerEnv, rw.them)?.env : undefined;
+  const meets = new Set([...real.schedule].filter(([, o]) => o === real.partner).map(([w]) => w));
+  // Issue #245: the partner's roster after the trade, read the same way as the roster your weeks meet before it (players on an
+  // injured-list slot count for nothing, rosters as they are today). The caller's roster reads injured-list players as back, so
+  // using it as is made the partner stronger in that week whatever the trade, and every swap looked worse at full length.
+  const base = real.partner ? real.teams.get(real.partner) ?? [] : [];
+  const baseIds = new Set(base.map((p) => p.id));
+  const mineById = new Map(real.mine.map((p) => [p.id, p]));
+  const aligned = (next: Entry[]): Entry[] => {
+    const ids = new Set(next.map((p) => p.id));
+    return base.filter((p) => ids.has(p.id)).concat(next.flatMap((p) => (baseIds.has(p.id) || !mineById.has(p.id) ? [] : [mineById.get(p.id)!])));
+  };
+  const swap = (e: MoveEnv, next: Entry[]): MoveEnv => ({ ...e, weeks: e.weeks.map((w) => {
+    if (!w.start || !meets.has(w.start)) return w;
+    const m = rw.meta.get(w.start);
+    return m ? mk(w.start, m.games, m.p, [aligned(next)]) : w;
+  }) });
+  return {
+    // "schedule" only when a week counted meets a scheduled opponent.
+    basis: (season ? season.weeksUsed : env.weeks.map((w) => w.start ?? "")).some((w) => real.schedule.has(w)) ? "schedule" : "league_average", partnerEnv, ...(partnerSeason ? { partnerSeason } : {}),
+    ...(meets.size > 0 ? { after: (next: Entry[]) => ({ env: swap(env, next), ...(season ? { season: swap(season.env, next) } : {}) }) } : {}),
+  };
+}
+
+/** Issue #226: the assumption line for a trade against real teams (replaces the typical-opponents one). */
+export function realOpponentsNote(rw: NonNullable<ReturnType<typeof realWeeks>>, weeksUsed: string[]): string {
+  const real = rw.real!, n = real.teams.size;
+  const met = weeksUsed.filter((w) => real.schedule.has(w)).length;
+  return (met > 0
+    ? `Your side is judged against your real opponent each week from your league's schedule (${met} of ${weeksUsed.length} week(s)${met < weeksUsed.length ? "; the rest against the average of the league's other " + n + " teams" : ""}).`
+    : `Your side is judged against the average of the league's other ${n} teams (${real.schedule.size ? "the remaining schedule sent meets none of these weeks" : "no remaining schedule was sent"}).`) +
+    ` The other team's side against the average of every team but theirs, yours included. Every roster as it is today (players on an injured-list slot count for nothing; no other trades, adds or drops modelled); in a week you face the trade partner, they have their roster after the trade.`;
+}
+
+export interface SeasonSetup { env: MoveEnv; weeksUsed: string[]; scheduleIncomplete: boolean; note: string; /** Issue #225: first and last day the headline covers (from the next week to the end of the regular season). */ span: { start: string; end: string } }
 
 /**
  * Trades are scored over the rest of the regular season (issue #39) when the data has a day-by-day schedule: every week from
@@ -1417,16 +1628,19 @@ export function seasonSetup(
   if (!input.trade || input.trade.horizon === "weeks") return undefined;
   const first = mondayOf(snapshot.generated_at);
   // Issue #83: never past the fantasy season's last day.
-  const list = untilSeasonEnd(input, movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list);
+  // Issue #225: regular season only (playoff weeks left out).
+  const list = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, seasonWeeks(snapshot, movePeriods(input, [], first).first), first).list));
   if (list.length === 0) return undefined;
   const end = seasonEndOf(input);
+  const pf = input.league.playoffs?.first_week;
   // Issue #66: say so when the schedule stops before the regular season does, and never let the headline cover fewer matchups
   // than `next_weeks` (the headline is then the next weeks).
   const short = list.length < near.weeks.length;
-  const seasonLeft = Math.max(1, Math.round((Date.parse(mondayOf(end ?? regularSeasonEnd(snapshot)) + "T00:00:00Z") - Date.parse(list[0]!.start + "T00:00:00Z")) / (7 * 86400000)) + 1);
+  const lastWeek = pf ? addDays(mondayOf(pf), -7) : mondayOf(end ?? regularSeasonEnd(snapshot));
+  const seasonLeft = Math.max(1, Math.round((Date.parse(lastWeek + "T00:00:00Z") - Date.parse(list[0]!.start + "T00:00:00Z")) / (7 * 86400000)) + 1);
   const scored = short ? near.weeks.reduce((a, w) => a + (w.periodWeeks ?? 1), 0) : Math.round(list.reduce((a, w) => a + (w.weeks ?? 1), 0));
   if (scored < seasonLeft) assumptions?.unshift(`WARNING: Only ${scored} of ${seasonLeft} weeks scored: schedule missing after ${shortDate(scheduleEnd(snapshot))}.`);
-  if (!end) assumptions?.push(`Rest of season counted to the NBA season end, ${shortDate(regularSeasonEnd(snapshot))}.`);
+  if (!end && !pf) assumptions?.push(`Rest of season counted to the NBA season end, ${shortDate(regularSeasonEnd(snapshot))}.`);
   if (short) return undefined;
   const sims = Math.max(300, Math.ceil((near.simWeeks * near.weeks.length) / list.length));
   // The search's quick screening pass gets the near-term screening budget spread the same way.
@@ -1435,11 +1649,10 @@ export function seasonSetup(
   const tbd = list.filter((w) => (w.tbd_slots ?? 0) > 0);
   const merged = list.filter((w) => w.weeks !== 1);
   const note = (merged.length ? `Matchup periods longer than a week (${merged.map((w) => `${w.start} to ${w.end}`).join(", ")}) count as one matchup each, with all their games and the luck scaled for their length. ` : "") +
-    `Headline numbers are the average week win chance over the ${list.length} week(s) left in the ${end ? `fantasy season, to ${shortDate(end)}` : "NBA regular season"} (weeks of ${list[0]!.start} to ${list[list.length - 1]!.start}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` +
+    `Headline numbers are per week: the average week win chance over the ${list.length} matchup(s) of the ${pf ? "fantasy regular season" : end ? "fantasy season" : "NBA regular season"} left from the next week, ${shortDate(list[0]!.start)} to ${shortDate(list[list.length - 1]!.end)} (the week under way is left out${pf ? `, and so are the fantasy playoffs from ${shortDate(pf)}` : ""}), each week with its real games from the day-by-day schedule; ${sims} simulated weeks each with a fixed seed. ` +
     `\`next_weeks\` gives the same for the next ${near.weeks.length} week(s) only.` +
     (tbd.length ? ` WARNING: ${tbd.length} of those weeks still have "TBD" game slots, so some teams' game counts may be too low.` : "");
-  const pf = input.league.playoffs?.first_week;
-  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note, ...(pf ? { playoffWeeks: list.filter((w) => w.start >= pf).length } : {}) };
+  return { env: { ...near, weeks, simWeeks: sims, quickWeeks }, weeksUsed: list.map((w) => w.start), scheduleIncomplete: tbd.length > 0, note, span: { start: list[0]!.start, end: list[list.length - 1]!.end } };
 }
 
 /**
@@ -1452,7 +1665,7 @@ export function horizonWording(assumptions: string[], season: SeasonSetup | unde
   const m = i >= 0 ? /^Averaged over (\d+) week\(s\) starting (\S+), counting/.exec(assumptions[i]!) : null;
   if (!m) return;
   const w = season.weeksUsed;
-  assumptions[i] = `Two horizons, each counting every player's real games from the NBA schedule: the headline numbers cover the rest of the regular season (${w.length} week(s), weeks of ${w[0]} to ${w[w.length - 1]}); \`next_weeks\` covers the next ${m[1]} week(s) starting ${m[2]}.`;
+  assumptions[i] = `Two horizons, each counting every player's real games from the NBA schedule: the headline numbers are per week over the rest of the regular season (${w.length} matchup(s), ${shortDate(season.span.start)} to ${shortDate(season.span.end)}); \`next_weeks\` covers the next ${m[1]} week(s) starting ${m[2]}.`;
 }
 
 /**
@@ -1478,6 +1691,29 @@ export function openSpotValue(input: AnalyzeInput, snapshot: Snapshot, pool: Ent
   };
 }
 
+/**
+ * Issue #213 (Daniel's decision): with the leaguemates' rosters read (`league_rosters`), moves are scored against those real
+ * teams, not simulated drafts. Each roster's players as valued here; players in an IL slot or out for the season are left out.
+ * Undefined without at least one roster with a matched player.
+ */
+export function leaguemateRosters(input: AnalyzeInput, estimated: Map<number, Entry>, snapshot: Snapshot): Entry[][] | undefined {
+  const out: Entry[][] = [];
+  for (const t of input.league_rosters ?? []) {
+    const r: Entry[] = [];
+    for (const p of t.roster) {
+      if (p.status === "IL" || (outForSeason(p.injury) && !p.return_date)) continue;
+      const h = resolvePlayer(p.name, snapshot.players);
+      const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
+      if (e) r.push(e);
+    }
+    if (r.length) out.push(r);
+  }
+  return out.length ? out : undefined;
+}
+/** Issue #213: the opponents sentence of the move assumptions. */
+export const opponentsText = (real: number | undefined, typical: string) =>
+  real ? `against your ${real} leaguemates' real rosters (each week's opponent one of them, equally likely; positions ignored for them)` : `against typical opponents (${typical})`;
+
 /** The weeks, schedule, typical opponents and replacement player shared by the waiver and trade tools. */
 export function moveSetup(
   input: AnalyzeInput, common: { lineup_slots?: number; horizon_weeks?: number; weeks?: number },
@@ -1493,26 +1729,30 @@ export function moveSetup(
   const replacement = pool[teams * roster_spots - 1]!;
   const { trade: openSpot, waiver: waiverSpot } = openSpotValue(input, snapshot, pool, estimated);
 
-  const scheduled = untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list).slice(0, horizon);
+  const scheduled = beforePlayoffs(input, untilSeasonEnd(input, movePeriods(input, scheduleWeeks(snapshot), mondayOf(snapshot.generated_at)).list)).slice(0, horizon);
   const assumptions: string[] = [formNote(basisHorizon, splitsFor(snapshot.recent, currentSeason))];
   const seed = input.seed ?? 1;
   const useDaily = dailyMoves(input, snapshot, scheduled, assumptions);
+  const real = leaguemateRosters(input, estimated, snapshot);
   // `p`: a matchup period longer than a week (issue #43): its last day and length, for the days, games and luck.
-  const mk = (start: string | null, games: Record<string, number> | null, p?: { end: string; weeks: number }): WeekEnv => {
+  // Issue #226: `rosters`: real teams to play against, instead of typical opponents from simulated drafts.
+  const mk: Mk = (start, games, p, rosters) => {
     const long = p && p.weeks !== 1 ? p : undefined;
     const gamesFor = (team?: string) => (games && team ? (games[team] ?? 0) : DEFAULT_WEEK_GAMES);
     const gamesOf = (e: Entry) => (e.avail && start && games ? gamesWithAvailability(snapshot, e.team, start, gamesFor(e.team), e.avail, long?.end).games : gamesFor(e.team));
     const daily = useDaily ? moveDays(snapshot, start, gamesFor, long ? Math.round(long.weeks * 7) : 7) : undefined;
-    return { start, gamesFor, gamesOf, ...(long ? { periodWeeks: long.weeks } : {}), opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}) }), ...(daily ? { daily } : {}) };
+    return { start, gamesFor, gamesOf, ...(long ? { periodWeeks: long.weeks } : {}), opponents: typicalOpponents(pool, { teams, rosterSpots: roster_spots }, slots, gamesFor, { leagues: 150, seed, ...(daily ? { daily: opponentDays(daily) } : {}), ...(rosters ?? real ? { rosters: rosters ?? real } : {}) }), ...(daily ? { daily } : {}) };
   };
-  const weeks = scheduled.length > 0 ? scheduled.map((w) => mk(w.start, w.games, w)) : [mk(null, null)];
+  const rw = realWeeks(input, snapshot, estimated, mk);
+  const mkYou: Mk = rw ? rw.you : mk;
+  const weeks = scheduled.length > 0 ? scheduled.map((w) => mkYou(w.start, w.games, w)) : [mkYou(null, null)];
   const gamesSource = scheduled.length > 0 ? "schedule" : "assumed";
   for (const w of scheduled) if (w.tbd_slots) assumptions.push(`WARNING: ${w.tbd_slots} game slot(s) in the ${w.weeks !== 1 ? `matchup period ${w.start} to ${w.end}` : `week of ${w.start}`} are still "TBD" in the NBA schedule, so some teams' game counts may be too low.${w.weeks !== 1 ? " They are counted for nobody: no player gets a game for them." : ""}`);
   assumptions.push(
     gamesSource === "schedule"
       ? `Averaged over ${weeks.length} week(s) starting ${weeks[0]!.start}, counting each player's real games from the NBA schedule.`
       : `No schedule in the data, so every player gets an average week of ${DEFAULT_WEEK_GAMES} games.`,
-    `Each score is a weekly win chance against typical opponents (${weeks[0]!.opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them), ${simWeeks} simulated weeks with a fixed seed. ` +
+    `Each score is a weekly win chance ${rw ? "against real teams (below)" : opponentsText(real?.length, `${weeks[0]!.opponents.length} teams from simulated ${teams}-team drafts, positions ignored for them`)}, ${simWeeks} simulated weeks with a fixed seed. ` +
       `A move is scored by re-running the same weeks with the roster changed, so the difference is the move's effect. Injuries, rest days and lineup moves during the week are not modelled (except an injury status read from the league page, below). An empty lineup spot is filled by a replacement-level player.` +
       (slotList ? ` Your lineup uses the league's slots (${slotList.join(" ")}); each week the best-fitting lineup is used.` : ""),
   );
@@ -1520,9 +1760,13 @@ export function moveSetup(
   if (useDaily) dailyWording(assumptions, slots, slotList);
   const each = formatOf(input.league).each;
   const env: MoveEnv = { slots, ...(slotList ? { slotList } : {}), weeks, simWeeks, seed, replacement, ...(useDaily ? { rosterSpots: roster_spots } : {}), ...(each ? { eachCategory: each } : {}) };
-  const season = seasonSetup(input, snapshot, env, mk, assumptions);
+  const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
-  return { env, openSpot, waiverSpot, ...(season ? { season } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
+  const realSt = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
+  // The daily line's "Typical opponents are fielded the same way" is about simulated teams: here they are the real ones.
+  if (rw) for (let i = 0; i < assumptions.length; i++) assumptions[i] = assumptions[i]!.replace("Typical opponents are fielded the same way (positions ignored for them).", "The opponents' rosters are fielded the same way (positions ignored for them).");
+  if (rw) assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((w) => w.start ?? "")));
+  return { env, openSpot, waiverSpot, ...(season ? { season } : {}), ...(realSt ? { real: realSt } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }
 
 /**
@@ -1570,6 +1814,8 @@ export function resolveList(
           // A player listed twice (the other roster and the trade's get list) is noted once.
           if (h.flag && !ctx.notes.includes(`${hit.player.name}: ${h.flag}`)) ctx.notes.push(`${hit.player.name}: ${h.flag}`);
         }
+        // Issue #197: a Yahoo-doubtful player is halved in this week's matchup only (sideutil.ts). Here (trades, waivers, the outlook, the
+        // team check) the roster is valued for the rest of the season, and doubtful usually means one game: he counts as he normally does.
         out.push(positions || avail || il ? { ...e, ...(positions ? { positions } : {}), ...(avail ? { avail } : {}), ...(il ? { il: true } : {}) } : e);
       }
     } else names.push(unmatchedName(r.name + suffix, hit));
@@ -1596,10 +1842,15 @@ export const eachPuntFit = (b: Score, a: Score, punted: string[]): EachPuntFit =
   const x = keptScore(b, punted), y = keptScore(a, punted);
   return { punted, kept, before_expected_categories: r2(x), after_expected_categories: r2(y), delta_categories: r2(y - x) };
 };
+/** Issue #218: each category's chance to win before → after, whole percent (the card shows these, not a bare change). */
+const catPct = (b: Score, a: Score): { categories_pct?: Record<string, [number, number]> } => {
+  const k = Object.keys(a.categories ?? {}).filter((c) => b.categories?.[c] !== undefined);
+  return k.length ? { categories_pct: Object.fromEntries(k.map((c) => [c, [Math.round(b.categories[c]! * 100), Math.round(a.categories[c]! * 100)] as [number, number]])) } : {};
+};
 const side = (b: Score, a: Score, delta: number, cd: Record<string, number>, empty: string[] = [], pointsDelta?: number, punted?: string[]): TradeSide => ({
   before_week_win_pct: Math.round(b.weekWin * 100), after_week_win_pct: Math.round(a.weekWin * 100), delta_points: pct1(a.each ? a.weekWin - b.weekWin : delta),
   ...(a.each && b.each ? { before_expected_categories: r2(b.each.score), after_expected_categories: r2(a.each.score), delta_categories: r2(delta), categories_delta: eachCatDelta(a, b, a.each.tieValue) } : {}),
-  ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd) }),
+  ...(pointsDelta !== undefined ? { expected_week_points_delta: Math.round(pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(cd), ...catPct(b, a) }),
   ...(empty.length ? { empty_slots: empty } : {}),
   ...(punted && a.each && b.each ? { each_punt_fit: eachPuntFit(b, a, punted) } : {}),
   ...(punted && b.puntWeekWin !== undefined && a.puntWeekWin !== undefined ? {
@@ -1655,7 +1906,7 @@ function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, c
  * schedule). `score` re-runs that matchup with one move as the only streaming option.
  */
 export function liveWaiverOf(input: AnalyzeInput, m: { so_far_counted: boolean; daily?: DailyOutput; week_start: string | null; matchup_period?: { end: string } }, score: LiveWaiver["score"]): LiveWaiver | undefined {
-  const base = liveBaseline(m.daily);
+  const base = liveBaseline(m.daily, input.matchup?.opponent_name);
   if (!m.so_far_counted || !base || !m.week_start || input.league.lineup_lock === "weekly") return undefined;
   return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score };
 }
@@ -1795,7 +2046,18 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     });
     candList = built.candidates;
     poolInfo = built.info;
-    if (candList.length === 0) throw new Error("waiver.candidate_lists left no candidate (all tagged Out, excluded or without games)");
+    if (candList.length === 0) throw new Error("waiver.candidate_lists left no candidate (all tagged Out, Doubtful, excluded or without games)");
+  }
+  // Issue #215: a Doubtful player is never suggested; a Questionable one only with the risk stated.
+  const dq = withoutDoubtful(candList);
+  candList = dq.kept;
+  const doubtfulSkipped = [...new Set([...(poolInfo?.doubtful ?? []), ...dq.doubtful])];
+  if (candList.length === 0) throw new Error(`waiver: no candidate left to suggest (${doubtfulSkipNote(doubtfulSkipped)})`);
+  const riskById = new Map<number, string>();
+  for (const c of candList) {
+    if (!c.injury || !taggedQuestionable(c.injury)) continue;
+    const h = resolvePlayer(c.name, snapshot.players);
+    if (h.status === "matched") riskById.set(h.player.id, c.injury);
   }
   const cands = resolveList(candList, snapshot, st.estimated, names, " (available)", ctx).filter((p) => !mine.has(p.id) && !avail.exclude.has(p.id))
     .map((p) => (avail.doubtful.has(p.id) ? scaleEntry(p, DOUBTFUL_SHARE) : p));
@@ -1832,6 +2094,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     if (gone.size) roster = roster.filter((p) => !gone.has(p.id));
     extra.unshift(`WARNING: ${forced.line} Cheapest drop: ${forced.dropped.join(", ") || "none found"}. Every move below is scored on the roster after that drop.`);
   }
+  // Issue #222: past the time budget, the optional parts are skipped and listed in `partial`.
+  const t0 = performance.now();
+  const budget = typeof w.time_budget_ms === "number" && w.time_budget_ms >= 0 ? w.time_budget_ms : undefined;
+  const overBudget = () => budget !== undefined && performance.now() - t0 > budget;
+  const partial: string[] = [];
   const screen = w.screen_to !== undefined && Number.isInteger(w.screen_to) && w.screen_to > 0 ? { keep: w.screen_to, weeks: SCREEN_WEEKS } : undefined;
   const { baseline: base, moves, unranked, kept } = rankWaiverMoves(roster, cands, env, { top: w.top ?? 8, ...(screen ? { screen } : {}) });
   const winPct = (x: number) => Math.round(x * 100);
@@ -1845,9 +2112,21 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const w0 = st.env.weeks[0]!;
   const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse: WaiverOutput["best_use_of_adds"];
-  if (w.adds_left !== undefined) {
+  // Issue #68: this matchup's number for each ranked move, from the live streaming model (never blended with the horizon's).
+  // Issue #222: worked out before the group of adds, moves in rank order; past the budget the rest go without it.
+  const liveScores: (ThisMatchup | undefined)[] = [];
+  if (live) {
+    for (let i = 0; i < moves.length; i++) {
+      if (overBudget()) { partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name))); break; }
+      const e = moves[i]!.add;
+      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
+    }
+  }
+  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
+    partial.push(PARTIAL_GROUP);
+  } else if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
-    if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week. The ranked moves below can wait for next week." };
+    if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week, so no pickup can be made this matchup." };
     else {
       // Greedy, measured: apply the best move, re-rank the rest against the changed roster, repeat. The combined roster is re-simulated at the end.
       // With a screen, the group is chosen among the best screened candidates.
@@ -1920,8 +2199,9 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
           categories_delta: eachCatDelta(m.after, base, m.after.each.tieValue),
         }
         : { delta_points: pct1(m.delta), drop_only_points: pct1(m.dropOnlyDelta), add_effect_points: pct1(m.addDelta) }),
-      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.add.basis ? { add_basis: m.add.basis } : {}), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta) }),
+      add_confidence: m.add.confidence ?? "none", add_games_basis: Math.round(m.add.effectiveGames ?? 0), add_games: gamesFirst(m.add), ...(m.add.basis ? { add_basis: m.add.basis } : {}), ...(m.pointsDelta !== undefined ? { expected_week_points_delta: Math.round(m.pointsDelta * 10) / 10 } : { categories_delta_points: catDelta(m.categoryDelta), ...catPct(base, m.after) }),
       ...(eachPuntOf(m.after) ? { each_punt_fit: eachPuntOf(m.after)! } : {}),
+      ...(riskById.has(m.add.id) ? { risk: questionableRisk(m.add.name, riskById.get(m.add.id)!) } : {}),
       ...(punted && puntOf(m.after) ? { punt_fit: { ...puntOf(m.after)!, categories_delta_points: unpunted(catDelta(m.categoryDelta), punted) } } : {}),
     })),
     ...(punted && base.puntWeekWin !== undefined ? { punt_fit: { punted, baseline_week_win_pct: winPct(base.puntWeekWin) } } : {}),
@@ -1931,22 +2211,25 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     not_ranked: unranked.map((u) => explainUnranked(u, roster, st.env.slots, st.env.weeks.some((w) => w.daily))),
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
-    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}),
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
     out.this_matchup_baseline = live.baseline;
     for (let i = 0; i < out.moves.length; i++) {
-      const e = moves[i]!.add;
-      const t = live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, out.moves[i]!.drop);
+      const t = liveScores[i];
       if (t) out.moves[i]!.this_matchup = t;
     }
-    if (w.rank_by === "this_matchup") {
+    // Issue #216 (Daniel's decision): pickups are judged on this matchup only, so live moves are ranked by it unless the user
+    // asked for the weeks after ("horizon"). A move the time budget left without it goes last.
+    if ((w.rank_by ?? "this_matchup") === "this_matchup") {
       const key = (m: WaiverOutput["moves"][number]) => (m.this_matchup ? (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) : -Infinity);
       out.moves.sort((a, b) => key(b) - key(a));
     }
     out.assumptions.unshift(LIVE_WAIVER_NOTE);
   }
+  if (partial.length) out.partial = partial;
   if (each) {
     out.assumptions = out.assumptions.map(eachWording);
     for (const n of out.not_ranked) n.explanation = eachWording(n.explanation);
@@ -1976,6 +2259,8 @@ export function checkTradeSides(give: { id: number; name: string }[], get: { id:
 }
 
 const withVeto = (v?: VetoNote) => (v ? { veto_note: v } : {});
+/** Issue #227: only with Yahoo ownership for every player (otherwise nothing to say about how the owner sees them). */
+const withMarket = (m?: Market) => (m?.leans ? { market: m } : {});
 
 /** Issue #52: how far a near-miss may lower the other team's week win chance, in points. */
 export const NEAR_MISS_POINTS = 2;
@@ -2003,24 +2288,26 @@ const isLowConfidence = (e: Entry) => e.basis?.few_games === true;
  * Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. Issue #106: with
  * `each`, in expected categories won; the swaps that gain too little, and the offers that cost the other team a little.
  */
-export function searchExplain(s: SearchStats, listed: number, top: number, each = false, packages = false): string {
+export function searchExplain(s: SearchStats, listed: number, top: number, each = false, packages = false, size = packages ? 2 : 1): string {
   const one = (k: number) => k === 1;
   const win = each ? "expected categories won" : "week win chance";
   const amount = (pts: number, cats: number) => (each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`);
   const parts = [`${s.pairs} ${packages ? "" : "one-for-one "}swap${one(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
   const small = s.tooSmall ?? 0, cost = s.costThem ?? 0;
+  // Issue #245: plain words. "Leaves the other team at least as well off" (it does not lower their number), and the near-fair
+  // swaps "cost them a little, less than they gain you"; never "every one lowers the other team's, and 18 lower it by less".
+  const asWell = (n: number) => (one(n) ? "leaves the other team at least as well off" : "leave the other team at least as well off");
   const both = `${s.helpBoth < top && s.helpBoth + cost < top ? "only " : ""}${s.helpBoth}`;
-  const lower = cost ? `, and ${cost} lower${one(cost) ? "s" : ""} it by less than ${one(cost) ? "it raises" : "they raise"} yours (by at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
-  // PR 111 review: "none" rather than "only 0" when every swap lowers the other team's.
-  const noneBoth = (n: number) => (s.helpBoth === 0 ? (one(n) ? "it lowers the other team's" : "every one lowers the other team's") : `${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`);
+  const lower = cost ? `${s.helpBoth === 0 ? ", but" : ", and"} ${cost} ${s.helpBoth === 0 ? "" : "more "}cost${one(cost) ? "s" : ""} them a little, less than ${one(cost) ? "it gains" : "they gain"} you (at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
+  const noneBoth = (n: number) => (s.helpBoth === 0 ? (cost ? `none ${asWell(1)}` : one(n) ? "it leaves the other team worse off" : "every one leaves the other team worse off") : `${both} ${asWell(s.helpBoth)}`);
   if (s.helpYou === 0) parts.push(`None raises your ${win}.`);
   else if (small) {
     const rest = s.helpYou - small;
     parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${small === s.helpYou ? (one(small) ? "it does" : "all do") : `${small} of ${one(s.helpYou) ? "it" : "those"} do${one(small) ? "es" : ""}`} so by less than ${amount(MIN_GAIN_POINTS, MIN_GAIN_CATEGORIES)}, too little to propose.`);
     if (rest > 0) parts.push(`Of the other ${rest}, ${noneBoth(rest)}${lower}.`);
-  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`}${lower}.`);
-  if (s.held < s.rescored) parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
-  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${asWell(s.helpBoth)}`}${lower}.`);
+  if (s.held < s.rescored) parts.push(`A closer check with more simulated weeks keeps ${s.held} of the best ${s.rescored}.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no ${size > 1 ? `swap of up to ${size} players a side` : "one-for-one swap"} with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
   const h = s.heldOut?.length ?? 0;
@@ -2029,7 +2316,9 @@ export function searchExplain(s: SearchStats, listed: number, top: number, each 
 }
 
 function runTrade(input: AnalyzeInput, snapshot: Snapshot, reference: string, currentSeason: string, baseline: ReturnType<typeof buildBaseline>): TradeOutput {
-  return tradeWith(input, snapshot, moveSetup(input, input.trade!, snapshot, reference, currentSeason, baseline, "rest_of_season"));
+  // Issue #225: from the next week on.
+  const t = tradeStart(input, snapshot);
+  return tradeWith(t.input, t.snapshot, moveSetup(t.input, input.trade!, t.snapshot, reference, currentSeason, baseline, "rest_of_season"));
 }
 
 /**
@@ -2056,6 +2345,9 @@ const FORCED_OPTIONS = 5;
 const SCREEN_WEEKS = 600;
 /** Issue #173: with a screen, the group of adds is chosen among the best this many screened candidates (each step re-ranks them). */
 const GROUP_FROM = 12;
+/** Issue #222: the lines for what the time budget skipped. */
+export const PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+export const partialMatchup = (adds: string[]) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 /** Issue #72: the waiver assumptions with a real open spot valued at the top-5 free-agent average. */
@@ -2099,9 +2391,24 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   // Issue #72: an open roster spot on either side is valued as a streaming spot.
   const nearEnv = { ...st.env, ...extra, replacement: st.openSpot };
   const env = st.season ? { ...st.season.env, ...extra, replacement: st.openSpot } : nearEnv;
+  // Issue #226: with the league's real rosters the other team plays the average of the teams other than theirs, and your weeks
+  // against the trade partner use their roster after the trade.
+  const real = st.real;
+  const theirNear = real ? { ...real.partnerEnv, ...extra, replacement: st.openSpot } : nearEnv;
+  const theirEnv = real ? (st.season && real.partnerSeason ? { ...real.partnerSeason, ...extra, replacement: st.openSpot } : theirNear) : env;
+  const afterOf = (nextTheirs: Entry[], near: boolean): MoveEnv => {
+    const a = real?.after?.(nextTheirs);
+    if (!a) return near ? nearEnv : env;
+    return near || !st.season || !a.season ? { ...a.env, ...extra, replacement: st.openSpot } : { ...a.season, ...extra, replacement: st.openSpot };
+  };
+  const theirsAfter = (theirRoster: Entry[], gets: Entry[], gives: Entry[]) => { const ids = new Set(gets.map((p) => p.id)); return theirRoster.filter((p) => !ids.has(p.id)).concat(gives); };
+  /** Your side of a trade (issue #226: the weeks after it see the partner's new roster). */
+  const youSide = (m: Entry[], gives: Entry[], gets: Entry[], th: Entry[], near = false) => evaluateTrade(m, gives, gets, near ? nearEnv : env, afterOf(theirsAfter(th, gets, gives), near));
+  /** The other team's side. */
+  const themSide = (th: Entry[], gets: Entry[], gives: Entry[], near = false) => evaluateTrade(th, gets, gives, near ? theirNear : theirEnv);
   const slotNote = slotMode ? [checkSlots ? "Trades that would leave a required lineup slot with nobody eligible are not recommended." : `WARNING: no positions were given for ${noPos.slice(0, 6).join(", ")}${noPos.length > 6 ? ", ..." : ""}, so they only fill UTIL and the check for empty required slots is OFF.`] : [];
   const base = {
-    horizon: st.season ? "rest_of_season" as const : "next_weeks" as const, ...(st.season?.playoffWeeks !== undefined ? { playoff_weeks: st.season.playoffWeeks } : {}),
+    horizon: st.season ? "rest_of_season" as const : "next_weeks" as const, ...(st.season ? { horizon_span: st.season.span } : {}), opponents: real ? real.basis : "typical" as const,
     weeks_used: st.season ? st.season.weeksUsed : st.weeksUsed, games_source: st.gamesSource,
     schedule_incomplete: st.season ? st.season.scheduleIncomplete : st.scheduleIncomplete, injury_notes: notes, names,
   };
@@ -2128,38 +2435,63 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
       return ids;
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
-    const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    let maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    // Issue #215: a player the league page lists Doubtful is never suggested (unless the user asked for him by name); a
+    // Questionable one only with the risk stated.
+    const injuryOf = new Map<number, string>();
+    for (const r of t.other_roster ?? []) {
+      if (typeof r === "string" || !r.injury) continue;
+      const h = resolvePlayer(r.name, snapshot.players);
+      if (h.status === "matched") injuryOf.set(h.player.id, r.injury);
+    }
+    const skipGet = new Set(theirs.filter((p) => taggedDoubtful(injuryOf.get(p.id)) && !getIds?.includes(p.id)).map((p) => p.id));
+    const doubtfulNote = skipGet.size ? [doubtfulSkipNote(theirs.filter((p) => skipGet.has(p.id)).map((p) => p.name))] : [];
+    const riskOf = (gets: Entry[]) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)!));
     // Issue #120: a stated punt is the user's own measure, so it chooses and ranks the offers; the overall change stays beside it.
     const puntScore = eachPunt ? (x: Score) => keptScore(x, eachPunt) : punted ? (x: Score) => x.puntWeekWin ?? x.weekWin : undefined;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
-      ...(puntScore ? { score: puntScore } : {}), ...(giveIds ? { give: giveIds } : {}), ...(getIds ? { get: getIds } : {}), maxPlayers,
-      top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+    const runSearch = (mp: number, into: SearchStats) => searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+      ...(puntScore ? { score: puntScore } : {}), ...(giveIds ? { give: giveIds } : {}), ...(getIds ? { get: getIds } : {}), maxPlayers: mp,
+      top, stats: into, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+      ...(real ? { theirEnv, afterEnv: (next: Entry[]) => afterOf(next, false) } : {}),
       // Issue #106: an offer gains you a real amount; one that costs them a little, and less than it gains you, is an offer too.
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100, fairCost: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+      ...(skipGet.size ? { skipGet } : {}),
       ...(t.include_low_confidence ? {} : { holdOut: isLowConfidence }) });
+    let offers = runSearch(maxPlayers, stats);
+    // ANA-245 follow-up: with no size asked for, a partner with no one-for-one offer is searched again with two-player packages,
+    // so "no trade helps both sides" is said only when swaps of up to two players a side were tried too.
+    let widened = false;
+    if (offers.length === 0 && t.max_players === undefined) {
+      const wide = {} as SearchStats;
+      const more = runSearch(2, wide);
+      widened = true; maxPlayers = 2; offers = more;
+      Object.assign(stats, wide);
+    }
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
       mode: "search", ...base,
       offers: offers.map((o) => {
-        const nm = st.season ? evaluateTrade(mine, o.gives, o.gets, nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, o.gets, o.gives, nearEnv) : undefined;
+        const nm = st.season ? youSide(mine, o.gives, o.gets, theirs, true) : undefined, nt = st.season ? themSide(theirs, o.gets, o.gives, true) : undefined;
         return {
           give: nameList(o.gives), get: nameList(o.gets),
           you: sideOf(o.mine, punted ?? eachPunt),
           other_team: sideOf(o.theirs),
           ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted ?? eachPunt), other_team: sideOf(nt) } } : {}),
           ...withVeto(vetoNote(o.gives.map(look), o.gets.map(look), input.league.trade_review)),
+          ...withMarket(tradeMarket(o.gives.map(look), o.gets.map(look))),
           ...(() => {
             const outs = [...o.gives, ...o.gets].filter(assumedBack);
             if (!outs.length) return {};
             const L = outAMonth(outs, monthBack);
-            return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(evaluateTrade(L(mine), L(o.gives), L(o.gets), env), punted ?? eachPunt), other_team: sideOf(evaluateTrade(L(theirs), L(o.gets), L(o.gives), env)) } };
+            return { if_out_a_month: { players: outs.map((p) => p.name), you: sideOf(youSide(L(mine), L(o.gives), L(o.gets), L(theirs)), punted ?? eachPunt), other_team: sideOf(themSide(L(theirs), L(o.gets), L(o.gives))) } };
           })(),
           ...(lowConfidence(o.gets).length ? { low_confidence: lowConfidence(o.gets) } : {}),
+          ...(riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}),
         };
       }),
-      explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
-      assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, each
+      explain: `${widened ? "No one-for-one swap helps both sides, so swaps of up to 2 players a side were tried too. " : ""}${searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1, maxPlayers)}`,
+      assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, ...doubtfulNote, each
         ? `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your expected categories won by at least ${MIN_GAIN_CATEGORIES} a week, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_CATEGORIES} a week; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`
         : `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your weekly win chance by at least ${MIN_GAIN_POINTS} point, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_POINTS} points; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`, ...(punted ? [puntNote(punted)] : []),
         ...(puntScore ? [`Issue #120: with your stated punt (${(eachPunt ?? punted)!.join(", ")}), offers are chosen and ranked by ${eachPunt ? "expected categories won over your kept categories" : "your week win chance with the punted categories counted as lost"} (\`${eachPunt ? "each_punt_fit" : "punt_fit"}\`); the overall change (every category) stays beside it.`] : []),
@@ -2167,7 +2499,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
         ...(maxPlayers > 1 ? [`Packages (up to ${maxPlayers} players a side) are built from the best few players of each side in the one-for-one pass${giveIds || getIds ? " and every player asked for" : ""}, so not every package is tried. When you get more players than you give, you will need to drop someone: that drop is not chosen or counted here.`] : [])],
     };
     const listApart = (o: (typeof stats.nearMisses)[number]) => {
-      const nm = st.season ? evaluateTrade(mine, o.gives, o.gets, nearEnv) : undefined, nt = st.season ? evaluateTrade(theirs, o.gets, o.gives, nearEnv) : undefined;
+      const nm = st.season ? youSide(mine, o.gives, o.gets, theirs, true) : undefined, nt = st.season ? themSide(theirs, o.gets, o.gives, true) : undefined;
       return { give: nameList(o.gives), get: nameList(o.gets), you: sideOf(o.mine, punted ?? eachPunt), other_team: sideOf(o.theirs), ...(nm && nt ? { next_weeks: { you: sideOf(nm, punted ?? eachPunt), other_team: sideOf(nt) } } : {}) };
     };
     if (stats.heldOut?.length) {
@@ -2225,26 +2557,26 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
   checkTradeSides(give, get, myIds);
   const look = looker(st.estimated, [t.give, t.get, input.roster, t.other_roster ?? []], snapshot.players);
   const veto = vetoNote(give.map(look), get.map(look), input.league.trade_review);
-  const you = evaluateTrade(mine, give, get, env);
+  const you = youSide(mine, give, get, theirs.length ? theirs : [], false);
   const out: TradeOutput = { mode: "evaluate", ...base, you: sideOf(you, punted ?? eachPunt), assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...(punted ? [puntNote(punted)] : [])] };
   if (theirs.length > 0) {
-    const them = evaluateTrade(theirs, get, giveToThem, env);
+    const them = themSide(theirs, get, giveToThem);
     out.other_team = sideOf(them);
   }
   if (st.season) {
-    const ny = evaluateTrade(mine, give, get, nearEnv);
+    const ny = youSide(mine, give, get, theirs, true);
     out.next_weeks = { weeks_used: st.weeksUsed, you: sideOf(ny, punted ?? eachPunt) };
-    if (theirs.length > 0) { const nt = evaluateTrade(theirs, get, giveToThem, nearEnv); out.next_weeks.other_team = sideOf(nt); }
+    if (theirs.length > 0) { const nt = themSide(theirs, get, giveToThem, true); out.next_weeks.other_team = sideOf(nt); }
   }
   const outs = [...give, ...get].filter(assumedBack);
   if (outs.length) {
     // Issue #52: OUT with no return date. The headline assumes back next week; the same trade with them out a month, beside it.
     const L = outAMonth(outs, monthBack);
-    const alt: NonNullable<NonNullable<TradeOutput["out_no_date"]>["if_out_a_month"]> = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), env), punted ?? eachPunt) };
-    if (theirs.length > 0) alt.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), env));
+    const alt: NonNullable<NonNullable<TradeOutput["out_no_date"]>["if_out_a_month"]> = { you: sideOf(youSide(L(mine), L(give), L(get), L(theirs)), punted ?? eachPunt) };
+    if (theirs.length > 0) alt.other_team = sideOf(themSide(L(theirs), L(get), L(giveToThem)));
     if (st.season) {
-      alt.next_weeks = { you: sideOf(evaluateTrade(L(mine), L(give), L(get), nearEnv), punted ?? eachPunt) };
-      if (theirs.length > 0) alt.next_weeks.other_team = sideOf(evaluateTrade(L(theirs), L(get), L(giveToThem), nearEnv));
+      alt.next_weeks = { you: sideOf(youSide(L(mine), L(give), L(get), L(theirs), true), punted ?? eachPunt) };
+      if (theirs.length > 0) alt.next_weeks.other_team = sideOf(themSide(L(theirs), L(get), L(giveToThem), true));
     }
     const outNames = outs.map((p) => p.name);
     out.out_no_date = { players: outNames, back_next_week: outs[0]!.avail!.returnDate!, out_a_month: monthBack, if_out_a_month: alt };
@@ -2256,6 +2588,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     if (ilFull.other_team.length) out.assumptions.unshift(`IL full for the other team: they'd need to free a spot for ${ilFull.other_team.join(", ")}, so ${ilFull.other_team.length === 1 ? "he is" : "they are"} counted in an active roster spot${daily ? " and their lowest-valued player is left off (see `other_team.roster_rule`)" : ""}.`);
   }
   if (veto) out.veto_note = veto;
+  Object.assign(out, withMarket(tradeMarket(give.map(look), get.map(look))));
   if (lowConfidence(get).length) out.low_confidence = lowConfidence(get);
   out.players_basis = playersBasis([t.give, t.get], snapshot, st.estimated);
   eachNotes(out);

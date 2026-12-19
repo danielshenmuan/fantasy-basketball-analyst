@@ -36,6 +36,8 @@ Read the draft room with the same route ladder as `../analyst/reading-a-league.m
 node "$SKILL_DIR/../team-check/scripts/analyze.mjs" --snapshot https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json --input draft.json
 ```
 
+If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `../analyst/reading-a-league.md` instead, before the draft starts if you can.
+
 ```json
 {"league":{"teams":12,"roster_spots":13,"format":"h2h_each_category"},
  "draft":{"my_slot":5,"picks":["Nikola Jokic","Shai Gilgeous-Alexander","Victor Wembanyama","Luka Doncic"],

@@ -72,19 +72,27 @@ const run = (y: Getter, extra: Record<string, unknown> = {}, team = "466.l.1001.
   runTool("yahoo_team_check", { team_key: team, ...extra }, y) as Promise<Record<string, any>>;
 
 describe("#172 yahoo_team_check", () => {
-  test("one call: reads the league and every roster, runs the calculator, returns a trimmed result", async () => {
-    const y = yahoo();
-    const out = await run(y);
-    expect(out.analyzed).toBe(true);
-    const a = out.analysis;
+  test("league_rank false: the simulated-draft percentiles and this week's period against typical teams, labelled (#210 fallback)", async () => {
+    const a = (await run(yahoo(), { league_rank: false })).analysis;
     expect(a.ranking.length).toBe(9);
-    expect(a.percentile_basis.say).toBeString();
+    expect(a.percentile_basis.say).toContain("simulated");
     expect(a.matchup.week_win_pct).toBeNumber();
     // This week's period (Nov 30 - Dec 13 holds Dec 8), not the data file's week; and no copies of what is already elsewhere.
     expect(a.matchup.matchup_period).toMatchObject({ start: "2026-11-30", end: "2026-12-13" });
     expect(a.matchup.period_over).toBeUndefined();
     for (const k of ["names", "players_basis", "each_category_prob", "card"]) expect(a.matchup[k]).toBeUndefined();
+    expect(a.league_rank?.source ?? "none").not.toBe("leaguemates");
+  }, 60000);
+  test("one call: reads the league and every roster, runs the calculator, returns a trimmed result", async () => {
+    const y = yahoo();
+    const out = await run(y);
+    expect(out.analyzed).toBe(true);
+    const a = out.analysis;
+    // Issue #210: leaguemates read, so only the comparison with them: no simulated-draft percentiles, no typical week.
+    for (const k of ["ranking", "percentile_basis", "matchup"]) expect(a[k]).toBeUndefined();
+    expect(a.assumptions.some((x: string) => x.startsWith("Benchmark: "))).toBe(false);
     expect(a.league_rank.source).toBe("leaguemates");
+    expect(a.league_rank.categories.every((c: { rank?: number }) => typeof c.rank === "number")).toBe(true);
     expect(a.league_rank.table.length).toBe(3);
     expect(out.read).toMatchObject({ today: TODAY, team: "Test Team A", players: 13, leaguemates: 2 });
     // Trimmed: no card data, no raw totals, no matched names; players keep their values for "who drives a category".
