@@ -75,7 +75,14 @@ export interface StreamingCard {
   /** "games this week", "games this period", "games left this week"; a multi-step plan: "games for you" (while he holds the spot). */
   games_label: string;
   /** Daily only: the next streamers the engine ranked, each instead of the plan's add (one add each), at most four. */
-  alternatives: { add: string; drop: string | null; delta_points: number; games: number; categories?: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[]; role_change?: RoleChange; il?: string; drop_cost?: string }[];
+  alternatives: { add: string; drop: string | null; delta_points: number; games: number; categories?: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[]; role_change?: RoleChange; il?: string; drop_cost?: string; /** Issue #253: his next game in the days an add can play. */ next_game?: string }[];
+  /**
+   * Daily (issue #253): when no streamer helps, the best options the engine checked (at most three), each with its next game, so
+   * the user sees who was looked at. Absent when a move helps or no add is left.
+   */
+  closest?: { add: string; drop: string | null; il?: string; delta_points: number; games: number; next_game?: string }[];
+  /** Daily (issue #253): with adds left and no move that helps, that they do not carry over to next week. */
+  adds_note?: string;
   /** With the matchup's category status (issue #47): the categories no pickup changes, listed once with the gap now. */
   decided?: DecidedLine[];
   /** With the matchup's category status: the gap now in each category still in play or swing. */
@@ -124,7 +131,7 @@ const pickExtras = (m: Pick, status: CategoryStatus[] | undefined, each: boolean
 };
 const altOf = (m: DailyMove, status: CategoryStatus[] | undefined, each: boolean) => {
   const x = pickExtras(m, status, each);
-  return { add: m.add, drop: m.drop, delta_points: deltaOf(m, each), games: m.days_played.length, ...(x.categories ? { categories: x.categories } : {}), ...(x.role_change ? { role_change: x.role_change } : {}), ...dropParts(m) };
+  return { add: m.add, drop: m.drop, delta_points: deltaOf(m, each), games: m.days_played.length, ...(x.categories ? { categories: x.categories } : {}), ...(x.role_change ? { role_change: x.role_change } : {}), ...dropParts(m), ...(m.next_game ? { next_game: m.next_game } : {}) };
 };
 const statusParts = (status?: CategoryStatus[]) => {
   if (!status) return {};
@@ -164,7 +171,10 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
     games_label: "games left this week",
     alternatives: top ? helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => altOf(m, c.status, each)) : [],
     ...statusParts(c.status),
-    ...(noAdds ? { none: NO_ADDS } : !top && s.no_drop ? { none: "No drop is worth it." } : !top ? { none: `No streamer raises your ${each ? "expected categories won" : "week win chance"}.` } : {}),
+    ...(noAdds ? { none: NO_ADDS } : !top && s.no_drop ? { none: "No drop is worth it." } : !top ? { none: s.no_move?.text ?? `No streamer raises your ${each ? "expected categories won" : "week win chance"}.` } : {}),
+    // Issue #253: with no helping move, the best options checked, and that adds left do not carry over.
+    ...(!top && !noAdds && s.moves.length ? { closest: s.moves.slice(0, 3).map((m) => ({ add: m.add, drop: m.drop, ...(m.il ? { il: m.il } : {}), delta_points: deltaOf(m, each), games: m.days_played.length, ...(m.next_game ? { next_game: m.next_game } : {}) })) } : {}),
+    ...(!top && !noAdds && s.no_move?.adds_note ? { adds_note: s.no_move.adds_note } : {}),
     notes,
   };
 }
@@ -363,6 +373,11 @@ export function renderStreamingCard(card: StreamingCard): string {
   if (hl.after === undefined) {
     html += `<div class="fa-big">${lvl(hl.before)}</div><div class="fa-label">${esc(cap(hl.label))} as the roster stands</div>`;
     html += `<div class="fa-sub"></div><div class="fa-wnone">${esc(card.none ?? "")}</div>`;
+    if (card.adds_note) html += `<div class="fa-sub" style="margin-top:8px">${esc(card.adds_note)}</div>`;
+    if (card.closest?.length) {
+      html += `<div class="fa-rowlabel" style="margin-top:14px">Closest options</div><div class="fa-alts">` + card.closest.map((x) =>
+        `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.next_game ? `<small class="fa-acats">Next game ${esc(day(x.next_game))}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
+    }
   } else {
     const d = hl.delta_points!;
     html += `<div class="fa-big"><span class="fa-was">${lvl(hl.before)}</span> → ${lvl(hl.after)}<span class="fa-chg ${dir(d)}">${sgn(d)} ${cats ? `category wins ${matchupsLabel(n)}` : "points of win chance"}</span></div>` +
@@ -393,12 +408,12 @@ export function renderStreamingCard(card: StreamingCard): string {
     if (card.spots) html += spotsHtml(card.spots, cats);
     if (card.alternatives.length) {
       html += `<div class="fa-rowlabel" style="margin-top:14px">Other adds</div><div class="fa-alts">` + card.alternatives.map((x) =>
-        `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
+        `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.next_game ? `<small class="fa-acats">Next game ${esc(day(x.next_game))}</small>` : ""}${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
     }
     html += statusHtml(card);
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
-  const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change) || card.decided || card.live_gaps ? PICK_CSS : "";
+  const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change || x.next_game) || card.closest?.some((x) => x.next_game) || card.decided || card.live_gaps ? PICK_CSS : "";
   // Issue #57: the move timing line, only on cards that have one (waiver cards stay as they were).
   const timeCss = card.plan.some((p) => p.timing) ? `\n.fa-card .fa-what small.fa-time{color:var(--fa-text)}\n` : "";
   // Issue #58: the drop cost line, only on cards that have one.

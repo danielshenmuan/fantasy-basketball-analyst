@@ -130,7 +130,10 @@ describe("stream_plan: a plan that stops because no step helps", () => {
     expect(s.moves.some((x) => x.delta_points > 0)).toBe(false);
     {
       expect(p.steps).toEqual([]);
-      expect(m.streaming_card!.none).toBe("No streamer raises your week win chance.");
+      // Issue #253: the card says why no move helps, with the days an add can play.
+      expect(s.no_move!.reason).toBe("no_gain");
+      expect(m.streaming_card!.none).toBe(s.no_move!.text);
+      expect(m.streaming_card!.none).toContain("none raises your week win chance");
     }
   });
 });
