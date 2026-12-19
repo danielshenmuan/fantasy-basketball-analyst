@@ -1522,6 +1522,8 @@ export interface MoveSetup {
   firstPeriod?: { start: string; end: string };
   /** Issue #226: trades with the league's real rosters. */
   real?: RealSetup;
+  /** Issue #213: how many leaguemates' real rosters the moves are scored against (absent: typical opponents). */
+  leaguemates?: number;
 }
 
 /** Issue #226: a trade judged against the league's real teams. */
@@ -1764,10 +1766,11 @@ export function moveSetup(
   const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
   const realSt = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
-  // The daily line's "Typical opponents are fielded the same way" is about simulated teams: here they are the real ones.
-  if (rw) for (let i = 0; i < assumptions.length; i++) assumptions[i] = assumptions[i]!.replace("Typical opponents are fielded the same way (positions ignored for them).", "The opponents' rosters are fielded the same way (positions ignored for them).");
+  // The daily line's "Typical opponents are fielded the same way" is about simulated teams: with real rosters (a trade's schedule,
+  // or the leaguemates read for moves, issue #213) they are the real ones.
+  if (rw || real) for (let i = 0; i < assumptions.length; i++) assumptions[i] = assumptions[i]!.replace("Typical opponents are fielded the same way (positions ignored for them).", "The opponents' rosters are fielded the same way (positions ignored for them).");
   if (rw) assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((w) => w.start ?? "")));
-  return { env, openSpot, waiverSpot, ...(season ? { season } : {}), ...(realSt ? { real: realSt } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
+  return { env, openSpot, waiverSpot, ...(season ? { season } : {}), ...(realSt ? { real: realSt } : {}), ...(real && !rw ? { leaguemates: real.length } : {}), estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...(scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {}) };
 }
 
 /**
@@ -1884,6 +1887,9 @@ export function parsePunt(punt: unknown, codes: readonly string[], pointsLeague 
 /** Each-category leagues (issue #51): a stated punt changes nothing in the ranking; it is a category you expect to lose. */
 /** Issue #68. */
 export const LIVE_WAIVER_NOTE = "Two numbers per move, never blended: `this_matchup` is this matchup on the live score (the streaming plan's number for the same move, games from as_of only); the other numbers cover the weeks after this matchup, against typical opponents.";
+/** The live note with the leaguemates' real rosters read (issue #213): the weeks after are scored against them, not typical teams. */
+export const liveWaiverNote = (leaguemates: number | undefined) =>
+  leaguemates ? LIVE_WAIVER_NOTE.replace("against typical opponents.", `against your ${leaguemates} leaguemates' real rosters.`) : LIVE_WAIVER_NOTE;
 export const EACH_PUNT_NOTE = "Your stated punt (issue #98): a punted category is one you have chosen to stop valuing, so beside each overall change (every category, which ranks the moves) `each_punt_fit` gives expected categories won a week over the kept categories only, and its change. This is your stated strategy, not a finding.";
 const puntNote = (punted: string[]): string =>
   `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
@@ -2128,14 +2134,14 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
     }
   }
-  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
-    partial.push(PARTIAL_GROUP);
-  } else if (w.adds_left !== undefined) {
+  if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week, so no pickup can be made this matchup." };
     else {
       // Greedy, measured: apply the best move, re-rank the rest against the changed roster, repeat. The combined roster is re-simulated at the end.
-      // With a screen, the group is chosen among the best screened candidates.
+      // With a screen, the later picks are chosen among the best screened candidates.
+      // Issue #222 (group): the first pick is the best of the moves already measured above (no new simulation); each later pick is
+      // chosen on a shorter run (GROUP_PICK_WEEKS) and only while the time budget lasts. The combined roster is measured in full.
       let cur = roster, left = (screen ? kept.slice(0, GROUP_FROM) : kept).slice(), spots = plan.openSpots;
       const picked: { add: Entry; drop: Entry | null; cost?: DropCost }[] = [];
       // Issue #105: the streaming plan's season check (#58): a drop whose cost over the rest of the season (after the horizon) is
@@ -2158,12 +2164,18 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
         return g.costAfter(drop.id, add.id, earlier?.drop?.id ?? null);
       };
       const blocked = new Map<number, string>();
-      for (let i = 0; i < Math.min(w.adds_left, 5); i++) {
+      const want = Math.min(w.adds_left, 5);
+      let reused: (typeof moves)[number] | undefined, cut: string | undefined;
+      for (let i = 0; i < want; i++) {
+        if (i > 0 && overBudget()) { cut = partialGroup(picked.length, w.adds_left); partial.push(cut); break; }
         let m: (typeof moves)[number] | undefined;
         let cost: DropCost | undefined;
         for (;;) {
           const droppable = cur.filter((p) => !blocked.has(p.id));
-          const r = rankWaiverMoves(cur, left, { ...env, openSpots: spots }, { top: 8, droppable });
+          // First pick: the moves measured above, while their drop is not blocked; then a fresh ranking (shorter run after the first pick).
+          const first = i === 0 && !blocked.size;
+          const short = { simWeeks: Math.min(env.simWeeks, GROUP_PICK_WEEKS), quickWeeks: Math.min(env.quickWeeks ?? env.simWeeks, GROUP_QUICK_WEEKS) };
+          const r = first ? { moves } : rankWaiverMoves(cur, left, { ...env, openSpots: spots, ...(i > 0 ? short : {}) }, { top: i > 0 ? GROUP_PICK_TOP : 8, droppable });
           // Pick by the measured change in the weekly win chance (every listed move already raises it).
           m = r.moves.slice().sort((a, b) => b.delta - a.delta)[0];
           cost = m?.drop ? costOf(m.drop, m.add) : undefined;
@@ -2172,12 +2184,14 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
           m = undefined;
         }
         if (!m) break;
+        if (i === 0) reused = !blocked.size ? m : undefined;
         picked.push({ add: m.add, drop: m.drop, ...(cost ? { cost } : {}) });
         cur = (m.drop ? cur.filter((p) => p.id !== m.drop!.id) : cur).concat(m.add);
         if (!m.drop) spots--;
         left = left.filter((p) => p.id !== m.add.id);
       }
-      const after = scoreRoster(cur, env);
+      // One pick taken from the measured moves: its score is already the full measurement of this roster.
+      const after = picked.length === 1 && reused ? reused.after : scoreRoster(cur, env);
       const pf = picked.length > 0 ? puntOf(after) : undefined;
       const none = picked.length === 0 ? { note: `No add helps this week: every candidate move lowers or leaves unchanged your ${each ? "expected categories won" : "weekly win chance"}.` } : {};
       bestUse = {
@@ -2186,7 +2200,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
         week_win_pct: winPct(after.weekWin), delta_points: pct1(after.weekWin - base.weekWin),
         ...(after.each && base.each ? { expected_categories: r2(after.each.score), delta_categories: r2(after.each.score - base.each.score), categories_delta: eachCatDelta(after, base, after.each.tieValue) } : {}),
         ...none,
-        ...(picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {}),
+        ...(cut ? { note: cut } : picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {}),
         ...(pf ? { punt_fit: pf } : {}),
         ...(picked.length > 0 && eachPuntOf(after) ? { each_punt_fit: eachPuntOf(after)! } : {}),
       };
@@ -2233,7 +2247,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       const key = (m: WaiverOutput["moves"][number]) => (m.this_matchup ? (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) : -Infinity);
       out.moves.sort((a, b) => key(b) - key(a));
     }
-    out.assumptions.unshift(LIVE_WAIVER_NOTE);
+    out.assumptions.unshift(liveWaiverNote(st.leaguemates));
   }
   if (partial.length) out.partial = partial;
   if (each) {
@@ -2351,8 +2365,15 @@ const FORCED_OPTIONS = 5;
 const SCREEN_WEEKS = 600;
 /** Issue #173: with a screen, the group of adds is chosen among the best this many screened candidates (each step re-ranks them). */
 const GROUP_FROM = 12;
+/** Issue #222 (group): later picks of the group are chosen on this many simulated weeks, among this many re-scored moves (the combined roster is measured in full). */
+const GROUP_PICK_WEEKS = 1500;
+const GROUP_QUICK_WEEKS = 600;
+const GROUP_PICK_TOP = 3;
 /** Issue #222: the lines for what the time budget skipped. */
 export const PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+/** Issue #222 (group): the budget ran out after `done` of the group's picks; what was picked is measured in full. */
+export const partialGroup = (done: number, addsLeft: number) =>
+  `Time limit: the group of adds covers ${done} of your ${addsLeft} adds left; the rest was not worked out this run. The group shown is measured in full. Ask again for the rest.`;
 export const partialMatchup = (adds: string[]) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 /** Issue #72: the warning when `roster_spots` may count the IL slots (it is the non-IL count). */
 export const PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";

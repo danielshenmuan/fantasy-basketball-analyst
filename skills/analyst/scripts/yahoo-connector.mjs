@@ -6518,12 +6518,12 @@ function anyMoveSetup(input, snapshot, codes, estimated, pool, engine, seed, hor
   const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
   const realSt = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
-  if (rw)
+  if (rw || real)
     for (let i = 0;i < assumptions.length; i++)
       assumptions[i] = assumptions[i].replace("Typical opponents are fielded the same way (positions ignored for them).", "The opponents' rosters are fielded the same way (positions ignored for them).");
   if (rw)
     assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((x) => x.start ?? "")));
-  return { env, openSpot, waiverSpot, ...season ? { season } : {}, ...realSt ? { real: realSt } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  return { env, openSpot, waiverSpot, ...season ? { season } : {}, ...realSt ? { real: realSt } : {}, ...real && !rw ? { leaguemates: real.length } : {}, estimated, weeksUsed: weeks.map((x) => x.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((x) => (x.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 var ZERO_BASE = () => ({
   minutes: 0,
@@ -9947,12 +9947,12 @@ function moveSetup(input, common, snapshot, reference, currentSeason, baseline, 
   const season = seasonSetup(input, snapshot, env, mkYou, assumptions);
   horizonWording(assumptions, season);
   const realSt = rw ? realSetup(input, snapshot, rw, mk, env, season, scheduled) : undefined;
-  if (rw)
+  if (rw || real)
     for (let i = 0;i < assumptions.length; i++)
       assumptions[i] = assumptions[i].replace("Typical opponents are fielded the same way (positions ignored for them).", "The opponents' rosters are fielded the same way (positions ignored for them).");
   if (rw)
     assumptions.push(realOpponentsNote(rw, season ? season.weeksUsed : weeks.map((w) => w.start ?? "")));
-  return { env, openSpot, waiverSpot, ...season ? { season } : {}, ...realSt ? { real: realSt } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
+  return { env, openSpot, waiverSpot, ...season ? { season } : {}, ...realSt ? { real: realSt } : {}, ...real && !rw ? { leaguemates: real.length } : {}, estimated, weeksUsed: weeks.map((w) => w.start ?? "assumed"), gamesSource, scheduleIncomplete: scheduled.some((w) => (w.tbd_slots ?? 0) > 0), assumptions, ...scheduled[0] && scheduled[0].weeks !== 1 ? { firstPeriod: { start: scheduled[0].start, end: scheduled[0].end } } : {} };
 }
 function dailyMoves(input, snapshot, scheduled, assumptions) {
   if (input.league.lineup_lock !== "daily")
@@ -10053,6 +10053,7 @@ function parsePunt(punt, codes, pointsLeague = false) {
   return codes.filter((c) => mapped.includes(c));
 }
 var LIVE_WAIVER_NOTE = "Two numbers per move, never blended: `this_matchup` is this matchup on the live score (the streaming plan's number for the same move, games from as_of only); the other numbers cover the weeks after this matchup, against typical opponents.";
+var liveWaiverNote = (leaguemates) => leaguemates ? LIVE_WAIVER_NOTE.replace("against typical opponents.", `against your ${leaguemates} leaguemates' real rosters.`) : LIVE_WAIVER_NOTE;
 var EACH_PUNT_NOTE = "Your stated punt (issue #98): a punted category is one you have chosen to stop valuing, so beside each overall change (every category, which ranks the moves) `each_punt_fit` gives expected categories won a week over the kept categories only, and its change. This is your stated strategy, not a finding.";
 var puntNote = (punted) => `Punt fit uses the categories you stated you punt (${punted.join(", ")}): they are counted as lost every week, and per-category changes list only the others. This is your stated strategy, not a finding. The overall numbers above it do not change.`;
 function runWaiver(input, snapshot, reference, currentSeason, baseline, status, live) {
@@ -10273,9 +10274,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       liveScores.push(live.score({ name: e.name, ...e.positions ? { positions: e.positions } : {} }, moves[i].drop?.name ?? null));
     }
   }
-  if (w.adds_left !== undefined && w.adds_left > 0 && Number.isInteger(w.adds_left) && overBudget()) {
-    partial.push(PARTIAL_GROUP);
-  } else if (w.adds_left !== undefined) {
+  if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0)
       throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0)
@@ -10305,12 +10304,21 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
         return g.costAfter(drop.id, add.id, earlier?.drop?.id ?? null);
       };
       const blocked = new Map;
-      for (let i = 0;i < Math.min(w.adds_left, 5); i++) {
+      const want = Math.min(w.adds_left, 5);
+      let reused, cut;
+      for (let i = 0;i < want; i++) {
+        if (i > 0 && overBudget()) {
+          cut = partialGroup(picked.length, w.adds_left);
+          partial.push(cut);
+          break;
+        }
         let m;
         let cost;
         for (;; ) {
           const droppable = cur.filter((p) => !blocked.has(p.id));
-          const r = rankWaiverMoves(cur, left, { ...env, openSpots: spots }, { top: 8, droppable });
+          const first = i === 0 && !blocked.size;
+          const short = { simWeeks: Math.min(env.simWeeks, GROUP_PICK_WEEKS), quickWeeks: Math.min(env.quickWeeks ?? env.simWeeks, GROUP_QUICK_WEEKS) };
+          const r = first ? { moves } : rankWaiverMoves(cur, left, { ...env, openSpots: spots, ...i > 0 ? short : {} }, { top: i > 0 ? GROUP_PICK_TOP : 8, droppable });
           m = r.moves.slice().sort((a, b) => b.delta - a.delta)[0];
           cost = m?.drop ? costOf(m.drop, m.add) : undefined;
           if (!m || !m.drop || !costsMoreThanItGains(cost, m.delta * unit * horizonWeeks, guard()?.weeks_left ?? 0))
@@ -10320,13 +10328,15 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
         }
         if (!m)
           break;
+        if (i === 0)
+          reused = !blocked.size ? m : undefined;
         picked.push({ add: m.add, drop: m.drop, ...cost ? { cost } : {} });
         cur = (m.drop ? cur.filter((p) => p.id !== m.drop.id) : cur).concat(m.add);
         if (!m.drop)
           spots--;
         left = left.filter((p) => p.id !== m.add.id);
       }
-      const after = scoreRoster(cur, env);
+      const after = picked.length === 1 && reused ? reused.after : scoreRoster(cur, env);
       const pf = picked.length > 0 ? puntOf(after) : undefined;
       const none = picked.length === 0 ? { note: `No add helps this week: every candidate move lowers or leaves unchanged your ${each ? "expected categories won" : "weekly win chance"}.` } : {};
       bestUse = {
@@ -10337,7 +10347,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
         delta_points: pct1(after.weekWin - base.weekWin),
         ...after.each && base.each ? { expected_categories: r2(after.each.score), delta_categories: r2(after.each.score - base.each.score), categories_delta: eachCatDelta(after, base, after.each.tieValue) } : {},
         ...none,
-        ...picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {},
+        ...cut ? { note: cut } : picked.length > 0 && moves.length > w.adds_left ? { note: `You have ${w.adds_left} add(s) left and ${moves.length} ranked moves: this is the best group of moves within your adds, chosen by re-simulating the combined roster.` } : {},
         ...pf ? { punt_fit: pf } : {},
         ...picked.length > 0 && eachPuntOf(after) ? { each_punt_fit: eachPuntOf(after) } : {}
       };
@@ -10397,7 +10407,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
       const key = (m) => m.this_matchup ? m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points : -Infinity;
       out.moves.sort((a, b) => key(b) - key(a));
     }
-    out.assumptions.unshift(LIVE_WAIVER_NOTE);
+    out.assumptions.unshift(liveWaiverNote(st.leaguemates));
   }
   if (partial.length)
     out.partial = partial;
@@ -10509,7 +10519,10 @@ function inheritRefs(list, roster, snapshot) {
 var FORCED_OPTIONS = 5;
 var SCREEN_WEEKS = 600;
 var GROUP_FROM = 12;
-var PARTIAL_GROUP = "Time limit: the best group of adds within your adds left was not worked out this run; each move below is still measured in full. Ask again for the group.";
+var GROUP_PICK_WEEKS = 1500;
+var GROUP_QUICK_WEEKS = 600;
+var GROUP_PICK_TOP = 3;
+var partialGroup = (done, addsLeft) => `Time limit: the group of adds covers ${done} of your ${addsLeft} adds left; the rest was not worked out this run. The group shown is measured in full. Ask again for the rest.`;
 var partialMatchup = (adds) => `Time limit: this matchup's number was not worked out for ${adds.join(", ")}; their other numbers are measured in full. Ask about one by name for it.`;
 var PHANTOM_SPOTS = "WARNING: Roster spots may include IL slots: open spots may be wrong.";
 var openSpotWording = (a) => a.map((x) => x.replace("An empty lineup spot is filled by a replacement-level player.", "An open roster spot is valued at the average of the top 5 free agents.").replace("and open roster spots are filled with replacement-level players, as could be added from waivers.", "and an open roster spot is valued at the average of the top 5 free agents."));
