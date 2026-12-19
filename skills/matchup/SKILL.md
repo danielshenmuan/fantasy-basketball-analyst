@@ -81,7 +81,7 @@ Check `matchup.so_far_counted` is true (it is false on `fresh-week`). In the ans
 
 ## Current form
 
-Players are valued on their form for this week (minutes mostly from the last 7 and 15 days, production from the season). `players_basis` gives, for every player named, the parts used and the games in each. When a player has `role_change` (`from_mpg`, `to_mpg`, `window`), say the minutes change in the answer.
+Each player is valued on one weighted average of his per-game stats: last 7 days (half weight), last 14 and 30 days, this season and last season (full weight), and two seasons ago (half weight); a source with fewer than 3 games is left out (ADR 0008). `players_basis` gives, for every player named, the parts used and the games in each. When a player has `role_change` (`from_mpg`, `to_mpg`, `window`), say the minutes change in the answer.
 
 ## Your lineup, scenarios and daily lineups
 

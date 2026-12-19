@@ -119,10 +119,15 @@ describe("#173 yahoo_analyze_waiver", () => {
     const y = yahoo();
     const out = await run(y);
     expect(out.found).toBe(true);
-    expect(out.read).toMatchObject({ matchup: true, window: "last7", adds_left: 2 }); // 4 a week, 2 used
+    expect(out.read).toMatchObject({ matchup: true, windows: ["last7", "last30", "season"], adds_left: 2 }); // 4 a week, 2 used
     expect(out.read.sorts.at(-1)).toBe("yahoo_rank");
-    // Players on waivers count too: the lists are read with status=A.
-    expect(y.calls.filter((c) => c.includes("/players;status=A;")).length).toBe(out.read.sorts.length);
+    // Players on waivers count too: the lists are read with status=A, each sort over each window (issue #214).
+    const fa = y.calls.filter((c) => c.includes("/players;status=A;"));
+    expect(fa.length).toBe(out.read.sorts.length * 3);
+    for (const t of ["lastweek", "lastmonth", "season"]) expect(fa.filter((c) => c.includes(`sort_type=${t};`)).length).toBe(out.read.sorts.length);
+    expect(out.waiver.pool.windows).toEqual(["last7", "last30", "season"]);
+    expect(out.waiver.pool.ranked_by).toBe("blended_value");
+    expect(out.waiver.assumptions.some((a: string) => a.startsWith("Candidates come from the free-agent lists sorted over the last 7 days, last 30 days and season"))).toBe(true);
     expect(out.waiver.pool.simulated).toBeGreaterThan(0);
     expect(out.waiver.best_use_of_adds.adds_left).toBe(2);
     const names = new Set(free.map(nm));
@@ -130,6 +135,15 @@ describe("#173 yahoo_analyze_waiver", () => {
     // The live matchup gave each move this matchup's number (#68) and the categories' status.
     expect(out.category_status).toBeDefined();
     expect(out.attribution).toContain("Yahoo");
+  }, 120000);
+
+  test("issue #214: a window the user asks for reads only that one", async () => {
+    const y = yahoo();
+    const out = await run(y, { window: "last30" });
+    const fa = y.calls.filter((c) => c.includes("/players;status=A;"));
+    expect(out.read.windows).toEqual(["last30"]);
+    expect(fa.length).toBe(out.read.sorts.length);
+    expect(fa.every((c) => c.includes("sort_type=lastmonth;"))).toBe(true);
   }, 120000);
 
   test("the result is trimmed: no card data, no per-player blocks, unranked players named only", async () => {

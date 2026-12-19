@@ -34,13 +34,20 @@ export interface WaiverArgs {
   /** Players the user is thinking of adding: looked up on Yahoo by name. */
   consider?: string[];
   availability?: AnalyzeInput["availability"];
-  /** The window the free-agent lists are sorted over. */
+  /** One window to sort the free-agent lists over, when the user asks; default BLEND_WINDOWS (issue #214). */
   window?: "last7" | "last30" | "season";
   horizon_weeks?: number; top?: number; rank_by?: "horizon" | "this_matchup";
   /** Also return the drawn cards as HTML. */
   cards?: boolean;
   weeks?: number;
 }
+
+/**
+ * Issue #214 (Daniel's decision, Dec 18): the free-agent lists are read over these windows (Yahoo has no 14-day view), merged, and
+ * ordered by each player's blended value, which carries the 14-day window from the data file. Slow is fine: one Yahoo call per
+ * sort and window, read together.
+ */
+export const BLEND_WINDOWS = ["last7", "last30", "season"] as const;
 
 /** Lists the user names in `consider` go in as one extra list; buildPool keeps its first 5 (the fallback share). */
 export const MAX_CONSIDER = 5;
@@ -125,7 +132,7 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
   const reads: WaiverReads = { ...d.reads, league: async (lk, tk) => (leagueRead ??= await d.reads.league(lk, tk)) };
   const { league, notes: leagueNotes, weekly_add_limit } = await reads.league(a.league_key, a.team_key);
   const notes: string[] = [...leagueNotes];
-  const window = a.window ?? "last7";
+  const windows = a.window ? [a.window] : [...BLEND_WINDOWS];
   const roto = league.format === "roto";
 
   // The matchup, when there is one to count (#68): this matchup's number beside each move, and the open categories for the sorts.
@@ -171,7 +178,7 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
   // The free-agent lists (players on waivers too: a waiver claim is a move), plus the players the user named.
   const sorts = sortsFor(league, open, a.targets ?? []);
   // Issue #213: the leaguemates' real rosters, read alongside: moves are scored against those teams, not simulated drafts.
-  const [fa, asked, mates] = await Promise.all([reads.freeAgents(a.league_key, sorts), considered(d, a.league_key, a.consider ?? [], notes),
+  const [fa, asked, mates] = await Promise.all([reads.freeAgents(a.league_key, sorts, windows), considered(d, a.league_key, a.consider ?? [], notes),
     roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => undefined)]);
   if (mates) {
     const others = toLeagueRosters(mates, a.team_key);
@@ -208,7 +215,7 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     ...(out.snapshot?.source ? { snapshot: out.snapshot } : {}),
     ...(a.cards ? { cards_html: cards } : {}),
     notes,
-    read: { ...read, window, sorts: fa.lists.map((l) => l.by), ...(asked ? { asked: asked.players.map((p: AnyObj) => p.name) } : {}), ...(adds_left !== undefined ? { adds_left } : {}),
+    read: { ...read, windows, sorts: [...new Set(fa.lists.map((l) => l.by))], ...(asked ? { asked: asked.players.map((p: AnyObj) => p.name) } : {}), ...(adds_left !== undefined ? { adds_left } : {}),
       seconds: { reading: Math.round((total - calcMs) / 100) / 10, calculator: Math.round(calcMs / 100) / 10 } },
   };
 }

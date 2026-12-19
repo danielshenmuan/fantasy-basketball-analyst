@@ -22,7 +22,7 @@ import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
   type DraftablePlayer, type WeeklyPlayer, type WeeklyTotals,
 } from "./matchup";
-import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
+import { CATEGORIES, type Band, type Category, type PlayerSeason, type SeasonAverages } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { espnReturnLine, espnStatusLine, withEspnReturnDates, withEspnStatuses } from "./espn-return";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
@@ -42,7 +42,7 @@ import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from 
 import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
-import { doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable, withoutDoubtful } from "./pool";
+import { blendPoolNote, doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable, withoutDoubtful } from "./pool";
 import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, SCREENED_POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
 import { luckScale, type EachCategory } from "./matchup";
 import { categoryScores, eachOut, eachWording, formatOf, r2, type EachCategoryOut, type ScoringFormat } from "./eachcat";
@@ -990,7 +990,17 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
   let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
-  const sim: SimPlayer[] = pool.map((p) => {
+  // ANA-257: the simulated teams are drafted from the same rest-of-season form your own players are valued on (as the
+  // any-category path does), not from last season's averages: a team valued on this season's form was being ranked against
+  // teams of last season's players.
+  const simSeasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  const simRecent = splitsFor(snapshot.recent, currentSeason);
+  const simForm: { player_id: number; averages: SeasonAverages }[] = [];
+  for (const sp of snapshot.players) {
+    const e = estimateForm(sp, { reference, current: currentSeason, horizon: "rest_of_season", recent: simRecent, seasonGames: simSeasonGames });
+    if (e.averages) simForm.push({ player_id: sp.id, averages: e.averages });
+  }
+  const sim: SimPlayer[] = simForm.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
@@ -1959,13 +1969,13 @@ export function explainUnranked(u: { add: { name: string; value: number }; reaso
   if (daily) {
     const by = `He would rank ${ord(rank)} of ${size} on your roster by production.`;
     if (u.reason === "bench-only") return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
-    if (u.drop === null) return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but the days he would be placed in a counted slot do not improve your weekly win chance. ${DAILY_LIMIT}` };
+    if (u.drop === null) return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and the days he would be placed in a counted slot are not above that. ${DAILY_LIMIT}` };
     return { ...r, would_replace: u.drop!.name, explanation: `${by} Swapping him for ${u.drop!.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
   }
   if (u.reason === "bench-only") {
     return { ...r, explanation: `He would rank ${ord(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
-  if (u.drop === null) return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but in this model he does not improve your weekly win chance. ${MODEL_LIMIT}` };
+  if (u.drop === null) return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and in this model he is not above that. ${MODEL_LIMIT}` };
   const drop = u.drop!;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
@@ -2071,6 +2081,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
         const h = resolvePlayer(c.name, snapshot.players);
         const e = h.status === "matched" ? st.estimated.get(h.player.id) : undefined;
         return e ? w0first.gamesFor(e.team) : undefined;
+      },
+      // Issue #214: the merged lists are ordered by each player's blended value.
+      value: (c) => {
+        const h = resolvePlayer(c.name, snapshot.players);
+        return h.status === "matched" ? st.estimated.get(h.player.id)?.value : undefined;
       },
     });
     candList = built.candidates;
@@ -2254,7 +2269,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
     ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}),
-    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...(poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.

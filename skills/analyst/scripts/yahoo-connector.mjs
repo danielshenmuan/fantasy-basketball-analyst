@@ -1259,19 +1259,81 @@ function choleskyOf(m) {
 }
 var LUCK_CHOL = choleskyOf(BASE_LUCK_CORRELATION);
 var Z_BUF = Array(LUCK_STATS.length).fill(0);
+var C_BUF = Array(LUCK_STATS.length).fill(0);
+var SH = LUCK_STATS.map((k) => BASE_LUCK_SHARE[k]);
+if (LUCK_STATS.join() !== "minutes,fgm,fga,ftm,fta,fg3m,fg3a,oreb,dreb,ast,stl,blk,turnovers,pf")
+  throw new Error("applyLuck is out of step with LUCK_STATS");
+var [SH0, SH1, SH2, SH3, SH4, SH5, SH6, SH7, SH8, SH9, SH10, SH11, SH12, SH13] = SH;
+if (BASE_KEYS.join() !== "minutes,fgm,fga,ftm,fta,fg3m,fg3a,oreb,dreb,ast,stl,blk,turnovers,pf,dd,td")
+  throw new Error("addBase is out of step with the base keys");
+function copyBase(e) {
+  return {
+    minutes: e.minutes,
+    fgm: e.fgm,
+    fga: e.fga,
+    ftm: e.ftm,
+    fta: e.fta,
+    fg3m: e.fg3m,
+    fg3a: e.fg3a,
+    oreb: e.oreb,
+    dreb: e.dreb,
+    ast: e.ast,
+    stl: e.stl,
+    blk: e.blk,
+    turnovers: e.turnovers,
+    pf: e.pf,
+    dd: e.dd,
+    td: e.td
+  };
+}
+function addBase(t, e) {
+  t.minutes += e.minutes;
+  t.fgm += e.fgm;
+  t.fga += e.fga;
+  t.ftm += e.ftm;
+  t.fta += e.fta;
+  t.fg3m += e.fg3m;
+  t.fg3a += e.fg3a;
+  t.oreb += e.oreb;
+  t.dreb += e.dreb;
+  t.ast += e.ast;
+  t.stl += e.stl;
+  t.blk += e.blk;
+  t.turnovers += e.turnovers;
+  t.pf += e.pf;
+  t.dd += e.dd;
+  t.td += e.td;
+}
+function applyLuck(t, scale, c) {
+  t.minutes = Math.max(0, t.minutes * (1 + SH0 * scale * c[0]));
+  t.fgm = Math.max(0, t.fgm * (1 + SH1 * scale * c[1]));
+  t.fga = Math.max(0, t.fga * (1 + SH2 * scale * c[2]));
+  t.ftm = Math.max(0, t.ftm * (1 + SH3 * scale * c[3]));
+  t.fta = Math.max(0, t.fta * (1 + SH4 * scale * c[4]));
+  t.fg3m = Math.max(0, t.fg3m * (1 + SH5 * scale * c[5]));
+  t.fg3a = Math.max(0, t.fg3a * (1 + SH6 * scale * c[6]));
+  t.oreb = Math.max(0, t.oreb * (1 + SH7 * scale * c[7]));
+  t.dreb = Math.max(0, t.dreb * (1 + SH8 * scale * c[8]));
+  t.ast = Math.max(0, t.ast * (1 + SH9 * scale * c[9]));
+  t.stl = Math.max(0, t.stl * (1 + SH10 * scale * c[10]));
+  t.blk = Math.max(0, t.blk * (1 + SH11 * scale * c[11]));
+  t.turnovers = Math.max(0, t.turnovers * (1 + SH12 * scale * c[12]));
+  t.pf = Math.max(0, t.pf * (1 + SH13 * scale * c[13]));
+}
 function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
-  const t = { ...a.t };
+  const t = copyBase(a.t);
   if (luck) {
-    const n = LUCK_STATS.length, z = Z_BUF;
+    const n = LUCK_STATS.length, z = Z_BUF, c = C_BUF;
     for (let i = 0;i < n; i++)
       z[i] = g();
     for (let i = 0;i < n; i++) {
-      const row = LUCK_CHOL[i], k = LUCK_STATS[i];
-      let c = 0;
+      const row = LUCK_CHOL[i];
+      let ci = 0;
       for (let j = 0;j < row.length; j++)
-        c = c + row[j] * z[j];
-      t[k] = Math.max(0, t[k] * (1 + BASE_LUCK_SHARE[k] * scale * c));
+        ci = ci + row[j] * z[j];
+      c[i] = ci;
     }
+    applyLuck(t, scale, c);
     if (needDD) {
       let n = 0;
       for (const p of a.ddGames)
@@ -1288,8 +1350,7 @@ function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
     }
   }
   if (extra)
-    for (const k of BASE_KEYS)
-      t[k] += extra[k];
+    addBase(t, extra);
   return t;
 }
 function simulateAny(me, opponents, codes, opts = {}) {
@@ -1483,7 +1544,14 @@ function withoutDoubtful(list) {
 }
 var nameKey = (n) => nameTokens(n).join(" ");
 var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
+var WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+function blendPoolNote(windows) {
+  const w = windows.map((x) => WINDOW_LABEL[x] ?? x);
+  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
+  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+  return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
+}
 function parseTargets(targets, codes) {
   if (targets === undefined || targets === null)
     return;
@@ -1543,14 +1611,30 @@ function buildPool(lists, o) {
       noGames.push(x.c.name);
       continue;
     }
-    kept.push({ ...x, g: g ?? 0 });
+    kept.push({ ...x, g: g ?? 0, v: o.value?.(x.c) });
   }
-  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  if (o.value) {
+    const asked = (r) => r < 0 ? 0 : 1;
+    kept.sort((a, b) => asked(a.round) - asked(b.round) || (b.v ?? -Infinity) - (a.v ?? -Infinity) || a.round - b.round || b.g - a.g || a.pos - b.pos);
+  } else
+    kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   const cap = o.cap ?? POOL_CAP;
   dropped.over_cap = Math.max(0, kept.length - cap);
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, ...doubtful.length ? { doubtful } : {}, ...noGames.length ? { no_games: noGames } : {}, simulated: candidates.length } };
+  const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  return { candidates, info: {
+    sorts,
+    read,
+    unique: seen.size,
+    ...targets.size ? { targets: [...targets] } : {},
+    dropped,
+    ...doubtful.length ? { doubtful } : {},
+    ...noGames.length ? { no_games: noGames } : {},
+    simulated: candidates.length,
+    ...windows.length ? { windows } : {},
+    ranked_by: o.value ? "blended_value" : "list_rank"
+  } };
 }
 var DOUBTFUL_SHARE = 0.5;
 var MATCHUP_QUESTIONABLE_SHARE = 0.5;
@@ -2860,7 +2944,7 @@ function expectedOverAny(a, games, c) {
 }
 
 // src/card-picks.ts
-var WINDOW = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "this season" };
+var WINDOW = { last7: "last 7 days", last14: "last 14 days", last15: "last 15 days", last30: "last 30 days", season: "this season" };
 var roleText = (r) => `Minutes ${Math.round(r.from_mpg)} → ${Math.round(r.to_mpg)} (${WINDOW[r.window]})`;
 var expectedText = (e, games) => {
   const parts = Object.entries(e).filter(([k]) => k !== "FGA" && k !== "FTA").map(([k, v]) => k.endsWith("%") ? `${Math.round(v)}% ${k.slice(0, -1)}` : /^[A-Z0-9]+$/.test(k) ? `${Math.round(v)} ${k.toLowerCase()}` : `${k} ${v.toFixed(1)}`);
@@ -4558,7 +4642,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
   const droppable = opts.droppable ?? roster;
   const top = opts.top ?? 8;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
-  const drops = [...droppable, ...(env.openSpots ?? 0) > 0 ? [null] : []];
+  const drops = (env.openSpots ?? 0) > 0 ? [null] : [...droppable];
   const without = (drop) => drop ? roster.filter((p) => p.id !== drop.id) : roster;
   const dropEnv = (drop) => drop && env.rosterSpots !== undefined && roster.length <= env.rosterSpots ? { ...env, rosterSpots: env.rosterSpots - 1 } : env;
   const dropOnlyScore = (drop, weeks, cache) => {
@@ -5960,21 +6044,14 @@ function liveMoveScore(d, add, drop) {
 }
 
 // src/recent.ts
-var WINDOW_KEYS = ["last7", "last15", "last30"];
-var FORM_WEIGHTS = {
-  pickup: { minutes: { last7: 8, last15: 8, last30: 0, season: 1 }, rates: { last7: 0.25, last15: 0, last30: 0, season: 1 } },
-  rest_of_season: { minutes: { last7: 2, last15: 2, last30: 2, season: 1 }, rates: { last7: 0, last15: 0, last30: 0, season: 1 } }
-};
+var WINDOW_KEYS = ["last7", "last14", "last15", "last30"];
+var VALUE_WEIGHTS = { last7: 0.5, last14: 1, last30: 1, season: 1, last_season: 1, two_seasons_ago: 0.5 };
+var VALUE_MIN_GAMES = 3;
 var PAST_SEASON = { gamesCap: 40, untilGames: 30 };
-var FADE_FULL_GAMES = { volume: 15, slow: 25 };
-var SLOW_STATS = new Set(["stl", "blk", "fg3m", "fg3a"]);
-var PCT_SHRINK_ATTEMPTS = { fg_pct: 250, ft_pct: 75 };
-var fadeWeight = (stat, g) => Math.min(1, g / (SLOW_STATS.has(stat) ? FADE_FULL_GAMES.slow : FADE_FULL_GAMES.volume));
 var FULL_SEASON_MIN_GP = 20;
-var RETURN_WINDOW_MIN_GAMES = 3;
 var ROLE_CHANGE_MPG = 10;
 var ROLE_CHANGE_EARLIER_MIN_GAMES = 5;
-var ROLE_CHANGE_MIN_GAMES = { last7: 2, last15: 4, last30: 99, season: 2 };
+var ROLE_CHANGE_MIN_GAMES = { last7: 2, last14: 99, last15: 4, last30: 99, season: 2 };
 var LOW_CONFIDENCE_GAMES = 5;
 function seasonGamesOf(players, current) {
   let m = 0;
@@ -6003,33 +6080,34 @@ function validWindow(w) {
   return !!w && Number.isInteger(w.gp) && w.gp > 0 && Number.isFinite(w.mpg) && w.mpg > 0 && w.mpg <= 60 && !!w.averages && [...REQUIRED].every((f) => Number.isFinite(w.averages[f]));
 }
 function blendPieces(pieces) {
-  const sum = (f, w, keep = () => true) => pieces.reduce((t, x) => keep(x) ? t + w(x) * x.g * f(x) : t, 0);
-  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
+  const get = (x, f) => x.avg[f];
+  const has = (f) => (x) => typeof get(x, f) === "number" && Number.isFinite(get(x, f));
+  const avgOf = (f, keep) => {
+    const den = pieces.reduce((t, x) => keep(x) ? t + x.w : t, 0);
+    return den > 0 ? pieces.reduce((t, x) => keep(x) ? t + x.w * get(x, f) : t, 0) / den : undefined;
+  };
   const out = {};
   for (const f of COUNTING) {
-    const has = (x) => typeof x.avg[f] === "number";
-    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
-    if (minDen <= 0) {
+    const v = avgOf(f, has(f));
+    if (v === undefined) {
       if (REQUIRED.has(f))
         out[f] = 0;
       continue;
     }
-    const rate = sum((x) => x.avg[f], (x) => x.wRate, has) / minDen;
-    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
+    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, v) : v;
   }
   for (const [f, made, att] of PCT2) {
-    const num = (x) => x.avg[made];
-    const hasMade = (x) => typeof num(x) === "number" && Number.isFinite(num(x));
-    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
-      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
-      out[f] = den > 0 ? sum((x) => num(x), (x) => x.wRate, hasMade) / den : 0;
+    const hasMade = (x) => has(made)(x) && has(att)(x);
+    if (pieces.some(hasMade)) {
+      const den = pieces.reduce((t, x) => hasMade(x) ? t + x.w * get(x, att) : t, 0);
+      out[f] = den > 0 ? pieces.reduce((t, x) => hasMade(x) ? t + x.w * get(x, made) : t, 0) / den : 0;
       continue;
     }
-    const hasPct = (x) => Number.isFinite(x.avg[f]);
-    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
-    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
+    const hasPct = (x) => has(f)(x) && has(att)(x);
+    const den = pieces.reduce((t, x) => hasPct(x) ? t + x.w * get(x, att) : t, 0);
+    out[f] = den > 0 ? pieces.reduce((t, x) => hasPct(x) ? t + x.w * get(x, f) * get(x, att) : t, 0) / den : 0;
   }
-  out.min = minutes;
+  out.min = pieces.reduce((t, x) => t + x.w * x.mpg, 0) / pieces.reduce((t, x) => t + x.w, 0);
   return out;
 }
 var AVERAGE_PLAYER = "average player";
@@ -6071,94 +6149,77 @@ function rookieRuleFor(players, reference, asOf, seasonStart) {
   return base ? { ...base, asOf, ...seasonStart ? { averageUntil: rookieAverageUntil(seasonStart) } : {} } : undefined;
 }
 function estimateForm(p, o) {
-  const W = FORM_WEIGHTS[o.horizon];
   const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
   const gS = cur?.gp ?? 0;
-  const pieces = [];
   const games = { season: gS };
   const ref = startYear(o.reference);
-  let past;
-  if (gS < PAST_SEASON.untilGames) {
-    const line = (b) => p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
-    past = [0, 1, 2].map(line).find((s) => s && s.gp >= FULL_SEASON_MIN_GP) ?? (gS === 0 ? [0, 1, 2].map(line).find((s) => s) : line(0));
-  }
-  const rookie = !past && o.rookie && !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
+  const line = (back) => p.seasons.find((s) => s.season === seasonLabel(ref - back) && s.gp > 0 && s.mpg > 0);
+  let last = line(0), older = line(1);
+  const rookie = !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
   if (rookie && rookie.averageUntil && rookie.asOf <= rookie.averageUntil) {
     const basis = { basis: "average_player", games, mpg: r1(rookie.mpg), confidence: "low", rookie: { counted_as: "average", until: rookie.averageUntil } };
     return { averages: { ...rookie.prior }, confidence: "low", effectiveGames: 0, seasonsUsed: [], basis };
   }
-  if (rookie && gS < PAST_SEASON.untilGames)
-    past = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
-  const missed = !!past && !rookie && past.season !== o.reference && (p.seasons.find((s) => s.season === o.reference)?.gp ?? 0) < FULL_SEASON_MIN_GP;
-  if (o.recent) {
-    for (const k of WINDOW_KEYS) {
+  if (rookie)
+    last = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
+  const all = [];
+  if (o.recent && gS > 0) {
+    const fourteen = o.recent.windows.last14 ? "last14" : "last15";
+    for (const [source, k] of [["last7", "last7"], ["last14", fourteen], ["last30", "last30"]]) {
       if (!o.recent.windows[k])
         continue;
       const w = p.recent?.[k];
       games[k] = validWindow(w) ? w.gp : 0;
-      if (missed && validWindow(w) && w.gp < RETURN_WINDOW_MIN_GAMES)
-        continue;
-      if (validWindow(w) && gS > 0)
-        pieces.push({ part: k, g: w.gp, mpg: w.mpg, avg: w.averages, wMin: W.minutes[k], wRate: W.rates[k] });
+      if (validWindow(w))
+        all.push({ source, label: k, g: w.gp, mpg: w.mpg, avg: w.averages, w: VALUE_WEIGHTS[source] });
     }
   }
   if (cur && cur.mpg > 0)
-    pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
-  if (past) {
-    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: 1, wRate: 1 });
+    all.push({ source: "season", label: "season", g: gS, mpg: cur.mpg, avg: cur.averages, w: VALUE_WEIGHTS.season });
+  if (last) {
+    all.push({ source: "last_season", label: last.season, g: last.gp, mpg: last.mpg, avg: last.averages, w: VALUE_WEIGHTS.last_season });
     if (!rookie)
-      games.last_season = past.gp;
+      games.last_season = last.gp;
   }
-  if (pieces.length === 0 || !past && gS < CURRENT_MIN_GAMES) {
+  if (older && !rookie) {
+    all.push({ source: "two_seasons_ago", label: older.season, g: older.gp, mpg: older.mpg, avg: older.averages, w: VALUE_WEIGHTS.two_seasons_ago });
+    games.two_seasons_ago = older.gp;
+  }
+  const enough = all.filter((x) => x.g >= VALUE_MIN_GAMES);
+  const pieces = enough.length ? enough : all;
+  if (pieces.length === 0 || !enough.length && !last && gS < CURRENT_MIN_GAMES) {
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
-  const own = pieces.filter((x) => x.part !== "past");
-  const thisPieces = gS > 0 && own.length ? own : pieces;
-  const out = blendPieces(thisPieces);
-  const pastPiece = gS > 0 && own.length ? pieces.find((x) => x.part === "past") : undefined;
-  if (pastPiece) {
-    const prior = blendPieces([pastPiece]);
-    for (const f of [...COUNTING, "min"]) {
-      if (out[f] === undefined || prior[f] === undefined)
-        continue;
-      const w = fadeWeight(f, gS);
-      out[f] = w * out[f] + (1 - w) * prior[f];
-    }
-    for (const [f, made, att] of PCT2) {
-      if (out[f] === undefined || prior[f] === undefined)
-        continue;
-      const attempts = cur.averages[att] * gS;
-      const w = attempts / (attempts + PCT_SHRINK_ATTEMPTS[f]);
-      out[f] = w * out[f] + (1 - w) * prior[f];
-      if (out[made] !== undefined)
-        out[made] = out[att] * out[f];
-    }
-  }
+  const out = blendPieces(pieces);
   const minutes = out.min;
   const averages = out;
-  const effectiveGames = gS + (past ? Math.min(past.gp, PAST_SEASON.gamesCap) * (gS > 0 ? 1 - fadeWeight("pts", gS) : 1) : 0);
-  const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
-  const confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && past && !few ? "medium" : "low";
-  const parts = [
-    ...WINDOW_KEYS.filter((k) => pieces.some((x) => x.part === k && (x.wMin > 0 || x.wRate > 0))),
-    ...gS > 0 ? ["season"] : [],
-    ...past ? [past.season] : []
-  ];
-  const basis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
+  const used = (src) => pieces.some((x) => x.source === src);
+  const lastUsed = used("last_season"), olderUsed = used("two_seasons_ago");
+  const cap = (g) => Math.min(g, PAST_SEASON.gamesCap);
+  const effectiveGames = (used("season") ? gS : 0) + (lastUsed ? cap(last.gp) * VALUE_WEIGHTS.last_season : 0) + (olderUsed ? cap(older.gp) * VALUE_WEIGHTS.two_seasons_ago : 0);
+  const pastUsed = lastUsed || olderUsed;
+  const few = pastUsed && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
+  const confidence = !enough.length ? "low" : gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && pastUsed && !few ? "medium" : "low";
+  const basis = { basis: pieces.map((x) => x.label).join("+"), games, mpg: r1(minutes), confidence };
   if (few) {
     basis.few_games = true;
     if (cur)
       basis.season_mpg = r1(cur.mpg);
   }
-  if (missed && past)
-    basis.missed_season = { season: o.reference, from: past.season };
-  const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < RETURN_WINDOW_MIN_GAMES) : []);
-  if (rookie && past)
+  if (!rookie && !lastUsed && olderUsed)
+    basis.missed_season = { season: o.reference, from: older.season };
+  if (rookie && lastUsed)
     basis.rookie = { counted_as: "fading", ...rookie.averageUntil ? { until: rookie.averageUntil } : {} };
-  const rc = roleChange(p, cur, rookie ? undefined : past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
+  const leftOut = new Set(basis.missed_season ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < VALUE_MIN_GAMES) : []);
+  const rc = roleChange(p, cur, rookie ? undefined : last ?? older, o.recent, leftOut);
   if (rc)
     basis.role_change = rc;
-  const seasonsUsed = [...gS > 0 ? [o.current] : [], ...past ? [past.season] : []];
+  const curUsed = pieces.some((x) => x.source === "season" || x.source === "last7" || x.source === "last14" || x.source === "last30");
+  const seasonsUsed = [
+    ...curUsed ? [o.current] : [],
+    ...lastUsed ? [last.season] : [],
+    ...olderUsed ? [older.season] : []
+  ];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
   return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted && !rookie ? { currentSeasonOnly: true } : {}, basis };
 }
@@ -6217,14 +6278,14 @@ function missedSeasonNote(b) {
   return `Missed ${b.missed_season.season}: valued from ${b.missed_season.from}${now}.`;
 }
 function formNote(horizon, recent) {
-  const W = FORM_WEIGHTS[horizon];
-  const list = (w) => ["last7", "last15", "last30", "season"].filter((k) => w[k] > 0).map((k) => `${k} ${w[k]}`).join(", ");
   const head = horizon === "pickup" ? "Players are valued on current form for the next week:" : "Players are valued on current form for the rest of the season:";
-  const past = `last season fades out per stat as this season's games add up: this season counts fully after ${FADE_FULL_GAMES.volume} games (${FADE_FULL_GAMES.slow} for steals, blocks and threes); FG% and FT% lean on last season by this season's attempts (${PCT_SHRINK_ATTEMPTS.fg_pct} and ${PCT_SHRINK_ATTEMPTS.ft_pct}) until ${PAST_SEASON.untilGames} games; alone for a player with no game this season; never a multi-season average.`;
-  if (!recent) {
-    return `${head} this data file has no last-7/15/30-day splits, so each player is valued on his season to date instead of his recent games; ${past}`;
-  }
-  return `${head} minutes per game from ${list(W.minutes)} (weights per game), per-minute production from ${list(W.rates)}; ${past} Recent games through ${recent.through}. Each player's \`basis\` lists the parts used and the games in each.`;
+  const W = VALUE_WEIGHTS;
+  const seasons = `this season ${W.season}, last season ${W.last_season}, two seasons ago ${W.two_seasons_ago}`;
+  const rule = `a weighted average of per-game stats, any source with fewer than ${VALUE_MIN_GAMES} games left out and the rest rescaled; FG% and FT% are weighted made over weighted attempted.`;
+  if (!recent)
+    return `${head} ${seasons}, ${rule} This data file has no last-7/14/30-day splits, so the recent windows are left out.`;
+  const fourteen = recent.windows.last14 ? "last 14 days" : "last 15 days (this file has no 14-day window)";
+  return `${head} last 7 days ${W.last7}, ${fourteen} ${W.last14}, last 30 days ${W.last30}, ${seasons}, ${rule} Recent games through ${recent.through}. Each player's \`basis\` lists the sources used and the games in each.`;
 }
 
 // src/sofar.ts
@@ -6440,8 +6501,18 @@ function analyzeAny(input, snapshotIn, codes, weights) {
   const myEntries = resolveList(input.roster, snapshot, estimatedRos, names);
   const myActive = myEntries.filter((e) => !e.il);
   const counted0 = Math.max(roster_spots, myActive.length);
-  const typical0 = typicalAnyOpponents(poolRos, { teams, rosterSpots: roster_spots }, roster_spots, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
-  const mine0 = anyTotals(myActive.map((e) => ({ base: e.base, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), counted0);
+  const seasonGames = gamesIn(null);
+  const typical0 = typicalAnyOpponents(poolRos, { teams, rosterSpots: roster_spots }, roster_spots, seasonGames, { leagues: 300, seed });
+  const openSpots0 = Math.max(0, roster_spots - myActive.length);
+  const fillers0 = [];
+  if (openSpots0 > 0) {
+    const drafted = poolRos.slice(0, teams * roster_spots);
+    const mean = Object.fromEntries(Object.keys(drafted[0].base).map((k) => [k, drafted.reduce((t, p) => t + p.base[k], 0) / drafted.length]));
+    const value = drafted.reduce((t, p) => t + p.value, 0) / drafted.length;
+    for (let i = 0;i < openSpots0; i++)
+      fillers0.push({ base: mean, games: seasonGames(), value });
+  }
+  const mine0 = anyTotals([...myActive.map((e) => ({ base: e.base, games: seasonGames(e.team), value: e.value, positions: e.positions })), ...fillers0], counted0);
   const ranking = weights ? [] : codes.map((c) => {
     const mineV = categoryValue(c, mine0.t);
     const worse = typical0.filter((o) => isLowerCategory(c) ? categoryValue(c, o.t) > mineV : categoryValue(c, o.t) < mineV).length;
@@ -6461,7 +6532,7 @@ function analyzeAny(input, snapshotIn, codes, weights) {
       teams,
       leagues: 300,
       counted: myActive.length,
-      week: true,
+      week: false,
       daily: input.league.lineup_lock === "daily",
       il: input.roster.filter((r) => r.status === "IL").map((r) => {
         const h = resolvePlayer(r.name, snapshot.players);
@@ -7811,6 +7882,10 @@ function analyzeRoto(input, snapshotIn) {
           const h = resolvePlayer(c.name, snapshot.players);
           const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
           return e?.team ? teamLeft(e.team) : undefined;
+        },
+        value: (c) => {
+          const h = resolvePlayer(c.name, snapshot.players);
+          return h.status === "matched" ? estimated.get(h.player.id)?.value : undefined;
         }
       });
       candList = built.candidates;
@@ -9343,7 +9418,15 @@ function analyze(input, snapshotIn) {
   const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
   let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
-  const sim = pool.map((p) => {
+  const simSeasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  const simRecent = splitsFor(snapshot.recent, currentSeason);
+  const simForm = [];
+  for (const sp of snapshot.players) {
+    const e = estimateForm(sp, { reference, current: currentSeason, horizon: "rest_of_season", recent: simRecent, seasonGames: simSeasonGames });
+    if (e.averages)
+      simForm.push({ player_id: sp.id, averages: e.averages });
+  }
+  const sim = simForm.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
@@ -10198,14 +10281,14 @@ function explainUnranked(u, roster, slots, daily = false) {
     if (u.reason === "bench-only")
       return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
     if (u.drop === null)
-      return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but the days he would be placed in a counted slot do not improve your weekly win chance. ${DAILY_LIMIT}` };
+      return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and the days he would be placed in a counted slot are not above that. ${DAILY_LIMIT}` };
     return { ...r, would_replace: u.drop.name, explanation: `${by} Swapping him for ${u.drop.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
   }
   if (u.reason === "bench-only") {
     return { ...r, explanation: `He would rank ${ord2(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
   if (u.drop === null)
-    return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but in this model he does not improve your weekly win chance. ${MODEL_LIMIT}` };
+    return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and in this model he is not above that. ${MODEL_LIMIT}` };
   const drop = u.drop;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord2(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord2(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
@@ -10291,6 +10374,10 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
         const h = resolvePlayer(c.name, snapshot.players);
         const e = h.status === "matched" ? st.estimated.get(h.player.id) : undefined;
         return e ? w0first.gamesFor(e.team) : undefined;
+      },
+      value: (c) => {
+        const h = resolvePlayer(c.name, snapshot.players);
+        return h.status === "matched" ? st.estimated.get(h.player.id)?.value : undefined;
       }
     });
     candList = built.candidates;
@@ -10498,7 +10585,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
@@ -15192,6 +15279,7 @@ function readStatus() {
 }
 
 // src/yahoo/waiver-run.ts
+var BLEND_WINDOWS = ["last7", "last30", "season"];
 var MAX_CONSIDER = 5;
 var POINTS_SORTS = 3;
 var MAX_CATEGORY_SORTS = 8;
@@ -15271,7 +15359,7 @@ async function analyzeYahooWaiver(a, d) {
   const reads = { ...d.reads, league: async (lk, tk) => leagueRead ??= await d.reads.league(lk, tk) };
   const { league, notes: leagueNotes, weekly_add_limit } = await reads.league(a.league_key, a.team_key);
   const notes = [...leagueNotes];
-  const window2 = a.window ?? "last7";
+  const windows = a.window ? [a.window] : [...BLEND_WINDOWS];
   const roto = league.format === "roto";
   let request, snapshot, bundled, adds_left, read = { today };
   let open = null;
@@ -15313,7 +15401,7 @@ async function analyzeYahooWaiver(a, d) {
   }
   const sorts = sortsFor(league, open, a.targets ?? []);
   const [fa, asked, mates] = await Promise.all([
-    reads.freeAgents(a.league_key, sorts),
+    reads.freeAgents(a.league_key, sorts, windows),
     considered(d, a.league_key, a.consider ?? [], notes),
     roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => {
       return;
@@ -15361,8 +15449,8 @@ async function analyzeYahooWaiver(a, d) {
     notes,
     read: {
       ...read,
-      window: window2,
-      sorts: fa.lists.map((l) => l.by),
+      windows,
+      sorts: [...new Set(fa.lists.map((l) => l.by))],
       ...asked ? { asked: asked.players.map((p) => p.name) } : {},
       ...adds_left !== undefined ? { adds_left } : {},
       seconds: { reading: Math.round((total - calcMs) / 100) / 10, calculator: Math.round(calcMs / 100) / 10 }
@@ -15994,6 +16082,10 @@ async function freeAgentLists(y, leagueKey, sorts, window2, status) {
   }));
   return { lists, notes };
 }
+async function freeAgentsOver(y, leagueKey, sorts, windows, status) {
+  const each = await Promise.all(windows.map((w) => freeAgentLists(y, leagueKey, sorts, w, status)));
+  return { lists: each.flatMap((r) => r.lists), notes: [...new Set(each.flatMap((r) => r.notes))] };
+}
 var APOS = /['’‘`´]/g;
 var HAS_APOS = /['’‘`´]/;
 async function searchPlayers(y, leagueKey, name) {
@@ -16030,7 +16122,7 @@ function readsFor(y) {
       const l = await leagueOf(y, leagueKey, t);
       return { league: l.linked.league, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit, card: l.linked.card };
     },
-    freeAgents: (leagueKey, sorts) => freeAgentLists(y, leagueKey, sorts, "last7", "FA"),
+    freeAgents: (leagueKey, sorts, windows) => freeAgentsOver(y, leagueKey, sorts, windows ?? ["last7"], "FA"),
     allRosters: (leagueKey) => allRosters(y, leagueKey),
     standings: (leagueKey) => y.get(`/league/${assertLeagueKey(leagueKey)}/standings`),
     settings: (leagueKey) => y.get(`/league/${assertLeagueKey(leagueKey)}/settings`)
@@ -16266,14 +16358,14 @@ var READ_TOOLS = [
   },
   {
     name: "yahoo_analyze_waiver",
-    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
+    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, each over the last 7 days, last 30 days and season, then ordered by each player's blended value, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
     inputSchema: obj({
       team_key: TEAM,
       targets: s("array", "Categories the user says they are going for.", { items: { type: "string" } }),
       punt: s("array", "Categories the user has STATED they punt (never suggest one).", { items: { type: "string" } }),
       consider: s("array", `Players the user is thinking of adding, by name (at most ${MAX_CONSIDER}).`, { items: { type: "string" }, maxItems: MAX_CONSIDER }),
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
-      window: s("string", "What the free-agent lists are sorted over: last7 (default, the 7 days through yesterday), last30 or season.", { enum: ["last7", "last30", "season"] }),
+      window: s("string", "Only when the user asks for one window: last7 (the 7 days through yesterday), last30 or season. Default: all three, merged and ordered by each player's blended value (issue #214).", { enum: ["last7", "last30", "season"] }),
       horizon_weeks: s("integer", "Weeks the moves are scored over, this week first (default 2, at most 4)."),
       rank_by: s("string", 'Default (live matchup): ranked by this matchup. "horizon" only when the user asks about the weeks after this matchup.', { enum: ["horizon", "this_matchup"] }),
       top: s("integer", "How many moves to return (default 8)."),
@@ -16284,12 +16376,12 @@ var READ_TOOLS = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const leagueKey = leagueKeyOf(teamKey);
-      const window2 = a.window in WINDOWS ? a.window : "last7";
+      const window2 = a.window in WINDOWS ? a.window : undefined;
       const base = readsFor(y);
       const reads = {
         ...base,
         matchup: (t, week) => READ_TOOLS.find((x) => x.name === "yahoo_matchup").run({ team_key: t, ...week ? { week } : {} }, y),
-        freeAgents: (lk, sorts) => freeAgentLists(y, lk, sorts, window2, "A"),
+        freeAgents: (lk, sorts, windows) => freeAgentsOver(y, lk, sorts, windows ?? [window2 ?? "last7"], "A"),
         rotoTotals: async (lk) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
         search: async (lk, name) => {
           const found = await searchPlayers(y, lk, name);
@@ -16309,7 +16401,7 @@ var READ_TOOLS = [
       return analyzeYahooWaiver({
         team_key: teamKey,
         league_key: leagueKey,
-        window: window2,
+        ...window2 ? { window: window2 } : {},
         ...list(a.targets) ? { targets: list(a.targets) } : {},
         ...list(a.punt) ? { punt: list(a.punt) } : {},
         ...list(a.consider) ? { consider: list(a.consider) } : {},

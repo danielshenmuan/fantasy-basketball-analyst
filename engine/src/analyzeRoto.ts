@@ -313,6 +313,11 @@ export function analyzeRoto(input: AnalyzeInput, snapshotIn: Snapshot): RotoOutp
           const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
           return e?.team ? teamLeft(e.team) : undefined;
         },
+        // Issue #214: ordered by each player's blended value, as in head-to-head.
+        value: (c) => {
+          const h = resolvePlayer(c.name, snapshot.players);
+          return h.status === "matched" ? estimated.get(h.player.id)?.value : undefined;
+        },
       });
       candList = built.candidates;
       poolInfo = built.info;

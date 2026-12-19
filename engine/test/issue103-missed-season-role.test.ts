@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { estimateForm, RETURN_WINDOW_MIN_GAMES, type SnapshotRecent } from "../src/recent";
+import { estimateForm, VALUE_MIN_GAMES, type SnapshotRecent } from "../src/recent";
 import type { SeasonLine } from "../src/types";
 
 /**
- * Issue #103: back from a missed season, a recent window of fewer than RETURN_WINDOW_MIN_GAMES ramp-up games is left out of
- * the estimate (issue #96), so `role_change` must not be read from it either: the flag and the value use the same windows.
+ * Issue #103: back from a missed season, a recent window of fewer than VALUE_MIN_GAMES ramp-up games is left out of
+ * the estimate (issue #96; since ADR 0008 every source needs that many), so `role_change` must not be read from it either: the flag and the value use the same windows.
  */
 const snap = JSON.parse(readFileSync(new URL("../../skills/team-check/data/snapshot.json", import.meta.url), "utf8"));
 const hali = snap.players.find((p: { name: string }) => p.name === "Tyrese Haliburton");
@@ -32,8 +32,8 @@ describe("missed-season role change uses the valuation's windows (issue #103)", 
     expect(e.basis!.basis).toBe("season+2024-25");
     expect(e.basis!.role_change).toEqual({ from_mpg: 32.9, to_mpg: 21, window: "season", vs: "last_season" });
   });
-  test(`${RETURN_WINDOW_MIN_GAMES} games back: the window is in the basis and its drop is reported`, () => {
-    const e = estimateForm(shape(RETURN_WINDOW_MIN_GAMES), o);
+  test(`${VALUE_MIN_GAMES} games back: the window is in the basis and its drop is reported`, () => {
+    const e = estimateForm(shape(VALUE_MIN_GAMES), o);
     expect(e.basis!.basis.split("+")).toContain("last7");
     expect(e.basis!.role_change).toEqual({ from_mpg: 32.9, to_mpg: 18.5, window: "last7", vs: "last_season" });
   });
