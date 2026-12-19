@@ -4558,7 +4558,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
   const droppable = opts.droppable ?? roster;
   const top = opts.top ?? 8;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
-  const drops = [...droppable, ...(env.openSpots ?? 0) > 0 ? [null] : []];
+  const drops = (env.openSpots ?? 0) > 0 ? [null] : [...droppable];
   const without = (drop) => drop ? roster.filter((p) => p.id !== drop.id) : roster;
   const dropEnv = (drop) => drop && env.rosterSpots !== undefined && roster.length <= env.rosterSpots ? { ...env, rosterSpots: env.rosterSpots - 1 } : env;
   const dropOnlyScore = (drop, weeks, cache) => {
@@ -10113,14 +10113,14 @@ function explainUnranked(u, roster, slots, daily = false) {
     if (u.reason === "bench-only")
       return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
     if (u.drop === null)
-      return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but the days he would be placed in a counted slot do not improve your weekly win chance. ${DAILY_LIMIT}` };
+      return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and the days he would be placed in a counted slot are not above that. ${DAILY_LIMIT}` };
     return { ...r, would_replace: u.drop.name, explanation: `${by} Swapping him for ${u.drop.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
   }
   if (u.reason === "bench-only") {
     return { ...r, explanation: `He would rank ${ord2(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
   if (u.drop === null)
-    return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but in this model he does not improve your weekly win chance. ${MODEL_LIMIT}` };
+    return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and in this model he is not above that. ${MODEL_LIMIT}` };
   const drop = u.drop;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord2(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord2(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };
