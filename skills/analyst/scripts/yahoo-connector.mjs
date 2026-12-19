@@ -8538,10 +8538,22 @@ function buildOutlookCard(o, inp, c) {
       label: m.label,
       ...rows(m),
       ...m.il_full?.length ? { il_full: ilFullNote(m.il_full) } : {},
+      ...titleNote(m) ? { title_note: titleNote(m) } : {},
       ...x ? { out_a_month: { players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, ...rows(x) } } : {}
     };
   }
   return card;
+}
+var TITLE_NOTE_POINTS = 1;
+var FLAT_WINS = 0.25;
+function titleNote(m) {
+  const t = m.delta_title_points;
+  if (t === undefined || m.round_delta_points === undefined || m.week_delta_points === undefined || Math.abs(t) < TITLE_NOTE_POINTS)
+    return;
+  const flat = Math.abs(m.delta_wins) < FLAT_WINS;
+  if (!flat && Math.sign(m.delta_wins) === Math.sign(t))
+    return;
+  return `The title chance goes ${t > 0 ? "up" : "down"} while the projected wins ${flat ? "stay about flat" : `go ${m.delta_wins > 0 ? "up" : "down"}`}: playoff rounds are played against a typical team in the playoff weeks, where this move changes your win chance by ${signed(m.round_delta_points)} points a round, against ${signed(m.week_delta_points)} points a week over the rest of the regular season.`;
 }
 var esc2 = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 var MONTHS9 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -8600,7 +8612,7 @@ function renderOutlookCard(card) {
     const row = (label, x, unit) => `<span>${label}</span><span>${one(x.before)}${unit} → ${one(x.after)}${unit}</span><span class="${dirClass2(x.delta)}">${signed(x.delta)}</span>`;
     const grid = (r) => `<div class="fa-mv">` + (r.playoff ? row("Playoff chance", r.playoff, "%") : "") + (r.records ? `<span>Projected record</span><span>${r.records.before} → ${r.records.after}</span><span class="${dirClass2(r.wins.delta)}">${signedWins(r.wins.delta)} category wins</span>` : row("Projected wins", r.wins, "")) + (r.title ? row("Title chance", r.title, "%") : "") + `</div>`;
     const oa = m.out_a_month;
-    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div>` + (oa ? `<div class="fa-mvh">${esc2(oa.players.join(", "))} back ${short3(oa.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc2(oa.players.join(", "))} out a month (back ${short3(oa.return_date)})</div>${grid(oa)}` : grid(m)) + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc2(m.il_full)}</div>` : "") + `</div>`;
+    html += `<div class="fa-move"><div class="fa-label">With the move: ${esc2(m.label)}</div>` + (oa ? `<div class="fa-mvh">${esc2(oa.players.join(", "))} back ${short3(oa.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc2(oa.players.join(", "))} out a month (back ${short3(oa.return_date)})</div>${grid(oa)}` : grid(m)) + (m.title_note ? `<div class="fa-assume fa-mvnote">${esc2(m.title_note)}</div>` : "") + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc2(m.il_full)}</div>` : "") + `</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc2(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;
@@ -8803,9 +8815,12 @@ function runOutlook(inp, roster, weekWin, seed = 1, each, opts) {
       return x.each;
     }) : undefined;
     const { summary, finalWins } = playOut(inp, per.map((x) => ({ win: x.win, tie: x.tie })), playoff, runs, seed, each && eachWeeks ? { weeks: eachWeeks, categories: each.categories, tieValue: each.tieValue } : undefined);
-    return { per, summary, finalWins };
+    return { per, playoff, summary, finalWins };
   };
   const base = sim(roster);
+  const pct1 = (x) => Math.round(x * 1000) / 10;
+  if (base.summary.playoffs)
+    base.summary.playoffs.round_week_win_pct = base.playoff.map(pct1);
   const total = [...base.finalWins.values()].reduce((a, b) => a + b, 0);
   const finalWinsPct = Object.fromEntries([...base.finalWins.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => [String(k), Math.round(v / total * 1000) / 10]));
   const out = {
@@ -8838,7 +8853,10 @@ function runOutlook(inp, roster, weekWin, seed = 1, each, opts) {
       const mv = norm(raw);
       const drop = new Set([...mv.drop ? [mv.drop] : [], ...mv.give ?? []].map((s) => s.toLowerCase()));
       const next = [...roster.filter((p) => !drop.has(p.name.toLowerCase())), ...mv.add ? [mv.add] : [], ...mv.get ?? []];
-      const m = sim(next).summary;
+      const run = sim(next), m = run.summary;
+      const mean = (xs) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+      const weekDelta = mean(run.per.map((x, i) => x.win - base.per[i].win));
+      const roundDelta = mean(run.playoff.map((x, i) => x - base.playoff[i]));
       const label = [mv.add ? `add ${mv.add.name}` : "", mv.drop ? `drop ${mv.drop}` : "", mv.give?.length ? `give ${mv.give.join(", ")}` : "", mv.get?.length ? `get ${mv.get.map((g) => g.name).join(", ")}` : ""].filter(Boolean).join(", ");
       return {
         label,
@@ -8849,8 +8867,11 @@ function runOutlook(inp, roster, weekWin, seed = 1, each, opts) {
           playoffs_make_pct: m.playoffs.make_pct,
           title_pct: m.playoffs.title_pct,
           delta_playoff_points: Math.round((m.playoffs.make_pct - base.summary.playoffs.make_pct) * 10) / 10,
-          delta_title_points: Math.round((m.playoffs.title_pct - base.summary.playoffs.title_pct) * 10) / 10
-        } : {}
+          delta_title_points: Math.round((m.playoffs.title_pct - base.summary.playoffs.title_pct) * 10) / 10,
+          round_week_win_pct: run.playoff.map(pct1),
+          round_delta_points: pct1(roundDelta)
+        } : {},
+        week_delta_points: pct1(weekDelta)
       };
     };
     out.move = score(inp.move);
