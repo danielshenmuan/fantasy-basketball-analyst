@@ -2,6 +2,11 @@ import type { NameResult, PlayerGames, PlayerRef, Scenario } from "./analyze";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gameWeights, gamesWithAvailability, type Availability } from "./availability";
 import { assignLineup, fieldDay, parsePositions, pickLineup, slotCount, type Slots } from "./lineup";
 import type { Entry } from "./moves";
+import { MATCHUP_DOUBTFUL_SHARE, MATCHUP_QUESTIONABLE_SHARE, scaleEntry } from "./pool";
+
+/** Issue #215: the note beside a Questionable or Doubtful player in this week's matchup. */
+export const matchupStatusNote = (status: "Questionable" | "Doubtful", share: number) =>
+  `${status} on the league page: counted at ${Math.round(share * 100)}% of his output in this week's matchup only (your rule); other tools count him as normal.`;
 import { resolvePlayer, unmatchedName, type Snapshot } from "./snapshot";
 
 /** One roster player as a weekly matchup sees him. */
@@ -160,7 +165,12 @@ export function resolveSide(list: PlayerRef[], label: string, side: "you" | "opp
     const end = ctx.weekEnd ?? addDays(ctx.weekStart ?? ctx.weekOf ?? ctx.asOf, 6);
     const back = r.status === "IL" && ctx.ilReturns !== undefined && !scen && av?.returnDate != null && av.returnDate <= end;
     const out = outAsk && !scen ? { out: { answer: outAsk, ...(r.return_date ? { return_date: r.return_date } : {}) } } : {};
-    rows.push({ entry: e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(scen ? { scenario: scen } : {}), ...(back ? { back } : {}), ...out });
+    // Issue #215 (Daniel, Dec 18; replaces #197's half): in this matchup only, a player the host lists Questionable counts at
+    // MATCHUP_QUESTIONABLE_SHARE of his output and one listed Doubtful at MATCHUP_DOUBTFUL_SHARE, unless a scenario says otherwise.
+    const tag = r.status !== "IL" && !scen ? (r.injury ?? "").trim().toUpperCase() : "";
+    const share = tag === "DOUBTFUL" || tag === "D" ? MATCHUP_DOUBTFUL_SHARE : tag === "Q" || tag === "QUESTIONABLE" ? MATCHUP_QUESTIONABLE_SHARE : 1;
+    if (share < 1) note = matchupStatusNote(tag === "D" || tag === "DOUBTFUL" ? "Doubtful" : "Questionable", share);
+    rows.push({ entry: share < 1 ? { ...scaleEntry(e, share), value: e.value * share } : e, positions: parsePositions(r.positions), games, left, active: r.status !== "IL" || back, lost, note, av, ...(scen ? { scenario: scen } : {}), ...(back ? { back } : {}), ...out });
   }
   if (ctx.ilReturns !== undefined && rows.some((x) => x.back)) {
     const cap = Math.max(ctx.ilReturns, rows.filter((x) => x.active && !x.back).length);

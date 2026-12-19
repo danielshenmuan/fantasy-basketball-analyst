@@ -4,7 +4,9 @@ A free, open-source fantasy basketball analyst for AI agents (ChatGPT, Claude, a
 
 It turns your league's rosters into plain answers: where your team is strong and weak in each category, who to pick up, and what trades make sense. Your agent reads your league; this project supplies the numbers and the method.
 
-**Status:** works for head-to-head category, head-to-head points and roto leagues. The engine, the data file (published nightly) and eight read-only skills exist as one Claude plugin, including draft help for snake drafts (back-tested on past seasons; not yet used in a real draft). To try the plugin: `/plugin marketplace add danielshenmuan/fantasy-basketball-analyst`, then install `fantasy-basketball-analyst`.
+**Status (2026-12-18):** works for head-to-head category, head-to-head points and roto leagues. The engine, the data file (published nightly) and eight read-only skills exist as one Claude plugin, including draft help for snake drafts (back-tested on past seasons; not yet used in a real draft). To try the plugin: `/plugin marketplace add danielshenmuan/fantasy-basketball-analyst`, then install `fantasy-basketball-analyst`. A hosted connector for ChatGPT and Claude on the web runs on the League History site (`/api/mcp`, steps at `/connect`); it is deployed and awaiting its first live test (issue #144).
+
+**Picking up the work:** start with [docs/handoff-2026-12-18.md](docs/handoff-2026-12-18.md) (rules, decisions, open work in order).
 
 ## Supported league formats
 
@@ -16,14 +18,16 @@ It turns your league's rosters into plain answers: where your team is strong and
 
 - **`analyst`**: the single entry point. Reads your saved league card, asks at most one question, and runs the right skill below.
 - **`setup`**: reads your league (Yahoo, live through the optional Yahoo connector or from its pages; ESPN; or pasted text), confirms the settings and roster with you, runs a first team check and saves a league card.
-- **`team-check`**: where your team is strong or weak. Each category gets a percentile against simulated leagues of your size, with a win chance for each category and the week. In a points league: where your expected week points sit. In roto: expected final points and finishing chances.
+- **`team-check`**: where your team is strong or weak. When the other teams' rosters can be read (always in one-call Yahoo mode), each category is ranked against your real leaguemates as an average week with its unit (for example "assists 2nd of 12 at 132.0 a week"), every player counted, bench and injured included from their return date. Only when rosters can't be read does it fall back to percentiles against simulated leagues of your size. In a points league: where your expected week points sit. In roto: expected final points and finishing chances.
 - **`matchup`**: this week against your real opponent, counting each player's real games from the NBA schedule. Win, tie and loss chances for the week and each category. Handles a week already under way, lineup slots, injury scenarios, and daily lineups and streaming in daily-lock leagues.
-- **`waiver`**: ranks each pickup (with its best drop) by how much it changes your weekly win chance, or in roto your expected final points. Respects your add limit and IL slots.
-- **`trade`**: scores a trade by how it changes your weekly win chance (and the other team's, when their roster is known), and can search offers (one-for-one or packages, or for selling a named player; with a stated punt, ranked by your kept categories). In roto: the change in expected final points for both sides.
+- **`waiver`**: ranks each pickup (with its best drop) by how much it changes this week's matchup against your real opponent (each category's win chance before → after), or in roto your expected final points. Drops are checked against the leaguemates' real rosters; the only cost of a pickup is the drop (it never advises saving an add). Respects your add limit, IL slots and open slots on set-lineup days, and lists anything skipped for time.
+- **`trade`**: scores a trade by how it changes your average week over the rest of the regular season, from next week, against the league's real teams (and the other team's, when their roster is known); whether they would accept leans on Yahoo % rostered more than on our rank. It can search offers (one-for-one or packages, or for selling a named player; with a stated punt, ranked by your kept categories). In roto: the change in expected final points for both sides.
 - **`outlook`**: rest of season and playoffs for head-to-head leagues. Projected wins, playoff chance, seed chances and title chance, and how a move changes them.
 - **`draft`**: live snake-draft help for head-to-head category and points leagues. At your pick, ranks the best available players by how much each raises your season-long week win chance, measured by finishing the rest of the draft many times with each one on your roster. See [docs/draft-help.md](docs/draft-help.md).
 
 Every number is measured: a move's value is the difference between two simulations. The skills add no advice that was not measured.
+
+Injured players: a Doubtful player is never recommended, a Questionable one only with the risk stated. In this week's matchup only, a rostered Questionable player counts at 50% and a Doubtful one at 0%. OUT and IL players count from their return date (one you give, else ESPN's published date, labelled "ESPN return date"; Yahoo gives none), with a short ramp-up. Early in a season, last season's numbers fade out per stat on a fixed schedule; rookies count as last season's average player for two weeks, then fade in. Details: [docs/scoring-formulas.md](docs/scoring-formulas.md) and [docs/recent-form.md](docs/recent-form.md).
 
 There are two player numbers. **Fantasy Value** (category z-scores times one fixed weight table) is used in every analysis. **Fantasy Ranking** (Fantasy Value with each category z above 1 squashed to 1 + ln z, minus the player's worst category) orders the ranking lists. Both are defined in [docs/scoring-formulas.md](docs/scoring-formulas.md), and no other method exists in the code.
 
@@ -36,7 +40,9 @@ There are two player numbers. **Fantasy Value** (category z-scores times one fix
 ## Not built yet
 
 - **Draft help for roto, auction and keeper drafts.** Snake drafts in head-to-head leagues only (ADR 0005). Draft help has not yet been used in a real draft; that check waits for the next season's drafts (issue #11).
-- **NBA Cup games with teams still TBD** (issue #8): knockout games whose teams are not decided yet have no team in the schedule, so some teams' game counts for that week may be low. The output warns (`schedule_incomplete`); the counts fill in once a source names the teams.
+- **The new player value model** (ANA-223 + ANA-224): simple weighted per-game averages over 7 days, 14 days, 30 days, season, last season and two seasons ago. Decided, not built; needs the nightly snapshot change DATA-96 first.
+
+NBA Cup knockout games whose teams are still TBD are filled in once a source names the teams; until then the output warns (`schedule_incomplete`, issue #8, closed).
 
 ## Layout
 

@@ -55,7 +55,7 @@ export function madeAttempted(v: unknown): [number, number] | null {
 // ── players ─────────────────────────────────────────────────────────────────
 
 /**
- * Yahoo status -> the engine's injury tag. O -> OUT; INJ, SUSP, NA as they are; Q, GTD, DTD and any code we have not seen ->
+ * Yahoo status -> the engine's injury tag. O -> OUT; INJ, SUSP, NA as they are; P -> PROBABLE (plays), D -> DOUBTFUL, OFS -> OFS (out for the season); Q, GTD, DTD and any code we have not seen ->
  * the code itself when the engine treats it as a game-time decision, else GTD (questionable).
  */
 export function injuryTag(p: Pick<YahooPlayer, "status" | "status_code">): string | undefined {
@@ -67,6 +67,11 @@ export function injuryTag(p: Pick<YahooPlayer, "status" | "status_code">): strin
     case "NA": return "NA";
     default: {
       const c = p.status_code.trim().toUpperCase();
+      // Issue #191 (checked live Dec 17): Yahoo sends P (Probable), D (Doubtful) and OFS (Out For Season) as their own codes. They
+      // were all collapsed to a game-time decision, so an out-for-season player counted as playing. Keep them apart.
+      if (c === "OFS") return "OFS";
+      if (c === "P") return "PROBABLE";
+      if (c === "D") return "DOUBTFUL";
       return c === "GTD" || c === "DTD" || c === "Q" ? c : "GTD";
     }
   }
@@ -164,7 +169,7 @@ export interface LinkedLeague {
     teams: number; roster_spots: number; slots: string[]; il_slots: number; il_eligible_statuses?: string[];
     format?: Format; categories?: string[]; scoring?: Record<string, number>;
     lineup_lock?: "daily" | "weekly"; matchup_periods: MatchupPeriod[];
-    season_end?: string; playoffs?: { first_week?: string; teams?: number }; trade_review?: "league_vote" | "commissioner" | "none";
+    season_end?: string; /** Issue #212: Yahoo's start_date. */ season_start?: string; playoffs?: { first_week?: string; teams?: number }; trade_review?: "league_vote" | "commissioner" | "none";
   };
   /** The rest of the league card. */
   card: {
@@ -245,6 +250,8 @@ export function linkedLeague(parsedSettings: AnyObj, weeks: GameWeek[]): LinkedL
   else notes.push(`Lineup deadline "${deadline}" was not mapped: ask whether lineups lock daily or weekly.`);
   const end = ymd(l?.end_date);
   if (end) league.season_end = end;
+  const start = ymd(l?.start_date);
+  if (start) league.season_start = start;
   const playoffTeams = num(s?.num_playoff_teams);
   const startWeek = str(s?.uses_playoff) === "0" ? null : num(s?.playoff_start_week);
   const firstWeek = startWeek !== null ? (weeks.find((w) => w.week === startWeek)?.start ?? null) : null;

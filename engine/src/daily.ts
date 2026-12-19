@@ -2,6 +2,7 @@ import type { Scenario, PlayerRef } from "./analyze";
 import { addDays, gameWeights } from "./availability";
 import { fieldDay, parsePositions, slotCount, type Slots } from "./lineup";
 import { expectedOver, type CategoryStatus } from "./catstatus";
+import { doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable } from "./pool";
 import { buildPool, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, type CandidateList, type PoolInfo, type UserAvailability } from "./pool";
 import type { RoleChange } from "./recent";
 import { CATEGORIES } from "./types";
@@ -105,7 +106,17 @@ export interface DailyOutput {
      * `categories_delta_points` (category leagues): the change in each category's win chance, in points, from the same simulated
      * weeks as `week_win_pct` (issue #46). `expected_points_delta` (points leagues): the change in your expected points.
      */
-    moves: ({ add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean; /** Issue #57: when to make the move; the numbers use this timing. */ timing: MoveTiming } & MoveEffect & PickInfo & DropInfo)[];
+    moves: ({
+      add: string; drop: string | null; days_played: string[]; week_win_pct: number; delta_points: number; addable: boolean; /** Issue #57: when to make the move; the numbers use this timing. */ timing: MoveTiming;
+      /** Issue #219: the days in `days_played` the added player is placed in a counted slot. */
+      counted_days: string[];
+      /** Issue #219: the days in `days_played` your lineup is already full, so he sits (he counts for nothing those days). */
+      full_days: string[];
+      /** Issue #215: he is listed Questionable (or a game-time decision): the risk, in one line. */
+      risk?: string;
+    } & MoveEffect & PickInfo & DropInfo)[];
+    /** Issue #215: candidates left out because the league page lists them Doubtful (never suggested). */
+    doubtful_skipped?: string[];
     /** Issue #58: a streamer would help only by dropping a player who may not be dropped (the rule, `keep` or `droppable`): "No drop is worth it." */
     no_drop?: true;
     /** Issue #58: the best drop would be a player who is out, but the injured list is full: "IL full (4 of 4): move one back or drop a bench player." */
@@ -227,6 +238,8 @@ export interface StreamPlan {
     /** Issue #160: a step added for its games within VOLUME_TOLERANCE rather than for a gain (its `delta_points` may be negative). */
     for_games?: true;
     ownership?: { pct_rostered?: number; pct_change?: number };
+    /** Issue #215: he is listed Questionable (or a game-time decision): the risk, in one line. */
+    risk?: string;
   } & MoveEffect & PickInfo & DropInfo)[];
   /**
    * Every day of the matchup period: who holds the streaming spot (the player step one drops, or null for an open spot, until the
@@ -348,6 +361,8 @@ export interface MoveEffect {
    * same reference (the ranking), and each category's part of that change (they add up to it).
    */
   expected_categories?: number; delta_categories?: number; categories_delta?: Record<string, number>;
+  /** Issue #218: each category's win chance, whole percent, before (no move) and after: [before, after]. */
+  categories_pct?: Record<string, [number, number]>;
 }
 
 /**
@@ -508,11 +523,18 @@ export function runDaily<T>(
     return [x.date, new Set(x.starters.map(byName))] as const;
   }));
   const mySet = setOf(d.set_lineup), oppSet = setOf(d.opponent_set_lineup);
-  /** One day's lineup. Your side: forced starts first, benches out. A lineup set on the site that day: only those players. */
+  /** Your roster as read: a player not on it is an add (a streamer or a waiver pickup). */
+  const rosterIds = new Set(a.me.rows.map((r) => r.entry.id));
+  /**
+   * One day's lineup. Your side: forced starts first, benches out. A lineup set on the site that day: those players first; of the
+   * rest only an add may play, in a slot the set lineup leaves open (issue #219: the user puts a new pickup in an empty slot,
+   * which the set lineup, read before the add, cannot show). Rostered players the user left on the bench stay there.
+   */
   const pickDay = (rows: Row[], day: string, mine = true) => {
     const set = (mine ? mySet : oppSet).get(day);
-    const avail = rows.filter((r) => r.active && (!set || set.has(r.entry.id)) && !(mine && benches.get(r.entry.id)?.has(day)))
-      .map((r) => ({ r, value: r.entry.value + (mine && starts.get(r.entry.id)?.has(day) ? BIG : 0), positions: r.positions, games: r.dates.get(day) ?? 0 }));
+    const inSet = (r: Row) => Boolean(set?.has(r.entry.id));
+    const avail = rows.filter((r) => r.active && (!set || inSet(r) || (mine && !rosterIds.has(r.entry.id))) && !(mine && benches.get(r.entry.id)?.has(day)))
+      .map((r) => ({ r, value: r.entry.value + (mine && starts.get(r.entry.id)?.has(day) ? BIG : 0) + (set && inSet(r) ? BIG : 0), positions: r.positions, games: r.dates.get(day) ?? 0 }));
     return fieldDay(avail, a.lineupSlots, (p) => p.games);
   };
   const dayLineups = (rows: Row[], mine = true) => {
@@ -801,11 +823,16 @@ export function runDaily<T>(
     const options: Option[] = [];
     const found: Option[] = [];
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
-    const pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number } }[] = [];
+    const pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number }; /** Issue #215. */ risk?: string }[] = [];
     let simulated = 0;
+    // Issue #215: a Doubtful player is never suggested; a Questionable one only with the risk stated.
+    const doubtfulSkipped = new Set(poolInfo?.doubtful ?? []);
+    const riskOf = new Map<number, string>();
     for (const c of candidates) {
+      if (taggedDoubtful(c.injury)) { doubtfulSkipped.add(c.name); continue; }
       const h = resolvePlayer(c.name, snapshot.players);
       if (h.status !== "matched") { notes.push(`WARNING: streaming candidate "${c.name}" ${h.status === "ambiguous" ? "could be more than one player" : "was not found"}; skipped.`); continue; }
+      if (c.injury && taggedQuestionable(c.injury)) riskOf.set(h.player.id, questionableRisk(h.player.name, c.injury));
       if (avail.exclude.has(h.player.id)) continue;
       const e0 = a.estimated.get(h.player.id);
       if (!e0 || base.some((r) => r.entry.id === e0.id)) continue;
@@ -815,7 +842,7 @@ export function runDaily<T>(
       const own = typeof (c as { pct_rostered?: unknown }).pct_rostered === "number" || typeof (c as { pct_change?: unknown }).pct_change === "number"
         ? { ...(typeof (c as { pct_rostered?: unknown }).pct_rostered === "number" ? { pct_rostered: (c as { pct_rostered: number }).pct_rostered } : {}), ...(typeof (c as { pct_change?: unknown }).pct_change === "number" ? { pct_change: (c as { pct_change: number }).pct_change } : {}) }
         : undefined;
-      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...(own ? { ownership: own } : {}) });
+      pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...(own ? { ownership: own } : {}), ...(riskOf.has(e.id) ? { risk: riskOf.get(e.id)! } : {}) });
       if (row.dates.size === 0) continue;
       simulated++;
       for (const d of drops) {
@@ -857,7 +884,9 @@ export function runDaily<T>(
         : t;
       const cost = f.drop ? guard()?.cost(f.drop.entry.id, f.c.entry.id) : undefined;
       const info: DropInfo = { ...(f.il ? { il: f.il.entry.name } : {}), ...(cost ? { drop_cost: cost } : {}) };
-      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played: [...f.c.dates.keys()].sort(), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing, info };
+      const days_played = [...f.c.dates.keys()].sort();
+      const counted_days = days_played.filter((x) => pickDay(rows, x).some((q) => q.player.r === f.c));
+      return { add: f.c.entry.name, drop: f.drop ? f.drop.entry.name : null, days_played, counted_days, full_days: days_played.filter((x) => !counted_days.includes(x)), win: o.win, score: scoreOf(o), outcome: o, f, rows, timing, info };
     }).sort((x, y) => y.score - x.score);
     // Issue #64: the best streamer with every drop the rules allow, side by side (the drop is the user's choice).
     const dropOptions = (() => {
@@ -888,13 +917,16 @@ export function runDaily<T>(
       ...(s.adds_left !== undefined ? { adds_left: s.adds_left } : {}),
       add_date: firstAdd, baseline_week_win_pct: Math.round(ref * 100), ...(refOutcome.each ? { baseline_expected_categories: r2(refScore) } : {}),
       moves: top.map((f) => ({
-        add: f.add, drop: f.drop, days_played: f.days_played, week_win_pct: Math.round(f.win * 100),
+        add: f.add, drop: f.drop, days_played: f.days_played, counted_days: f.counted_days, full_days: f.full_days, week_win_pct: Math.round(f.win * 100),
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
         ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing, ...f.info,
+        ...(riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id)! } : {}),
       })),
+      ...(doubtfulSkipped.size ? { doubtful_skipped: [...doubtfulSkipped] } : {}),
       ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
       ...(dropOptions ? { drop_options: dropOptions } : {}),
     };
+    if (doubtfulSkipped.size) notes.push(doubtfulSkipNote([...doubtfulSkipped]));
     {
       // Issue #58: nothing may be dropped, the IL is full, and the players never dropped.
       // "No drop is worth it": a streamer would help, but only by dropping a player the rule keeps.
@@ -1013,7 +1045,10 @@ export const DROP_OPTIONS = 6;
 function effectOf(o: DailyOutcome, ref: DailyOutcome): MoveEffect {
   if (o.expected && ref.expected) return { expected_points_delta: Math.round((o.expected.you - ref.expected.you) * 10) / 10 };
   if (!o.categories || !ref.categories) return {};
-  const points = { categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])) };
+  const points = {
+    categories_delta_points: Object.fromEntries(Object.keys(o.categories).map((k) => [k, Math.round((o.categories![k]! - (ref.categories![k] ?? 0)) * 1000) / 10])),
+    categories_pct: Object.fromEntries(Object.keys(o.categories).map((k) => [k, [Math.round((ref.categories![k] ?? 0) * 100), Math.round(o.categories![k]! * 100)] as [number, number]])),
+  };
   if (!o.each || !ref.each) return points;
   const a = categoryScores(o.categories, o.ties, o.each.tieValue), b = categoryScores(ref.categories, ref.ties, ref.each.tieValue);
   return {
@@ -1057,7 +1092,7 @@ function streamPlan(p: {
   /** Issue #85: the season check on a step that drops an earlier add (off with `stream.droppable`); `unit` puts a gain on the cost's. */
   seasonCheck?: { weeksLeft: number; unit: number };
   addsLeft?: number; effective: "same_day" | "next_day"; firstAdd: string; playStart: string; weekStart: string; weekEnd: string; days: string[];
-  pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number } }[]; quick: number; weeks: number;
+  pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number }; risk?: string }[]; quick: number; weeks: number;
   evaluate: (rows: Row[], weeks: number) => DailyOutcome; pickDay: (rows: Row[], date: string) => Row[];
   /** Fewer steps than the adds left (issue #161: the share of the adds one spot may use). */
   maxSteps?: number;
@@ -1192,6 +1227,7 @@ function streamPlan(p: {
       ...(i === 0 ? p.dropInfo(x.c) : later ? { drop_cost: later } : {}),
       ...(forGames.has(x.c.entry.id) ? { for_games: true as const } : {}),
       ...(p.pool.find((q) => q.entry.id === x.c.entry.id)?.ownership ? { ownership: p.pool.find((q) => q.entry.id === x.c.entry.id)!.ownership } : {}),
+      ...(p.pool.find((q) => q.entry.id === x.c.entry.id)?.risk ? { risk: p.pool.find((q) => q.entry.id === x.c.entry.id)!.risk! } : {}),
       ...(p.extras !== false && dayOf(x.start) > p.firstAdd ? { provisional: true as const } : {}),
     });
     outs.push(outcome);

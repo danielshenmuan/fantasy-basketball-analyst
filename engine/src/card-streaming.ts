@@ -1,3 +1,4 @@
+import { doubtfulSkipNote } from "./pool";
 import { CSS, NO_ADDS, TBD_NOTE, TEAM_CSS, WHATIF_CSS, cap, eachPuntLine, esc, matchupsLabel, num, signed, signedPct, signedWins, wholePoints, whatIfHtml } from "./card";
 import { horizonLabel } from "./card-waiver";
 import type { DailyOutput, GamesAdded, SpotOption } from "./daily";
@@ -52,7 +53,7 @@ export interface StreamingCard {
     /** Daily: the days he plays. */
     game_days?: string[];
     /** Category leagues (issue #47): the two or three categories this pick moves most, whole points of win chance (issue #67), decided ones left out. */
-    categories?: { name: string; delta_points: number }[];
+    categories?: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[];
     /** His minutes moved lately by a measured amount (issue #45). */
     role_change?: RoleChange;
     /** With the matchup's category status: his expected totals over these games in the categories still in play or swing. */
@@ -66,7 +67,7 @@ export interface StreamingCard {
     /** Daily (issue #162): a step made after today: it names a player who may be gone by then. Only today's move is firm. */
     provisional?: true;
     /** Daily (issue #162): players who play that day, for when the planned one is taken; `vs_plan` in the card's unit. */
-    backups?: { add: string; games: number; vs_plan: number; categories?: { name: string; delta_points: number }[]; ownership?: { pct_rostered?: number; pct_change?: number } }[];
+    backups?: { add: string; games: number; vs_plan: number; categories?: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[]; ownership?: { pct_rostered?: number; pct_change?: number } }[];
     /** Daily (issue #160): added for its counted games, within the tolerance, not for a gain. */
     for_games?: true;
     ownership?: { pct_rostered?: number; pct_change?: number };
@@ -74,7 +75,7 @@ export interface StreamingCard {
   /** "games this week", "games this period", "games left this week"; a multi-step plan: "games for you" (while he holds the spot). */
   games_label: string;
   /** Daily only: the next streamers the engine ranked, each instead of the plan's add (one add each), at most four. */
-  alternatives: { add: string; drop: string | null; delta_points: number; games: number; categories?: { name: string; delta_points: number }[]; role_change?: RoleChange; il?: string; drop_cost?: string }[];
+  alternatives: { add: string; drop: string | null; delta_points: number; games: number; categories?: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[]; role_change?: RoleChange; il?: string; drop_cost?: string }[];
   /** With the matchup's category status (issue #47): the categories no pickup changes, listed once with the gap now. */
   decided?: DecidedLine[];
   /** With the matchup's category status: the gap now in each category still in play or swing. */
@@ -109,7 +110,7 @@ export interface DailyStreamingContext { teamName?: string; weekLabel?: string; 
 type DailyMove = NonNullable<DailyOutput["streaming"]>["moves"][number];
 /** Issue #58: the IL move and the drop's rest-of-season cost, when the engine gave them. */
 const dropParts = (m: { il?: string; drop_cost?: { text: string } }) => ({ ...(m.il ? { il: m.il } : {}), ...(m.drop_cost?.text ? { drop_cost: m.drop_cost.text } : {}) });
-type Pick = { categories_delta_points?: Record<string, number>; categories_delta?: Record<string, number>; delta_categories?: number; delta_points: number; role_change?: RoleChange; expected?: Record<string, number> };
+type Pick = { categories_delta_points?: Record<string, number>; categories_pct?: Record<string, [number, number]>; categories_delta?: Record<string, number>; delta_categories?: number; delta_points: number; role_change?: RoleChange; expected?: Record<string, number> };
 /** A pick's change on the card's unit: points of week win chance, or expected categories won (each-category leagues, issue #51). */
 const deltaOf = (m: Pick, each: boolean) => (each ? m.delta_categories ?? 0 : m.delta_points);
 /** What a card shows about one pick beside its numbers (issue #47): categories moved most, role change, expected totals. */
@@ -118,7 +119,7 @@ const pickExtras = (m: Pick, status: CategoryStatus[] | undefined, each: boolean
   // Whole points of win chance (issue #67); a second or third category only at 2 points or more (issue #65).
   const whole = each ? (m.categories_delta ? wholePoints(m.categories_delta, m.delta_categories) : undefined)
     : m.categories_delta_points ? Object.fromEntries(Object.entries(m.categories_delta_points).map(([k, v]) => [k, Math.round(v)])) : undefined;
-  const cats = pickCategories(whole, [...CATEGORIES], skip, 3, 2);
+  const cats = pickCategories(whole, [...CATEGORIES], skip, 3, 2).map((c) => (m.categories_pct?.[c.name] ? { ...c, pct: m.categories_pct[c.name]! } : c));
   return { ...(cats.length ? { categories: cats } : {}), ...(m.role_change ? { role_change: m.role_change } : {}), ...(m.expected ? { expected: m.expected } : {}) };
 };
 const altOf = (m: DailyMove, status: CategoryStatus[] | undefined, each: boolean) => {
@@ -130,6 +131,10 @@ const statusParts = (status?: CategoryStatus[]) => {
   const decided = decidedLines(status), gaps = liveGaps(status);
   return { ...(decided.length ? { decided } : {}), ...(gaps.length ? { live_gaps: gaps } : {}) };
 };
+
+/** Issue #215: the risk line of each Questionable add the card names, and the Doubtful players left out. */
+const riskNotes = (s: NonNullable<DailyOutput["streaming"]>, risks: (string | undefined)[]): string[] =>
+  [...new Set(risks.filter((x): x is string => Boolean(x)).map((x) => `Risk: ${x}`)), ...(s.doubtful_skipped?.length ? [doubtfulSkipNote(s.doubtful_skipped)] : [])];
 
 /** From `daily.streaming`: undefined when the request had no `daily.stream`. */
 export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext): StreamingCard | undefined {
@@ -147,6 +152,7 @@ export function buildDailyStreamingCard(d: DailyOutput, c: DailyStreamingContext
   if (s.il_full) notes.push(s.il_full);
   notes.push(...(d.gtd_lines ?? []));
   notes.push(...(c.notes ?? []));
+  notes.push(...riskNotes(s, top ? [top.risk] : []));
   return {
     kind: "streaming", source: "daily", ...(each ? { unit: "categories" as const, matchups: 1 } : {}),
     header: { team: c.teamName ?? "Your team", period: c.weekLabel ?? "this week" },
@@ -172,6 +178,7 @@ function buildPlanCard(d: DailyOutput, sp: NonNullable<DailyOutput["stream_plan"
   if (s.il_full) notes.push(s.il_full);
   notes.push(...(d.gtd_lines ?? []));
   notes.push(...(c.notes ?? []));
+  notes.push(...riskNotes(s, sp.steps.map((x) => x.risk)));
   const two = sp.timeline.length > 7;
   const e = each ? sp.each : undefined;
   return {
@@ -232,7 +239,8 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const day = (d: string) => { const t = new Date(d + "T00:00:00Z"); return `${WEEKDAYS[t.getUTCDay()]} ${MONTHS[t.getUTCMonth()]} ${t.getUTCDate()}`; };
 const weekday = (d: string) => WEEKDAYS[new Date(d + "T00:00:00Z").getUTCDay()]!;
 const dir = (d: number) => (d > 0 ? "fa-up" : d < 0 ? "fa-down" : "");
-const catsHtml = (cats: { name: string; delta_points: number }[]) => cats.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${signedPct(c.delta_points)}</b>`).join(", ");
+// Issue #218: each category's chance to win before → after (plain units), the change alone only when the engine gave no levels.
+const catsHtml = (cats: { name: string; delta_points: number; /** Issue #218: the category's chance to win before → after, whole percent. */ pct?: [number, number] }[]) => cats.map((c) => `${esc(c.name)} <b class="${dir(c.delta_points)}">${c.pct ? `${c.pct[0]}% → ${c.pct[1]}%` : `${signedPct(c.delta_points)} win chance`}</b>`).join(", ");
 const dropText = (drop: string | null, il?: string) => (il ? `move ${esc(il)} to IL` : drop === null ? "open roster spot" : `drop ${esc(drop)}`);
 const PLAN_CSS = `
 .fa-card .fa-tl,.fa-card .fa-gl{display:grid;gap:3px;margin-top:6px;font-variant-numeric:tabular-nums}
@@ -330,7 +338,7 @@ function spotsHtml(spots: SpotOption[], cats: boolean): string {
   for (const o of spots) {
     const second = o.moves.filter((m) => m.spot === 2);
     const lines = second.length ? `<small class="fa-acats">${second.map((m) => `Spot 2, ${esc(day(m.date))}: add ${esc(m.add)} <span class="fa-was">→ ${dropText(m.drop)}</span>`).join("<br>")}</small>` : "";
-    const res = cats && o.expected_categories !== undefined ? o.expected_categories.toFixed(2) : `${o.week_win_pct}%`;
+    const res = cats && o.expected_categories !== undefined ? `${o.expected_categories.toFixed(2)} categories` : `${o.week_win_pct}%`;
     html += `<span>${label[o.spots]}${o.adds_used ? ` <span class="fa-wdrop">· ${o.adds_used} add${o.adds_used === 1 ? "" : "s"}</span>` : ""}${lines}</span><span class="fa-n fa-m">${num(o.games)} games${o.games_added ? ` (${o.games_added > 0 ? "+" : "−"}${num(Math.abs(o.games_added))})` : ""}</span><span class="fa-n">${res}</span>`;
   }
   return html + `</div>`;
@@ -342,9 +350,12 @@ export function renderStreamingCard(card: StreamingCard): string {
   // Each-category leagues (issue #51): expected categories won, two decimals; else whole percent and points.
   const cats = card.unit === "categories";
   const lvl = (x: number) => (cats ? x.toFixed(2) : `${x}%`);
+  const lvlU = (x: number) => (cats ? `${x.toFixed(2)} categories` : `${x}%`);
   // Each-category leagues (issue #67): changes are category wins (the change a week times the matchups covered).
   const n = card.matchups ?? 1;
   const sgn = (x: number) => (cats ? signedWins(Math.round(x * n * 100) / 100) : signed(x));
+  // Issue #218: every number with its unit.
+  const withUnit = (x: number) => `${sgn(x)} ${cats ? "category wins" : "points"}`;
   const pill = card.none
     ? (a.left !== undefined ? `${a.left} add${a.left === 1 ? "" : "s"} left` : "adds")
     : `uses ${a.used}${a.left !== undefined ? ` of ${a.left}` : ""} add${(a.left ?? a.used) === 1 ? "" : "s"}${a.left !== undefined ? " left" : ""}`;
@@ -354,12 +365,12 @@ export function renderStreamingCard(card: StreamingCard): string {
     html += `<div class="fa-sub"></div><div class="fa-wnone">${esc(card.none ?? "")}</div>`;
   } else {
     const d = hl.delta_points!;
-    html += `<div class="fa-big"><span class="fa-was">${lvl(hl.before)}</span> → ${lvl(hl.after)}<span class="fa-chg ${dir(d)}">${sgn(d)} ${cats ? `category wins ${matchupsLabel(n)}` : "points"}</span></div>` +
+    html += `<div class="fa-big"><span class="fa-was">${lvl(hl.before)}</span> → ${lvl(hl.after)}<span class="fa-chg ${dir(d)}">${sgn(d)} ${cats ? `category wins ${matchupsLabel(n)}` : "points of win chance"}</span></div>` +
       `<div class="fa-label">${esc(cap(hl.label))}: now → with the plan</div>`;
     html += card.punt
-      ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir(card.punt.delta_points)}">${signed(card.punt.delta_points)}</b></span></div>`
+      ? `<div class="fa-sub"><span>With your stated punt (${esc(card.punt.punted.join(", "))}) <b>${card.punt.after}%</b> <b class="${dir(card.punt.delta_points)}">${signed(card.punt.delta_points)} points</b></span></div>`
       : card.chances
-        ? `<div class="fa-sub"><span>No moves <b>${lvl(card.chances.no_moves)}</b></span><span>Best single add <b>${lvl(card.chances.single_add)}</b></span><span>The plan <b>${lvl(card.chances.plan)}</b></span></div>`
+        ? `<div class="fa-sub"><span>No moves <b>${lvlU(card.chances.no_moves)}</b></span><span>Best single add <b>${lvlU(card.chances.single_add)}</b></span><span>The plan <b>${lvlU(card.chances.plan)}</b></span></div>`
         : `<div class="fa-sub"></div>`;
     if (card.timeline?.length) html += timelineHtml(card.timeline);
     if (card.games) html += gamesHtml(card.games);
@@ -382,7 +393,7 @@ export function renderStreamingCard(card: StreamingCard): string {
     if (card.spots) html += spotsHtml(card.spots, cats);
     if (card.alternatives.length) {
       html += `<div class="fa-rowlabel" style="margin-top:14px">Other adds</div><div class="fa-alts">` + card.alternatives.map((x) =>
-        `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir(x.delta_points)}">${sgn(x.delta_points)}</span>`).join("") + `</div>`;
+        `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
     }
     html += statusHtml(card);
   }
