@@ -30,7 +30,8 @@ export interface MatchupReads {
   rosters(teamKeys: string[], date: string): Promise<Map<string, YahooPlayer[]>>;
   league(leagueKey: string, teamKey: string): Promise<{ league: AnyObj; notes: string[]; weekly_add_limit?: number | null }>;
   /** Free agents, one list per sort (a category or "yahoo_rank"). */
-  freeAgents(leagueKey: string, sorts: string[]): Promise<{ lists: AnyObj[]; notes: string[] }>;
+  /** Issue #214: `windows`, when given, reads every sort over each of them (one list per sort and window). */
+  freeAgents(leagueKey: string, sorts: string[], windows?: ("last7" | "last30" | "season")[]): Promise<{ lists: AnyObj[]; notes: string[] }>;
 }
 export interface MatchupDeps extends RunDeps {
   reads: MatchupReads;

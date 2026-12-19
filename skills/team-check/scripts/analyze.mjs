@@ -1544,7 +1544,14 @@ function withoutDoubtful(list) {
 }
 var nameKey = (n) => nameTokens(n).join(" ");
 var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
+var WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+function blendPoolNote(windows) {
+  const w = windows.map((x) => WINDOW_LABEL[x] ?? x);
+  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
+  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+  return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
+}
 function parseTargets(targets, codes) {
   if (targets === undefined || targets === null)
     return;
@@ -1604,14 +1611,30 @@ function buildPool(lists, o) {
       noGames.push(x.c.name);
       continue;
     }
-    kept.push({ ...x, g: g ?? 0 });
+    kept.push({ ...x, g: g ?? 0, v: o.value?.(x.c) });
   }
-  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  if (o.value) {
+    const asked = (r) => r < 0 ? 0 : 1;
+    kept.sort((a, b) => asked(a.round) - asked(b.round) || (b.v ?? -Infinity) - (a.v ?? -Infinity) || a.round - b.round || b.g - a.g || a.pos - b.pos);
+  } else
+    kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   const cap = o.cap ?? POOL_CAP;
   dropped.over_cap = Math.max(0, kept.length - cap);
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, ...doubtful.length ? { doubtful } : {}, ...noGames.length ? { no_games: noGames } : {}, simulated: candidates.length } };
+  const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  return { candidates, info: {
+    sorts,
+    read,
+    unique: seen.size,
+    ...targets.size ? { targets: [...targets] } : {},
+    dropped,
+    ...doubtful.length ? { doubtful } : {},
+    ...noGames.length ? { no_games: noGames } : {},
+    simulated: candidates.length,
+    ...windows.length ? { windows } : {},
+    ranked_by: o.value ? "blended_value" : "list_rank"
+  } };
 }
 var DOUBTFUL_SHARE = 0.5;
 var MATCHUP_QUESTIONABLE_SHARE = 0.5;
@@ -7142,6 +7165,10 @@ function analyzeRoto(input, snapshotIn) {
           const h = resolvePlayer(c.name, snapshot.players);
           const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
           return e?.team ? teamLeft(e.team) : undefined;
+        },
+        value: (c) => {
+          const h = resolvePlayer(c.name, snapshot.players);
+          return h.status === "matched" ? estimated.get(h.player.id)?.value : undefined;
         }
       });
       candList = built.candidates;
@@ -9638,6 +9665,10 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
         const h = resolvePlayer(c.name, snapshot.players);
         const e = h.status === "matched" ? st.estimated.get(h.player.id) : undefined;
         return e ? w0first.gamesFor(e.team) : undefined;
+      },
+      value: (c) => {
+        const h = resolvePlayer(c.name, snapshot.players);
+        return h.status === "matched" ? st.estimated.get(h.player.id)?.value : undefined;
       }
     });
     candList = built.candidates;
@@ -9845,7 +9876,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
