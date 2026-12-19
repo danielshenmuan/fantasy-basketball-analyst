@@ -87,7 +87,7 @@ describe("analyze: season blend of the league baseline (D1)", () => {
   });
 });
 
-describe("analyze: rookies are judged on this season (D10, option C)", () => {
+describe("analyze: rookies are judged on this season, faded in over last season's average player (D10; issue #212)", () => {
   const avgs = snapshot.players[0]!.seasons[0]!.averages;
   const hot = { ...avgs, pts: 28, reb: 9, ast: 8, stl: 2, blk: 1.5, fg3m: 3, turnovers: 2 };
   const snap: Snapshot = {
@@ -98,19 +98,18 @@ describe("analyze: rookies are judged on this season (D10, option C)", () => {
     ],
   };
   const withRookie = analyze({ league, roster: [{ name: "Hot Rookie" }] }, snap);
-  test("the rookie is no longer counted as an average player", () => {
+  test("12 games in: his own games fade in over last season's average player (issue #212)", () => {
     const p = withRookie.players[0]!;
-    expect(p.confidence).toBe("low");
-    expect(p.seasonsUsed).toEqual(["2026-27"]);
-    expect(p.note).toContain("this season");
+    expect(p.seasonsUsed).toEqual(["2026-27", "average player"]);
+    expect(p.note).toBe("Rookie: his 12 games fade in over last season's average player (fully his own at 15 games; 25 for steals, blocks and threes).");
     expect(withRookie.assumptions.some((a) => a.includes("no NBA data"))).toBe(false);
   });
   test("a star line moves the roster's scoring above an average player's", () => {
     const avgRoster = analyze({ league, roster: [{ name: "Not A Player" }] }, snap);
     expect(withRookie.categories.PTS.total).toBeGreaterThan(avgRoster.categories.PTS.total);
   });
-  test("the result says plainly that some players are judged on this season only", () => {
-    expect(withRookie.assumptions.some((a) => a.includes("this season only"))).toBe(true);
+  test("not judged on this season only any more (issue #212: the average player is his prior)", () => {
+    expect(withRookie.assumptions.some((a) => a.includes("this season only"))).toBe(false);
   });
 });
 
@@ -238,7 +237,7 @@ describe("analyze: waiver and trade (D12)", () => {
   });
 });
 
-describe("analyze: team-check bands count only the lineup, so they agree with the matchup (issue #15)", () => {
+describe("analyze: team-check bands count every active player, bench included (issue #209; was lineup-only, #15)", () => {
   const rated = fixture.filter((p) => p.gp >= 40 && p.mpg >= 20);
   const byPts = [...rated].sort((a, b) => b.averages.pts - a.averages.pts);
   const names = (ps: PlayerSeason[]) => ps.map((p) => ({ name: p.name }));
@@ -248,15 +247,15 @@ describe("analyze: team-check bands count only the lineup, so they agree with th
   const weak = [...byPts.slice(-10), ...byPts.slice(0, 3)];
   const run = (ps: PlayerSeason[], slots: number) => analyze({ league: lg, roster: names(ps), matchup: { lineup_slots: slots, weeks: 3000 } }, snapshot);
 
-  test("bench players are not counted, and are labelled as bench", () => {
+  test("bench players are counted, and none is labelled as bench", () => {
     const o = run(strong, 10);
-    expect(o.players.filter((p) => p.counted).length).toBe(10);
-    expect(o.players.filter((p) => !p.counted).every((p) => p.note.includes("Bench"))).toBe(true);
+    expect(o.players.filter((p) => p.counted).length).toBe(13);
+    expect(o.players.some((p) => p.note.includes("Bench"))).toBe(false);
     expect(o.assumptions.some((a) => a.includes("not this week"))).toBe(true);
   });
-  test("a bench full of poor scorers does not drag a scoring lineup down", () => {
+  test("a bench full of poor scorers counts against the team, below the same ten with three average players", () => {
     const withBench = run(strong, 10), lineupOnly = analyze({ league: lg, roster: names(strong.slice(0, 10)), matchup: { lineup_slots: 10 } }, snapshot);
-    expect(withBench.categories.PTS.total).toBeCloseTo(lineupOnly.categories.PTS.total, 10);
+    expect(withBench.categories.PTS.total).toBeLessThan(lineupOnly.categories.PTS.total);
   });
   test("a roster built to be strong in points is strong in both team-check and the matchup", () => {
     const o = run(strong, 10);
@@ -268,9 +267,9 @@ describe("analyze: team-check bands count only the lineup, so they agree with th
     expect(o.categories.PTS.band).toBe("weak");
     expect(o.matchup!.categories.PTS).toBeLessThan(45);
   });
-  test("the lineup size changes the benchmark (the simulated teams are also their best starters only)", () => {
+  test("the lineup size no longer changes the benchmark (the simulated teams count every roster spot too)", () => {
     const all = analyze({ league: lg, roster: names(strong) }, snapshot), ten = run(strong, 10);
-    expect(ten.categories.PTS.benchmark.median).not.toBe(all.categories.PTS.benchmark.median);
+    expect(ten.categories.PTS.benchmark.median).toBe(all.categories.PTS.benchmark.median);
   });
 });
 
@@ -282,10 +281,9 @@ describe("percentile basis (#34)", () => {
     const b = o.percentile_basis;
     expect(b.benchmark).toContain("12-team");
     expect(b.benchmark).toContain("not a rank in your league");
-    expect(b.counted_players).toBe(10);
-    expect(b.excluded_bench.length).toBe(2);
+    expect(b.counted_players).toBe(12); // issue #209: every active player, the two over the roster size too
+    expect(b.excluded_bench).toBeUndefined();
     expect(b.excluded_il).toEqual(["Mikal Bridges"]);
-    expect(b.excluded_bench).toEqual(o.players.filter((p) => p.status === "active" && !p.counted).map((p) => p.name));
     expect(b.say).toContain("percentile");
     expect(b.say).toContain("Mikal Bridges");
   });

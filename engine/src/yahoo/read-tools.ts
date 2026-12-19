@@ -384,7 +384,13 @@ export const READ_TOOLS: Tool[] = [
       const int = (x: unknown) => (Number.isInteger(x) && Number(x) > 0 ? Number(x) : undefined);
       const base = readsFor(y);
       const reads = {
-        league: base.league, allRosters: base.allRosters,
+        // Issue #226: the schedule read for the periods also gives the remaining matchups (no extra call).
+        league: async (lk: string, t: string) => {
+          const sched = await y.get<AnyObj>(`/team/${assertTeamKey(t)}/matchups`);
+          const { linked } = await leagueOf(y, lk, t, sched);
+          return { league: linked.league as AnyObj, notes: linked.notes, remaining: remainingMatchups(sched, t, linked.card.playoffs.start_week) };
+        },
+        allRosters: base.allRosters,
         withRanks: (lk: string, players: YahooPlayer[]) => withRanks(y, lk, players),
         rotoTotals: async (lk: string) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
       };
@@ -439,7 +445,7 @@ export const READ_TOOLS: Tool[] = [
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
       window: s("string", "What the free-agent lists are sorted over: last7 (default, the 7 days through yesterday), last30 or season.", { enum: ["last7", "last30", "season"] }),
       horizon_weeks: s("integer", "Weeks the moves are scored over, this week first (default 2, at most 4)."),
-      rank_by: s("string", "\"this_matchup\" when the user asks about this matchup only.", { enum: ["horizon", "this_matchup"] }),
+      rank_by: s("string", "Default (live matchup): ranked by this matchup. \"horizon\" only when the user asks about the weeks after this matchup.", { enum: ["horizon", "this_matchup"] }),
       top: s("integer", "How many moves to return (default 8)."),
       cards: s("boolean", "true when the chat can draw visuals: also returns the cards as HTML in cards_html."),
       weeks: s("integer", "Simulated weeks (default 10000)."),

@@ -88,11 +88,16 @@ export async function analyzeYahooTeamCheck(a: TeamCheckArgs, d: TeamCheckDeps):
       : { team: t.team, totals: t.totals, roster: (byKey.get(t.team_key)?.roster ?? []) as PlayerRef[] });
     request.team_name = totals.find((t) => t.team_key === a.team_key)!.team;
   } else {
-    // The weekly simulation against typical teams (the week win chance); the slots come from league.slots.
+    // Issue #210: with two or more leaguemates read, the team is compared only with them (league_rank); no weekly simulation
+    // against typical teams. Otherwise that simulation gives the week win chance; the slots come from league.slots.
     // The week is this week (a week inside a longer matchup period moves to that period's start), not the data file's.
-    const d0 = new Date(today + "T00:00:00Z"); d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
-    request.matchup = { week_start: d0.toISOString().slice(0, 10) } as AnalyzeInput["matchup"];
-    if (others.length) request.league_rosters = others;
+    // Points leagues have no league rank yet, so they keep the weekly simulation.
+    if (others.length >= 2 && !league.scoring) request.league_rosters = others;
+    else {
+      const d0 = new Date(today + "T00:00:00Z"); d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
+      request.matchup = { week_start: d0.toISOString().slice(0, 10) } as AnalyzeInput["matchup"];
+      if (others.length) request.league_rosters = others;
+    }
   }
 
   const out = finishOut(runEngine(request, snapshot), snapshot, bundled, today);

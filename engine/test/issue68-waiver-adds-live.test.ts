@@ -68,12 +68,21 @@ describe("issue #68: live waiver, two numbers per move", () => {
   }, 300000);
   test("the move's own number covers the weeks after this matchup", () => {
     expect(w.weeks_used[0]! > day(6)).toBe(true);
-    expect(w.card!.header.horizon).toBe("next week");
+    // Issues #216-#218: the card leads with this week; the weeks after are one labelled line per row.
+    expect(w.card!.header.horizon).toBe("this week");
+    expect(w.card!.later_label).toBe("next week");
     expect(w.card!.notes).not.toContain(FRESH_PERIOD);
     const html = renderWaiverCard(w.card!);
-    expect(html).toContain("This matchup now");
-    expect(html).toContain(`This matchup <b`);
-    expect(html).toContain("Category wins added, next matchup");
+    expect(html).toContain("This week: <b>");
+    expect(html).toContain("Change in expected categories won this week");
+    expect(html).toContain("Next week: <b");
+  }, 120000);
+  test("issue #216: by default (live) the moves are ranked by this matchup; rank_by horizon keeps the weeks after", () => {
+    const d = w.moves.map((m) => m.this_matchup!.delta_categories!);
+    expect(d).toEqual([...d].sort((a, b) => b - a));
+    const h = analyze(req({ rank_by: "horizon" }) as never, snapshot).waiver!;
+    expect(h.card!.header.horizon).toBe("this week");
+    expect(new Set(h.moves.map((m) => m.add))).toEqual(new Set(w.moves.map((m) => m.add)));
   }, 120000);
   test("rank_by this_matchup orders by this matchup's number", () => {
     const r = analyze(req({ rank_by: "this_matchup" }) as never, snapshot).waiver!;

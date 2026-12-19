@@ -43,13 +43,33 @@ export interface PoolInfo {
   unique: number;
   /** Categories the user named as targets (their codes). */
   targets?: string[];
-  dropped: { tagged_out: number; excluded: number; no_games_left: number; over_cap: number };
+  dropped: { tagged_out: number; /** Issue #215: tagged Doubtful, never suggested. */ doubtful: number; excluded: number; no_games_left: number; over_cap: number };
+  /** Issue #215: the Doubtful players left out, by name. */
+  doubtful?: string[];
+  /** Issue #253: the players left out because the schedule shows no game for them in the days an add can play, by name. */
+  no_games?: string[];
   /** Candidates sent to the simulation. */
   simulated: number;
 }
 
 const OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
 export const taggedOut = (injury?: string) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
+/** Issue #215 (Daniel's decision): a player tagged Doubtful is never recommended (waiver add, streamer, trade target). */
+export const taggedDoubtful = (injury?: string) => ["DOUBTFUL", "D"].includes((injury ?? "").trim().toUpperCase());
+/** Issue #215: a player tagged Questionable (or a game-time decision) may be recommended only with the risk stated. */
+export const taggedQuestionable = (injury?: string) => ["Q", "QUESTIONABLE", "GTD", "DTD", "DAY-TO-DAY"].includes((injury ?? "").trim().toUpperCase());
+/** Issue #215: the risk line beside a recommended Questionable player. */
+export const questionableRisk = (name: string, injury: string) =>
+  `${name} is listed ${injury.trim().toUpperCase() === "Q" || injury.trim().toUpperCase() === "QUESTIONABLE" ? "Questionable" : `${injury.trim().toUpperCase()} (game-time decision)`} on the league page: he may miss games, and the numbers count him as playing.`;
+/** Issue #215: the note listing the Doubtful players left out of the suggestions. */
+export const doubtfulSkipNote = (names: string[]) =>
+  `Not suggested because the league page lists ${names.length === 1 ? "him" : "them"} Doubtful: ${names.join(", ")}.`;
+/** Issue #215: splits candidates into the ones that may be suggested and the Doubtful names left out. */
+export function withoutDoubtful<C extends { name: string; injury?: string }>(list: C[]): { kept: C[]; doubtful: string[] } {
+  const kept: C[] = [], doubtful: string[] = [];
+  for (const c of list) if (taggedDoubtful(c.injury)) doubtful.push(c.name); else kept.push(c);
+  return { kept, doubtful: [...new Set(doubtful)] };
+}
 export const nameKey = (n: string) => nameTokens(n).join(" ");
 const WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" } as const;
 const isFallback = (by: string) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
@@ -90,13 +110,15 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
       if (!had || round < had.round) seen.set(key, { c: had?.c ?? c, round, pos: had?.pos ?? pos++ });
     });
   });
-  const dropped = { tagged_out: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const dropped = { tagged_out: 0, doubtful: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
+  const doubtful: string[] = [], noGames: string[] = [];
   const kept: { c: PoolCandidate; round: number; pos: number; g: number }[] = [];
   for (const x of seen.values()) {
     if (taggedOut(x.c.injury)) { dropped.tagged_out++; continue; }
+    if (taggedDoubtful(x.c.injury)) { dropped.doubtful++; doubtful.push(x.c.name); continue; }
     if (o.exclude?.has(nameKey(x.c.name))) { dropped.excluded++; continue; }
     const g = o.games?.(x.c);
-    if (g !== undefined && g <= 0) { dropped.no_games_left++; continue; }
+    if (g !== undefined && g <= 0) { dropped.no_games_left++; noGames.push(x.c.name); continue; }
     kept.push({ ...x, g: g ?? 0 });
   }
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
@@ -104,7 +126,7 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
   dropped.over_cap = Math.max(0, kept.length - cap);
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, simulated: candidates.length } };
+  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, ...(doubtful.length ? { doubtful } : {}), ...(noGames.length ? { no_games: noGames } : {}), simulated: candidates.length } };
 }
 
 // ---- what the user says about availability (issue #47) ----------------------------------------------------------------
@@ -114,6 +136,11 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
  * percentages unchanged). The user's assumption, never a measurement, and the output says so.
  */
 export const DOUBTFUL_SHARE = 0.5;
+/**
+ * Issue #215 (Daniel, Dec 18): a rostered player the league page lists Questionable counts at this share of his output in this
+ * week's matchup, and one listed Doubtful at MATCHUP_DOUBTFUL_SHARE (not at all). Matchup only: every other tool counts both as normal.
+ */
+export const MATCHUP_QUESTIONABLE_SHARE = 0.5, MATCHUP_DOUBTFUL_SHARE = 0;
 
 /** What the user said: players not playing (left out of every candidate list), and doubtful ones (counted at reduced games). */
 export interface UserAvailability { exclude?: string[]; doubtful?: string[] }

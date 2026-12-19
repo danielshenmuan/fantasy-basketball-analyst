@@ -1,3 +1,4 @@
+import { shortDate } from "../src/availability";
 import { describe, expect, test } from "bun:test";
 import { analyzeLeague, buildTradeCard, renderTradeCard, CATEGORIES, type AnalyzeInput, type Snapshot } from "../src";
 import type { TradeOutput } from "../src/analyze";
@@ -29,7 +30,8 @@ describe("#52 horizon text", () => {
     const a = o.assumptions.join("\n");
     expect(a).not.toContain("Averaged over");
     const line = o.assumptions.find((x) => x.startsWith("Two horizons"))!;
-    expect(line).toContain(`the rest of the regular season (${o.weeks_used.length} week(s), weeks of ${o.weeks_used[0]} to ${o.weeks_used[o.weeks_used.length - 1]})`);
+    // Issue #225: per week, from the week after as_of.
+    expect(line).toContain(`per week over the rest of the regular season (${o.weeks_used.length} matchup(s), ${shortDate(o.horizon_span!.start)} to ${shortDate(o.horizon_span!.end)})`);
     expect(line).toContain(`\`next_weeks\` covers the next ${o.next_weeks!.weeks_used.length} week(s) starting ${o.next_weeks!.weeks_used[0]}`);
   });
   test("next weeks only: the 'Averaged over' line stays as it was", () => {
@@ -47,8 +49,8 @@ describe("#52 short search list", () => {
   test("explain counts the swaps scored (every pair of the two rosters) and says why fewer than top came back", () => {
     expect(big.explain).toStartWith(`${mine.length * other.length} one-for-one swaps were scored`);
     expect(big.offers!.length).toBeLessThan(200);
-    expect(big.explain).toContain(big.offers!.length === 0 ? "So no offer is listed (200 asked for)." : `listed, not the 200 asked for.`);
-    expect(big.explain).toMatch(/raise your week win chance; .*(only )?\d+ do(es)? not lower the other team's/);
+    expect(big.explain).toContain(big.offers!.length === 0 ? "with this team helps both sides right now." : `listed, not the 200 asked for.`);
+    expect(big.explain).toMatch(/raise your week win chance; .*(only )?\d+ leaves? the other team at least as well off/);
   });
   test("a full list says so", () => {
     if (small.offers!.length === 2) expect(small.explain).toEndWith("The best 2 are listed.");
@@ -74,10 +76,10 @@ describe("#52 short search list", () => {
   });
   test("searchExplain wording", () => {
     const s = { pairs: 169, slotBlocked: 0, helpYou: 41, helpBoth: 1, rescored: 1, held: 1, nearMisses: [] };
-    expect(searchExplain(s, 1, 5)).toBe("169 one-for-one swaps were scored. 41 raise your week win chance; only 1 of those does not lower the other team's. So 1 offer is listed, not the 5 asked for.");
+    expect(searchExplain(s, 1, 5)).toBe("169 one-for-one swaps were scored. 41 raise your week win chance; only 1 of those leaves the other team at least as well off. So 1 offer is listed, not the 5 asked for.");
     expect(searchExplain({ ...s, helpYou: 0, helpBoth: 0, rescored: 0, held: 0, slotBlocked: 12 }, 0, 5))
-      .toBe("169 one-for-one swaps were scored (12 left out because a required lineup slot would be empty). None raises your week win chance. So no offer is listed (5 asked for).");
-    expect(searchExplain({ ...s, helpBoth: 3, rescored: 3, held: 2 }, 2, 5)).toContain("Re-scored at full length, 2 of the 3 checked still do.");
+      .toBe("169 one-for-one swaps were scored (12 left out because a required lineup slot would be empty). None raises your week win chance. So no one-for-one swap with this team helps both sides right now.");
+    expect(searchExplain({ ...s, helpBoth: 3, rescored: 3, held: 2 }, 2, 5)).toContain("A closer check with more simulated weeks keeps 2 of the best 3.");
   });
 });
 
@@ -108,8 +110,8 @@ describe("#52 OUT with no return date: trade", () => {
       before_pct: injured.out_no_date!.if_out_a_month!.you.before_week_win_pct, after_pct: injured.out_no_date!.if_out_a_month!.you.after_week_win_pct,
     });
     const html = renderTradeCard(c);
-    expect(html).toContain(`rest of season, ${ref(getP).name} back Nov 30:`);
-    expect(html).toContain("Rest of season, out a month (back Dec 23)");
+    expect(html).toContain(`per week, ${shortDate(injured.horizon_span!.start)} - ${shortDate(injured.horizon_span!.end)}, ${ref(getP).name} back Nov 30:`);
+    expect(html).toContain(`Per week, ${shortDate(injured.horizon_span!.start)} - ${shortDate(injured.horizon_span!.end)}, out a month (back Dec 23)`);
   });
   test("a return date in the request replaces both: no out_no_date", () => {
     const dated = run({ ...one, get: [out(getP, { return_date: "2026-12-14" })], other_roster: [...other.map(ref), out(getP, { return_date: "2026-12-14" })] });

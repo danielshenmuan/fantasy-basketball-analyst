@@ -58,6 +58,8 @@ export interface OutlookCard {
      */
     /** Issue #80: the trade card's IL-full line. */
     il_full?: string;
+    /** Issue #186: why the title chance moves apart from the projected wins (playoff rounds against a typical team). */
+    title_note?: string;
     out_a_month?: { players: string[]; back_next_week: string; return_date: string; wins: { before: number; after: number; delta: number };
       records?: { before: string; after: string }; playoff?: { before: number; after: number; delta: number }; title?: { before: number; after: number; delta: number } };
   };
@@ -162,10 +164,21 @@ export function buildOutlookCard(o: OutlookOutput, inp: OutlookInput, c: Outlook
     const m = o.move, x = m.if_out_a_month;
     card.move = {
       label: m.label, ...rows(m), ...(m.il_full?.length ? { il_full: ilFullNote(m.il_full) } : {}),
+      ...(titleNote(m) ? { title_note: titleNote(m)! } : {}),
       ...(x ? { out_a_month: { players: x.players, back_next_week: x.back_next_week, return_date: x.out_a_month, ...rows(x) } } : {}),
     };
   }
   return card;
+}
+
+/** Issue #186: the title chance can move by a point or more while the projected wins stay flat or go the other way. */
+export const TITLE_NOTE_POINTS = 1, FLAT_WINS = 0.25;
+export function titleNote(m: { delta_wins: number; delta_title_points?: number; week_delta_points?: number; round_delta_points?: number }): string | undefined {
+  const t = m.delta_title_points;
+  if (t === undefined || m.round_delta_points === undefined || m.week_delta_points === undefined || Math.abs(t) < TITLE_NOTE_POINTS) return undefined;
+  const flat = Math.abs(m.delta_wins) < FLAT_WINS;
+  if (!flat && Math.sign(m.delta_wins) === Math.sign(t)) return undefined;
+  return `The title chance goes ${t > 0 ? "up" : "down"} while the projected wins ${flat ? "stay about flat" : `go ${m.delta_wins > 0 ? "up" : "down"}`}: playoff rounds are played against a typical team in the playoff weeks, where this move changes your win chance by ${signed(m.round_delta_points)} points a round, against ${signed(m.week_delta_points)} points a week over the rest of the regular season.`;
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
@@ -240,7 +253,7 @@ export function renderOutlookCard(card: OutlookCard): string {
     // Issue #77: a received player OUT with no date: the move both ways, each under its own line.
     html += `<div class="fa-move"><div class="fa-label">With the move: ${esc(m.label)}</div>` + (oa
       ? `<div class="fa-mvh">${esc(oa.players.join(", "))} back ${short(oa.back_next_week)}</div>${grid(m)}<div class="fa-mvh">${esc(oa.players.join(", "))} out a month (back ${short(oa.return_date)})</div>${grid(oa)}`
-      : grid(m)) + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc(m.il_full)}</div>` : "") + `</div>`;
+      : grid(m)) + (m.title_note ? `<div class="fa-assume fa-mvnote">${esc(m.title_note)}</div>` : "") + (m.il_full ? `<div class="fa-assume fa-mvnote">${esc(m.il_full)}</div>` : "") + `</div>`;
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CARD_CSS.trim()}${TEAM_CARD_CSS}${OUTLOOK_CSS}</style>${html}${notes}</div>`;

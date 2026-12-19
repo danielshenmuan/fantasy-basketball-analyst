@@ -8,6 +8,10 @@ import {
 import { ENGINE_VERSION } from "./fantasyValue";
 import { lowConfidenceNote, missedSeasonNote, type FormEstimate, type PlayerBasis } from "./recent";
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2026-11-02" -> "Nov 2". */
+const dayLabel = (d: string) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+
 /** A note as a sentence: first letter capitalised, full stop. */
 const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}.`;
 
@@ -74,7 +78,7 @@ const at = (xs: number[], p: number) => xs[Math.min(xs.length - 1, Math.floor((p
 
 /**
  * Where a roster stands in each category versus the simulated league.
- * IL players are not counted. A roster slot with no usable data counts as an average rostered player
+ * Every active player counts, bench included (issue #209); IL players are not counted. A roster slot with no usable data counts as an average rostered player
  * (the mean of the simulated pool in each category) and is labelled as such. Punt detection is NOT included yet.
  */
 export function assessTeam(
@@ -93,13 +97,16 @@ export function assessTeam(
     const value = fantasyValueOf(z ?? benchmark.poolMean); // Fantasy Value (issue #127)
     return { r, est, z, status, value };
   });
+  // Issue #209: every active player counts (bench included), not only the best `spots`.
   const actives = rows.filter((x) => x.status === "active").sort((a, b) => b.value - a.value);
-  const counted = new Set(actives.slice(0, spots));
+  const counted = new Set(actives);
   const assumptions: string[] = [];
   const players: PlayerAssessment[] = rows.map((x) => {
     let note = "";
+    const rk = x.est.basis?.rookie;
     if (x.status === "IL") note = "On IL: not counted.";
-    else if (!counted.has(x)) note = "Bench: not counted (only your best lineup players count, as in the weekly matchup).";
+    else if (rk?.counted_as === "average") note = `Rookie: counted as last season's average player until ${dayLabel(rk.until!)}, then his own games fade in.`;
+    else if (rk) note = `Rookie: his ${x.est.basis!.games.season} game${x.est.basis!.games.season === 1 ? "" : "s"} fade in over last season's average player (fully his own at 15 games; 25 for steals, blocks and threes).`;
     else if (x.est.confidence === "none") note = "No NBA data (rookie or no recent games): counted as an average rostered player.";
     else if (x.est.currentSeasonOnly) note = `No completed NBA seasons: judged on this season only (${x.est.effectiveGames.toFixed(0)} games, ${x.est.seasonsUsed[0]}). Small sample, treat with care.`;
     else if (x.est.basis?.few_games) note = sentence(lowConfidenceNote(x.est.basis)!);
@@ -114,14 +121,14 @@ export function assessTeam(
     };
   });
   const sums = { ...zero };
-  for (const x of actives.slice(0, spots)) for (const c of CATEGORIES) sums[c] += x.z ? x.z[c] : benchmark.poolMean[c];
+  for (const x of actives) for (const c of CATEGORIES) sums[c] += x.z ? x.z[c] : benchmark.poolMean[c];
   if (benchmark.ratesAsRates) {
-    // FG% and FT% by the team's rate, made / attempted over the counted lineup (a missing player shoots like the average drafted player).
+    // FG% and FT% by the team's rate, made / attempted over the active roster (a missing player shoots like the average drafted player).
     const avg = benchmark.poolMeanShots!;
     const shots = (x: (typeof rows)[number]) => (x.est.averages
       ? { fgm: x.est.averages.fgm ?? x.est.averages.fga * x.est.averages.fg_pct, fga: x.est.averages.fga, ftm: x.est.averages.ftm ?? x.est.averages.fta * x.est.averages.ft_pct, fta: x.est.averages.fta }
       : avg);
-    const lineup = actives.slice(0, spots).map(shots);
+    const lineup = actives.map(shots);
     for (let i = 0; i < spots - lineup.length; i++) lineup.push(avg);
     for (const [c, made, att] of RATE_CATEGORIES) {
       const a = lineup.reduce((t, x) => t + x[att], 0);
@@ -131,7 +138,7 @@ export function assessTeam(
   const empty = spots - Math.min(spots, actives.length);
   if (!benchmark.ratesAsRates) for (let i = 0; i < empty; i++) for (const c of CATEGORIES) sums[c] += benchmark.poolMean[c];
   else for (let i = 0; i < empty; i++) for (const c of CATEGORIES) if (c !== "FG%" && c !== "FT%") sums[c] += benchmark.poolMean[c];
-  if (empty > 0) assumptions.push(`${empty} empty lineup slot(s) counted as an average rostered player.`);
+  if (empty > 0) assumptions.push(`${empty} empty roster spot(s) counted as an average rostered player.`);
   const currentOnly = players.filter((p) => p.counted && rows.find((x) => x.r.name === p.name)?.est.currentSeasonOnly).length;
   if (currentOnly > 0) assumptions.push(`${currentOnly} player(s) with no completed NBA seasons are judged on this season only; small samples can swing.`);
   const noData = players.filter((p) => p.counted && p.confidence === "none").length;
@@ -139,9 +146,9 @@ export function assessTeam(
   assumptions.push(
     opts.basisNote ?? `Players are estimated from their last three seasons, weighted by recency (${RECENCY_WEIGHTS.join(" / ")}) and games played (capped at ${GAMES_CAP} per season). Aging and role changes are not modelled.`,
     `Benchmark: ${benchmark.settings.teams} teams x ${benchmark.settings.rosterSpots} roster spots, ${benchmark.leagues} simulated snake drafts, each pick one of the best ${benchmark.pickWeights.length} remaining. Positions are ignored.`,
-    `Season-long strength, not this week: only each team's best ${spots} players (by total score) are summed, the same lineup size the weekly matchup uses. No schedule, game counts or luck are included, so a category's band can differ from this week's matchup win chance, most when a heavy or light week of games or luck is involved.`,
+    `Season-long strength, not this week: every active player on each team is summed, bench included (${spots} roster spots; IL players left out). No schedule, game counts or luck are included, so a category's band can differ from this week's matchup win chance, most when a heavy or light week of games or luck is involved.`,
     "Daily lineup limits are not modelled.",
-    ...(benchmark.ratesAsRates ? ["FG% and FT% are ranked by the team's rate (made / attempted over the counted lineup), the same footing the weekly matchup uses, not by a sum of per-player scores."] : []),
+    ...(benchmark.ratesAsRates ? ["FG% and FT% are ranked by the team's rate (made / attempted over the active roster), the same footing the weekly matchup uses, not by a sum of per-player scores."] : []),
     `Bands by percentile among simulated teams: elite >= ${cut.elite}, strong >= ${cut.strong}, neutral >= ${cut.neutral}, otherwise weak.`,
   );
   const categories = {} as Record<Category, CategoryAssessment>;

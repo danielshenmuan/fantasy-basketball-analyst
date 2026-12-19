@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { estimateForm, splitsFor, PAST_SEASON, ROLE_CHANGE_MPG, type RecentWindow, type SnapshotRecent } from "../src/recent";
+import { estimateForm, splitsFor, PAST_SEASON, FADE_FULL_GAMES, ROLE_CHANGE_MPG, type RecentWindow, type SnapshotRecent } from "../src/recent";
 import type { SeasonAverages, SeasonLine } from "../src/types";
 
 // Issue #45: players are valued on current form. Two pinned cases: a veteran whose role shrank (the Vucevic case of
@@ -63,9 +63,11 @@ describe("current form (issue #45)", () => {
     expect(e.basis!.basis).toBe("2025-26");
     expect(e.confidence).toBe("low");
   });
-  test("last season dropped once the season has enough games", () => {
+  test("last season fades out on the fixed schedule (issue #211), and is dropped from untilGames", () => {
     const at = (gp: number) => estimateForm({ seasons: [line(CUR, gp, 20, avg(10, 4, 2, 20)), line(REF, 70, 34, avg(25, 8, 6, 34))] }, opts("pickup", null));
-    expect(at(PAST_SEASON.untilGames - 1).averages!.min!).toBeGreaterThan(20);
+    expect(at(FADE_FULL_GAMES.volume - 1).averages!.min!).toBeGreaterThan(20);
+    expect(at(FADE_FULL_GAMES.volume).averages!.min!).toBeCloseTo(20, 5);
+    expect(at(FADE_FULL_GAMES.volume).averages!.pts).toBeCloseTo(10, 5);
     expect(at(PAST_SEASON.untilGames).averages!.min!).toBeCloseTo(20, 5);
   });
   test("older snapshot without splits: season to date, and the basis says so", () => {

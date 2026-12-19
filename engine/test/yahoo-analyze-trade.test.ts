@@ -114,6 +114,10 @@ describe("#174 yahoo_analyze_trade", () => {
     // Positions reached the calculator: no warning that the slot check is off.
     expect(t.assumptions.join(" ")).not.toContain("no positions were given");
     expect(out.attribution).toContain("Yahoo");
+    // Issue #226: judged against the league's real teams (the schedule read for the periods gives the remaining matchups: no extra call).
+    expect(["schedule", "league_average"]).toContain(t.opponents);
+    expect(t.assumptions.join(" ")).not.toContain("typical opponents");
+    expect(y.calls.filter((c) => /\/team\/[^/]+\/matchups/.test(c)).length).toBe(1);
   });
 
   test("the result is trimmed: no card data, no name list of matched players, value basis only for the players in the trade", async () => {

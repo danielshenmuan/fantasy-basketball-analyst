@@ -19,7 +19,8 @@ const late = fixture.map((_, i) => i).filter((i) => LATE.includes(teamOf(i))).so
 const target = late[18]!; // a late-team player of about a starter's level, not on either roster
 const W = 1200;
 const league = { teams: 14, roster_spots: 13 };
-const run = (lg: AnalyzeInput["league"], trade: AnalyzeInput["trade"], snap = snapshot) => (analyzeLeague({ league: lg, roster: mine.map(ref), trade } as AnalyzeInput, snap) as ReturnType<typeof analyze>).trade!;
+// Issue #225: a trade counts from the week after as_of, so as_of is the Sunday before week 1.
+const run = (lg: AnalyzeInput["league"], trade: AnalyzeInput["trade"], snap = snapshot) => (analyzeLeague({ league: lg, roster: mine.map(ref), trade, as_of: day(-1) } as AnalyzeInput, snap) as ReturnType<typeof analyze>).trade!;
 const one = { weeks: W, lineup_slots: 10, give: [ref(starters[0]!)], get: [ref(target)], other_roster: [...other.map(ref), ref(target)] };
 
 describe("trades over the rest of the season (#39)", () => {
@@ -33,7 +34,7 @@ describe("trades over the rest of the season (#39)", () => {
     expect(near.next_weeks).toBeUndefined();
     expect(o.next_weeks!.you).toEqual(near.you);
     expect(o.next_weeks!.other_team).toEqual(near.other_team!);
-    expect(o.assumptions.join(" ")).toContain("left in the NBA regular season");
+    expect(o.assumptions.join(" ")).toContain("of the NBA regular season left from the next week");
   });
   test("a trade that hurts the next two weeks but helps the season says so in both numbers", () => {
     const o = run(league, one);

@@ -119,3 +119,42 @@ export function looker(
     };
   };
 }
+
+/** Issue #227: a traded player as the league sees him on Yahoo, beside this model's rank. */
+export interface MarketPlayer { name: string; /** Yahoo percent rostered, 0-100. */ pct_rostered?: number; /** Yahoo overall rank. */ yahoo_rank?: number; /** Rank by this model's player value (1 = best). */ our_rank?: number }
+export interface Market {
+  give: MarketPlayer[]; get: MarketPlayer[];
+  /**
+   * Which side the other owner may favour, by Yahoo percent rostered (the best-rostered player on each side): "them" (they get
+   * the more-rostered player), "you" (you get him: they may not accept), "even". Absent when a player has no percent rostered.
+   */
+  leans?: "them" | "you" | "even";
+  /** Points of percent rostered between the best player on each side. */
+  rostered_gap?: number;
+  /** One plain sentence to relay as it is. Absent with `leans`. */
+  text?: string;
+}
+
+/**
+ * Issue #227 (Daniel, Dec 18): whether the other owner would accept is judged by Yahoo ownership more than by this model's rank,
+ * since owners see players as Yahoo shows them. Ownership only describes how the deal may look to them: it never changes a
+ * value, a score or which offers are listed.
+ */
+export function tradeMarket(give: LookPlayer[], get: LookPlayer[]): Market | undefined {
+  if (give.length === 0 || get.length === 0) return undefined;
+  const mp = (p: LookPlayer): MarketPlayer => ({ name: p.name, ...(p.pctRostered !== undefined ? { pct_rostered: Math.round(p.pctRostered) } : {}), ...(p.hostRank !== undefined ? { yahoo_rank: p.hostRank } : {}), ...(p.engineRank !== undefined ? { our_rank: p.engineRank } : {}) });
+  const out: Market = { give: give.map(mp), get: get.map(mp) };
+  if (![...out.give, ...out.get].every((p) => p.pct_rostered !== undefined)) return out;
+  const best = (ps: MarketPlayer[]) => ps.reduce((b, p) => (p.pct_rostered! > b.pct_rostered! ? p : b));
+  const g = best(out.give), r = best(out.get);
+  const gap = Math.abs(g.pct_rostered! - r.pct_rostered!);
+  out.leans = g.pct_rostered! > r.pct_rostered! ? "them" : g.pct_rostered! < r.pct_rostered! ? "you" : "even";
+  out.rostered_gap = gap;
+  const list = (ps: MarketPlayer[]) => ps.map((p) => `${p.name} (${p.pct_rostered}%)`).join(", ");
+  const lead = `By Yahoo % rostered, how the other owner sees players: you give ${list(out.give)}, you get ${list(out.get)}.`;
+  const several = out.give.length > 1 || out.get.length > 1 ? " best-rostered" : "";
+  out.text = `${lead} ${out.leans === "them" ? `They get the more-rostered${several} player (by ${gap} points), so it may appeal to them.`
+    : out.leans === "you" ? `You get the more-rostered${several} player (by ${gap} points), so they may be slow to accept.`
+    : `The${several} players are equally rostered.`}`;
+  return out;
+}
