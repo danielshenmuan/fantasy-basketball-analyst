@@ -12,6 +12,10 @@ import { nameTokens, resolvePlayer } from "./snapshot";
  * - Merged round by round (rank 1 of every list, then rank 2, ...), de-duplicated, players tagged Out and the user's exclusions
  *   dropped, players with no game left in the period dropped (when the games are known), capped at POOL_CAP. Within a round,
  *   more games first (for streaming: games on the days the user has an open lineup slot), so the cap keeps the ones who can play.
+ * - Issue #214 (Daniel's decision, Dec 18): waivers read every list over several windows (last 7 days, last 30 days, season) and
+ *   pass `value`, each player's blended value (recent.ts: last 7 days, 14, 30, this season, last season, two seasons ago, the
+ *   same weights as everywhere). Then the merged players are ordered by that value, not by one window's list rank, so a single
+ *   hot week does not decide who enters the pool and steady players are not missed.
  */
 export const PER_CATEGORY = 15, PER_TARGET = 20, FALLBACK = 5, POOL_CAP = 60;
 /**
@@ -50,6 +54,9 @@ export interface PoolInfo {
   no_games?: string[];
   /** Candidates sent to the simulation. */
   simulated: number;
+  /** Issue #214: the windows the lists were read over, in order, and how the merged pool was ordered. */
+  windows?: string[];
+  ranked_by?: "blended_value" | "list_rank";
 }
 
 const OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
@@ -71,8 +78,17 @@ export function withoutDoubtful<C extends { name: string; injury?: string }>(lis
   return { kept, doubtful: [...new Set(doubtful)] };
 }
 export const nameKey = (n: string) => nameTokens(n).join(" ");
-const WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" } as const;
+export const WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" } as const;
+const WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 const isFallback = (by: string) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+
+/** Issue #214: one line for the assumptions on how the waiver pool was chosen. */
+export function blendPoolNote(windows: string[]): string {
+  const w = windows.map((x) => WINDOW_LABEL[x as keyof typeof WINDOW_LABEL] ?? x);
+  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
+  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+  return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
+}
 
 export function parseTargets(targets: unknown, codes: readonly string[]): string[] | undefined {
   if (targets === undefined || targets === null) return undefined;
@@ -87,7 +103,11 @@ export function parseTargets(targets: unknown, codes: readonly string[]): string
  * period, or on open-slot days when streaming); undefined when unknown (no drop, no preference). `exclude`: name keys.
  * `cap`: the most candidates kept (default POOL_CAP).
  */
-export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined; cap?: number }): { candidates: PoolCandidate[]; info: PoolInfo } {
+export function buildPool(lists: CandidateList[], o: {
+  targets?: string[]; exclude?: Set<string>; games?: (c: PoolCandidate) => number | undefined; cap?: number;
+  /** Issue #214: each candidate's blended value (undefined when he is not in the data file). Given: the pool is ordered by it. */
+  value?: (c: PoolCandidate) => number | undefined;
+}): { candidates: PoolCandidate[]; info: PoolInfo } {
   if (!Array.isArray(lists) || lists.length === 0) throw new Error("candidate_lists must list at least one sorted free-agent list");
   const targets = new Set(o.targets ?? []);
   const kinds = lists.map((l) => {
@@ -112,21 +132,27 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
   });
   const dropped = { tagged_out: 0, doubtful: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
   const doubtful: string[] = [], noGames: string[] = [];
-  const kept: { c: PoolCandidate; round: number; pos: number; g: number }[] = [];
+  const kept: { c: PoolCandidate; round: number; pos: number; g: number; v?: number }[] = [];
   for (const x of seen.values()) {
     if (taggedOut(x.c.injury)) { dropped.tagged_out++; continue; }
     if (taggedDoubtful(x.c.injury)) { dropped.doubtful++; doubtful.push(x.c.name); continue; }
     if (o.exclude?.has(nameKey(x.c.name))) { dropped.excluded++; continue; }
     const g = o.games?.(x.c);
     if (g !== undefined && g <= 0) { dropped.no_games_left++; noGames.push(x.c.name); continue; }
-    kept.push({ ...x, g: g ?? 0 });
+    kept.push({ ...x, g: g ?? 0, v: o.value?.(x.c) });
   }
-  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  if (o.value) {
+    // Issue #214: asked-by-name first, then the blended value (players missing from the data file last), then the list order.
+    const asked = (r: number) => (r < 0 ? 0 : 1);
+    kept.sort((a, b) => asked(a.round) - asked(b.round) || (b.v ?? -Infinity) - (a.v ?? -Infinity) || a.round - b.round || b.g - a.g || a.pos - b.pos);
+  } else kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   const cap = o.cap ?? POOL_CAP;
   dropped.over_cap = Math.max(0, kept.length - cap);
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, ...(doubtful.length ? { doubtful } : {}), ...(noGames.length ? { no_games: noGames } : {}), simulated: candidates.length } };
+  const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, ...(doubtful.length ? { doubtful } : {}), ...(noGames.length ? { no_games: noGames } : {}), simulated: candidates.length,
+    ...(windows.length ? { windows } : {}), ranked_by: o.value ? "blended_value" : "list_rank" } };
 }
 
 // ---- what the user says about availability (issue #47) ----------------------------------------------------------------

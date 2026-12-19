@@ -177,6 +177,12 @@ async function freeAgentLists(y: Getter, leagueKey: string, sorts: string[], win
   return { lists, notes };
 }
 
+/** Issue #214: the same sorts over each window, read together; one list per sort and window, notes de-duplicated. */
+async function freeAgentsOver(y: Getter, leagueKey: string, sorts: string[], windows: Window[], status: "A" | "FA") {
+  const each = await Promise.all(windows.map((w) => freeAgentLists(y, leagueKey, sorts, w, status)));
+  return { lists: each.flatMap((r) => r.lists), notes: [...new Set(each.flatMap((r) => r.notes))] };
+}
+
 /** Apostrophes as people and Yahoo type them; normalised away when names are compared. */
 const APOS = /['’‘`´]/g, HAS_APOS = /['’‘`´]/;
 /**
@@ -227,7 +233,7 @@ export function readsFor(y: Getter): YahooReads {
     roster: (t: string, date?: string) => roster(y, t, date),
     rosters: (keys: string[], date: string) => teamsRoster(y, keys, date),
     league: async (leagueKey: string, t: string) => { const l = await leagueOf(y, leagueKey, t); return { league: l.linked.league as AnyObj, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit, card: l.linked.card as AnyObj }; },
-    freeAgents: (leagueKey: string, sorts: string[]) => freeAgentLists(y, leagueKey, sorts, "last7", "FA"),
+    freeAgents: (leagueKey: string, sorts: string[], windows?: Window[]) => freeAgentsOver(y, leagueKey, sorts, windows ?? ["last7"], "FA"),
     allRosters: (leagueKey: string) => allRosters(y, leagueKey),
     standings: (leagueKey: string) => y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/standings`),
     settings: (leagueKey: string) => y.get<AnyObj>(`/league/${assertLeagueKey(leagueKey)}/settings`),
@@ -436,14 +442,14 @@ export const READ_TOOLS: Tool[] = [
   },
   {
     name: "yahoo_analyze_waiver",
-    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
+    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, each over the last 7 days, last 30 days and season, then ordered by each player's blended value, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
     inputSchema: obj({
       team_key: TEAM,
       targets: s("array", "Categories the user says they are going for.", { items: { type: "string" } }),
       punt: s("array", "Categories the user has STATED they punt (never suggest one).", { items: { type: "string" } }),
       consider: s("array", `Players the user is thinking of adding, by name (at most ${MAX_CONSIDER}).`, { items: { type: "string" }, maxItems: MAX_CONSIDER }),
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
-      window: s("string", "What the free-agent lists are sorted over: last7 (default, the 7 days through yesterday), last30 or season.", { enum: ["last7", "last30", "season"] }),
+      window: s("string", "Only when the user asks for one window: last7 (the 7 days through yesterday), last30 or season. Default: all three, merged and ordered by each player's blended value (issue #214).", { enum: ["last7", "last30", "season"] }),
       horizon_weeks: s("integer", "Weeks the moves are scored over, this week first (default 2, at most 4)."),
       rank_by: s("string", "Default (live matchup): ranked by this matchup. \"horizon\" only when the user asks about the weeks after this matchup.", { enum: ["horizon", "this_matchup"] }),
       top: s("integer", "How many moves to return (default 8)."),
@@ -454,14 +460,14 @@ export const READ_TOOLS: Tool[] = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const leagueKey = leagueKeyOf(teamKey);
-      const window: Window = a.window in WINDOWS ? a.window : "last7";
+      const window: Window | undefined = a.window in WINDOWS ? a.window : undefined;
       const base = readsFor(y);
       const reads: WaiverReads = {
         ...base,
         // Only the adds used are needed from the matchup: not the games played (2 calls a day).
         matchup: (t: string, week?: number) => READ_TOOLS.find((x) => x.name === "yahoo_matchup")!.run({ team_key: t, ...(week ? { week } : {}) }, y) as Promise<AnyObj>,
         // Waivers include players on waivers (a claim is a move); the streaming plan reads free agents only.
-        freeAgents: (lk: string, sorts: string[]) => freeAgentLists(y, lk, sorts, window, "A"),
+        freeAgents: (lk: string, sorts: string[], windows?: Window[]) => freeAgentsOver(y, lk, sorts, windows ?? [window ?? "last7"], "A"),
         rotoTotals: async (lk: string) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
         search: async (lk: string, name: string) => {
           const found = await searchPlayers(y, lk, name);
@@ -474,7 +480,7 @@ export const READ_TOOLS: Tool[] = [
       };
       const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
       return analyzeYahooWaiver({
-        team_key: teamKey, league_key: leagueKey, window,
+        team_key: teamKey, league_key: leagueKey, ...(window ? { window } : {}),
         ...(list(a.targets) ? { targets: list(a.targets) } : {}), ...(list(a.punt) ? { punt: list(a.punt) } : {}),
         ...(list(a.consider) ? { consider: list(a.consider) } : {}),
         ...(a.availability && typeof a.availability === "object" ? { availability: a.availability } : {}),

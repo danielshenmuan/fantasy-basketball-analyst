@@ -42,7 +42,7 @@ import { runOutlook, type OutlookInput, type OutlookOutput, type WeekWin } from 
 import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion, type SideResult } from "./sideutil";
 import { ATTEMPTS_ESTIMATE_NOTE, FRESH_WEEK_NOTE, bankedShooting, liveScoreOf, liveScoreRead, type LiveScore } from "./banked";
 import { classifyCategories, DEFAULT_TEST_ADDS, type CategoryStatus } from "./catstatus";
-import { doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable, withoutDoubtful } from "./pool";
+import { blendPoolNote, doubtfulSkipNote, questionableRisk, taggedDoubtful, taggedQuestionable, withoutDoubtful } from "./pool";
 import { buildPool, poolFreeAgents, streamingSpot, STREAM_SPOT, parseTargets, resolveAvailability, scaleEntry, DOUBTFUL_SHARE, POOL_CAP, SCREENED_POOL_CAP, type CandidateList, type PoolCandidate, type PoolInfo, type ResolvedAvailability, type UserAvailability } from "./pool";
 import { luckScale, type EachCategory } from "./matchup";
 import { categoryScores, eachOut, eachWording, formatOf, r2, type EachCategoryOut, type ScoringFormat } from "./eachcat";
@@ -2062,6 +2062,11 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
         const e = h.status === "matched" ? st.estimated.get(h.player.id) : undefined;
         return e ? w0first.gamesFor(e.team) : undefined;
       },
+      // Issue #214: the merged lists are ordered by each player's blended value.
+      value: (c) => {
+        const h = resolvePlayer(c.name, snapshot.players);
+        return h.status === "matched" ? st.estimated.get(h.player.id)?.value : undefined;
+      },
     });
     candList = built.candidates;
     poolInfo = built.info;
@@ -2244,7 +2249,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
     ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}),
-    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...(poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.

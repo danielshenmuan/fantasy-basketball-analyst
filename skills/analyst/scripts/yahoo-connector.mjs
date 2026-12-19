@@ -1483,7 +1483,14 @@ function withoutDoubtful(list) {
 }
 var nameKey = (n) => nameTokens(n).join(" ");
 var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
+var WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
+function blendPoolNote(windows) {
+  const w = windows.map((x) => WINDOW_LABEL[x] ?? x);
+  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
+  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+  return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
+}
 function parseTargets(targets, codes) {
   if (targets === undefined || targets === null)
     return;
@@ -1543,14 +1550,30 @@ function buildPool(lists, o) {
       noGames.push(x.c.name);
       continue;
     }
-    kept.push({ ...x, g: g ?? 0 });
+    kept.push({ ...x, g: g ?? 0, v: o.value?.(x.c) });
   }
-  kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
+  if (o.value) {
+    const asked = (r) => r < 0 ? 0 : 1;
+    kept.sort((a, b) => asked(a.round) - asked(b.round) || (b.v ?? -Infinity) - (a.v ?? -Infinity) || a.round - b.round || b.g - a.g || a.pos - b.pos);
+  } else
+    kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   const cap = o.cap ?? POOL_CAP;
   dropped.over_cap = Math.max(0, kept.length - cap);
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, ...doubtful.length ? { doubtful } : {}, ...noGames.length ? { no_games: noGames } : {}, simulated: candidates.length } };
+  const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  return { candidates, info: {
+    sorts,
+    read,
+    unique: seen.size,
+    ...targets.size ? { targets: [...targets] } : {},
+    dropped,
+    ...doubtful.length ? { doubtful } : {},
+    ...noGames.length ? { no_games: noGames } : {},
+    simulated: candidates.length,
+    ...windows.length ? { windows } : {},
+    ranked_by: o.value ? "blended_value" : "list_rank"
+  } };
 }
 var DOUBTFUL_SHARE = 0.5;
 var MATCHUP_QUESTIONABLE_SHARE = 0.5;
@@ -7788,6 +7811,10 @@ function analyzeRoto(input, snapshotIn) {
           const h = resolvePlayer(c.name, snapshot.players);
           const e = h.status === "matched" ? estimated.get(h.player.id) : undefined;
           return e?.team ? teamLeft(e.team) : undefined;
+        },
+        value: (c) => {
+          const h = resolvePlayer(c.name, snapshot.players);
+          return h.status === "matched" ? estimated.get(h.player.id)?.value : undefined;
         }
       });
       candList = built.candidates;
@@ -10183,6 +10210,10 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
         const h = resolvePlayer(c.name, snapshot.players);
         const e = h.status === "matched" ? st.estimated.get(h.player.id) : undefined;
         return e ? w0first.gamesFor(e.team) : undefined;
+      },
+      value: (c) => {
+        const h = resolvePlayer(c.name, snapshot.players);
+        return h.status === "matched" ? st.estimated.get(h.player.id)?.value : undefined;
       }
     });
     candList = built.candidates;
@@ -10390,7 +10421,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
@@ -15084,6 +15115,7 @@ function readStatus() {
 }
 
 // src/yahoo/waiver-run.ts
+var BLEND_WINDOWS = ["last7", "last30", "season"];
 var MAX_CONSIDER = 5;
 var POINTS_SORTS = 3;
 var MAX_CATEGORY_SORTS = 8;
@@ -15163,7 +15195,7 @@ async function analyzeYahooWaiver(a, d) {
   const reads = { ...d.reads, league: async (lk, tk) => leagueRead ??= await d.reads.league(lk, tk) };
   const { league, notes: leagueNotes, weekly_add_limit } = await reads.league(a.league_key, a.team_key);
   const notes = [...leagueNotes];
-  const window2 = a.window ?? "last7";
+  const windows = a.window ? [a.window] : [...BLEND_WINDOWS];
   const roto = league.format === "roto";
   let request, snapshot, bundled, adds_left, read = { today };
   let open = null;
@@ -15205,7 +15237,7 @@ async function analyzeYahooWaiver(a, d) {
   }
   const sorts = sortsFor(league, open, a.targets ?? []);
   const [fa, asked, mates] = await Promise.all([
-    reads.freeAgents(a.league_key, sorts),
+    reads.freeAgents(a.league_key, sorts, windows),
     considered(d, a.league_key, a.consider ?? [], notes),
     roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => {
       return;
@@ -15253,8 +15285,8 @@ async function analyzeYahooWaiver(a, d) {
     notes,
     read: {
       ...read,
-      window: window2,
-      sorts: fa.lists.map((l) => l.by),
+      windows,
+      sorts: [...new Set(fa.lists.map((l) => l.by))],
       ...asked ? { asked: asked.players.map((p) => p.name) } : {},
       ...adds_left !== undefined ? { adds_left } : {},
       seconds: { reading: Math.round((total - calcMs) / 100) / 10, calculator: Math.round(calcMs / 100) / 10 }
@@ -15886,6 +15918,10 @@ async function freeAgentLists(y, leagueKey, sorts, window2, status) {
   }));
   return { lists, notes };
 }
+async function freeAgentsOver(y, leagueKey, sorts, windows, status) {
+  const each = await Promise.all(windows.map((w) => freeAgentLists(y, leagueKey, sorts, w, status)));
+  return { lists: each.flatMap((r) => r.lists), notes: [...new Set(each.flatMap((r) => r.notes))] };
+}
 var APOS = /['’‘`´]/g;
 var HAS_APOS = /['’‘`´]/;
 async function searchPlayers(y, leagueKey, name) {
@@ -15922,7 +15958,7 @@ function readsFor(y) {
       const l = await leagueOf(y, leagueKey, t);
       return { league: l.linked.league, notes: l.linked.notes, weekly_add_limit: l.linked.card.weekly_add_limit, card: l.linked.card };
     },
-    freeAgents: (leagueKey, sorts) => freeAgentLists(y, leagueKey, sorts, "last7", "FA"),
+    freeAgents: (leagueKey, sorts, windows) => freeAgentsOver(y, leagueKey, sorts, windows ?? ["last7"], "FA"),
     allRosters: (leagueKey) => allRosters(y, leagueKey),
     standings: (leagueKey) => y.get(`/league/${assertLeagueKey(leagueKey)}/standings`),
     settings: (leagueKey) => y.get(`/league/${assertLeagueKey(leagueKey)}/settings`)
@@ -16158,14 +16194,14 @@ var READ_TOOLS = [
   },
   {
     name: "yahoo_analyze_waiver",
-    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
+    description: "The whole waiver check in one call, done in code (issue #173): reads your roster with positions, this week's matchup (live score, real opponent, set lineups) and the free-agent lists itself, sorted by the categories still open in the matchup (every category without one; the top scoring stats in a points league) plus Yahoo's rank, each over the last 7 days, last 30 days and season, then ordered by each player's blended value, works out the adds left this week, runs the calculator, and returns the ranked pickups with their best drop. Use it for any Yahoo pickup, drop or streaming-spot question instead of reading lists and retyping them into analyze.mjs. Pass only what the user says: `targets`, a stated `punt`, players they are thinking of adding (`consider`, looked up on Yahoo by name), `availability`. Roto leagues read every team's totals and roster too. With `cards` true the waiver and streaming cards come back as HTML in `cards_html`: show each exactly as written. A player with no position stops the run and is named; a name Yahoo cannot pin to one player stops it with the choices. Screens every candidate on a short run and measures the best 30 in full, so it usually takes 30 to 50 seconds; `read.seconds` says how long reading and the calculator took.",
     inputSchema: obj({
       team_key: TEAM,
       targets: s("array", "Categories the user says they are going for.", { items: { type: "string" } }),
       punt: s("array", "Categories the user has STATED they punt (never suggest one).", { items: { type: "string" } }),
       consider: s("array", `Players the user is thinking of adding, by name (at most ${MAX_CONSIDER}).`, { items: { type: "string" }, maxItems: MAX_CONSIDER }),
       availability: s("object", "{exclude:[names], doubtful:[names]} from what the user says."),
-      window: s("string", "What the free-agent lists are sorted over: last7 (default, the 7 days through yesterday), last30 or season.", { enum: ["last7", "last30", "season"] }),
+      window: s("string", "Only when the user asks for one window: last7 (the 7 days through yesterday), last30 or season. Default: all three, merged and ordered by each player's blended value (issue #214).", { enum: ["last7", "last30", "season"] }),
       horizon_weeks: s("integer", "Weeks the moves are scored over, this week first (default 2, at most 4)."),
       rank_by: s("string", 'Default (live matchup): ranked by this matchup. "horizon" only when the user asks about the weeks after this matchup.', { enum: ["horizon", "this_matchup"] }),
       top: s("integer", "How many moves to return (default 8)."),
@@ -16176,12 +16212,12 @@ var READ_TOOLS = [
     async run(a, y) {
       const teamKey = assertTeamKey(String(a.team_key));
       const leagueKey = leagueKeyOf(teamKey);
-      const window2 = a.window in WINDOWS ? a.window : "last7";
+      const window2 = a.window in WINDOWS ? a.window : undefined;
       const base = readsFor(y);
       const reads = {
         ...base,
         matchup: (t, week) => READ_TOOLS.find((x) => x.name === "yahoo_matchup").run({ team_key: t, ...week ? { week } : {} }, y),
-        freeAgents: (lk, sorts) => freeAgentLists(y, lk, sorts, window2, "A"),
+        freeAgents: (lk, sorts, windows) => freeAgentsOver(y, lk, sorts, windows ?? [window2 ?? "last7"], "A"),
         rotoTotals: async (lk) => rotoTotals(await base.standings(lk), scoredCategories(await base.settings(lk))),
         search: async (lk, name) => {
           const found = await searchPlayers(y, lk, name);
@@ -16201,7 +16237,7 @@ var READ_TOOLS = [
       return analyzeYahooWaiver({
         team_key: teamKey,
         league_key: leagueKey,
-        window: window2,
+        ...window2 ? { window: window2 } : {},
         ...list(a.targets) ? { targets: list(a.targets) } : {},
         ...list(a.punt) ? { punt: list(a.punt) } : {},
         ...list(a.consider) ? { consider: list(a.consider) } : {},
