@@ -10391,7 +10391,7 @@ var lowConfidence = (list) => list.flatMap((e) => {
   return n ? [`${e.name}: ${n}`] : [];
 });
 var isLowConfidence = (e) => e.basis?.few_games === true;
-function searchExplain(s, listed, top, each = false, packages = false) {
+function searchExplain(s, listed, top, each = false, packages = false, size = packages ? 2 : 1) {
   const one = (k) => k === 1;
   const win = each ? "expected categories won" : "week win chance";
   const amount = (pts, cats) => each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`;
@@ -10412,7 +10412,7 @@ function searchExplain(s, listed, top, each = false, packages = false) {
     parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${asWell(s.helpBoth)}`}${lower}.`);
   if (s.held < s.rescored)
     parts.push(`A closer check with more simulated weeks keeps ${s.held} of the best ${s.rescored}.`);
-  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no trade with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no ${size > 1 ? `swap of up to ${size} players a side` : "one-for-one swap"} with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k)
     parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
@@ -10536,7 +10536,7 @@ function tradeWith(input, snapshot, st) {
       return ids;
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
-    const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    let maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
     const injuryOf = new Map;
     for (const r of t.other_roster ?? []) {
       if (typeof r === "string" || !r.injury)
@@ -10549,13 +10549,13 @@ function tradeWith(input, snapshot, st) {
     const doubtfulNote = skipGet.size ? [doubtfulSkipNote(theirs.filter((p) => skipGet.has(p.id)).map((p) => p.name))] : [];
     const riskOf = (gets) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)));
     const puntScore = eachPunt ? (x) => keptScore(x, eachPunt) : punted ? (x) => x.puntWeekWin ?? x.weekWin : undefined;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+    const runSearch = (mp, into) => searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
       ...puntScore ? { score: puntScore } : {},
       ...giveIds ? { give: giveIds } : {},
       ...getIds ? { get: getIds } : {},
-      maxPlayers,
+      maxPlayers: mp,
       top,
-      stats,
+      stats: into,
       nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...real ? { theirEnv, afterEnv: (next) => afterOf(next, false) } : {},
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100,
@@ -10563,6 +10563,16 @@ function tradeWith(input, snapshot, st) {
       ...skipGet.size ? { skipGet } : {},
       ...t.include_low_confidence ? {} : { holdOut: isLowConfidence }
     });
+    let offers = runSearch(maxPlayers, stats);
+    let widened = false;
+    if (offers.length === 0 && t.max_players === undefined) {
+      const wide = {};
+      const more = runSearch(2, wide);
+      widened = true;
+      maxPlayers = 2;
+      offers = more;
+      Object.assign(stats, wide);
+    }
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched = {
@@ -10589,7 +10599,7 @@ function tradeWith(input, snapshot, st) {
           ...riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}
         };
       }),
-      explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
+      explain: `${widened ? "No one-for-one swap helps both sides, so swaps of up to 2 players a side were tried too. " : ""}${searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1, maxPlayers)}`,
       assumptions: [
         ...streamWording(st.assumptions, st),
         ...horizonNote,
@@ -11030,7 +11040,7 @@ async function analyzeYahooMatchup(a, d) {
 // src/yahoo/tools.ts
 import { fileURLToPath } from "node:url";
 
-// node_modules/fast-xml-parser/src/util.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/util.js
 var nameStartChar = ":A-Za-z_\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD";
 var nameChar = nameStartChar + "\\-.\\d\\u00B7\\u0300-\\u036F\\u203F-\\u2040";
 var nameRegexp = "[" + nameStartChar + "][" + nameChar + "]*";
@@ -11068,7 +11078,7 @@ var DANGEROUS_PROPERTY_NAMES = [
 ];
 var criticalProperties = ["__proto__", "constructor", "prototype"];
 
-// node_modules/fast-xml-parser/src/validator.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/validator.js
 var defaultOptions = {
   allowBooleanAttributes: false,
   unpairedTags: []
@@ -11421,7 +11431,7 @@ function getPositionFromMatch(match) {
   return match.startIndex + match[1].length;
 }
 
-// node_modules/@nodable/entities/src/entities.js
+// ../../fantasy-basketball-analyst/engine/node_modules/@nodable/entities/src/entities.js
 var CURRENCY = {
   cent: "¢",
   pound: "£",
@@ -11469,7 +11479,7 @@ var COMMON_HTML = {
   frac34: "¾"
 };
 
-// node_modules/@nodable/entities/src/EntityDecoder.js
+// ../../fantasy-basketball-analyst/engine/node_modules/@nodable/entities/src/EntityDecoder.js
 var ENTITY_ACTION = Object.freeze({
   ALLOW: "allow",
   BLOCK: "block",
@@ -11759,7 +11769,7 @@ class EntityDecoder {
     return this._applyNCRAction(effective, token, cp);
   }
 }
-// node_modules/fast-xml-parser/src/xmlparser/OptionsBuilder.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/OptionsBuilder.js
 var defaultOnDangerousProperty = (name) => {
   if (DANGEROUS_PROPERTY_NAMES.includes(name)) {
     return "__" + name;
@@ -11882,7 +11892,7 @@ var buildOptions = function(options) {
   return built;
 };
 
-// node_modules/fast-xml-parser/src/xmlparser/xmlNode.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/xmlNode.js
 var METADATA_SYMBOL;
 if (typeof Symbol !== "function") {
   METADATA_SYMBOL = "@@xmlMetadata";
@@ -11927,7 +11937,7 @@ class XmlNode {
   }
 }
 
-// node_modules/xml-naming/src/index.js
+// ../../fantasy-basketball-analyst/engine/node_modules/xml-naming/src/index.js
 var nameStartChar10 = ":A-Za-z_" + "À-ÖØ-öø-˿" + "Ͱ-ͽ" + "Ϳ-҆҈-῿" + "‌-‍" + "⁰-↏" + "Ⰰ-⿯" + "、-퟿" + "豈-﷏" + "ﷰ-�";
 var nameChar10 = nameStartChar10 + "\\-\\.\\d" + "·" + "̀-ͯ" + "‿-⁀";
 var nameStartChar11 = ":A-Za-z_" + "À-˿" + "Ͱ-ͽ" + "Ϳ-҆҈-῿" + "‌-‍" + "⁰-↏" + "Ⰰ-⿯" + "、-퟿" + "豈-﷏" + "ﷰ-�" + "\uD800\uDC00-\uDB7F\uDFFF";
@@ -11957,7 +11967,7 @@ var getRegexes = (xmlVersion = "1.0", asciiOnly = false) => {
 };
 var qName = (str, { xmlVersion = "1.0", asciiOnly = false } = {}) => typeof str === "string" && getRegexes(xmlVersion, asciiOnly).qName.test(str);
 
-// node_modules/fast-xml-parser/src/xmlparser/DocTypeReader.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/DocTypeReader.js
 class DocTypeReader {
   constructor(options, xmlVersion) {
     this.suppressValidationErr = !options;
@@ -12250,7 +12260,7 @@ function validateEntityName2(name, xmlVersion) {
     throw new Error(`Invalid entity name ${name}`);
 }
 
-// node_modules/anynum/digitTable.js
+// ../../fantasy-basketball-analyst/engine/node_modules/anynum/digitTable.js
 var SCRIPT_ZEROS = [
   48,
   1632,
@@ -12332,7 +12342,7 @@ for (const zero of SCRIPT_ZEROS) {
   }
 }
 
-// node_modules/anynum/anynum.js
+// ../../fantasy-basketball-analyst/engine/node_modules/anynum/anynum.js
 var CHAR_0 = 48;
 var CHAR_9 = 57;
 var CHAR_MINUS = 45;
@@ -12415,7 +12425,7 @@ function anynum(str) {
 }
 var anynum_default = anynum;
 
-// node_modules/strnum/strnum.js
+// ../../fantasy-basketball-analyst/engine/node_modules/strnum/strnum.js
 var hexRegex = /^[-+]?0x[a-fA-F0-9]+$/;
 var binRegex = /^0b[01]+$/;
 var octRegex = /^0o[0-7]+$/;
@@ -12570,7 +12580,7 @@ function handleInfinity(str, num, options) {
   }
 }
 
-// node_modules/fast-xml-parser/src/ignoreAttributes.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/ignoreAttributes.js
 function getIgnoreAttributesFn(ignoreAttributes) {
   if (typeof ignoreAttributes === "function") {
     return ignoreAttributes;
@@ -12590,7 +12600,7 @@ function getIgnoreAttributesFn(ignoreAttributes) {
   return () => false;
 }
 
-// node_modules/path-expression-matcher/src/Expression.js
+// ../../fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/Expression.js
 class Expression {
   constructor(pattern, options = {}, data) {
     this.pattern = pattern;
@@ -12715,7 +12725,7 @@ class Expression {
   }
 }
 
-// node_modules/path-expression-matcher/src/ExpressionSet.js
+// ../../fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/ExpressionSet.js
 class ExpressionSet {
   constructor() {
     this._byDepthAndTag = new Map;
@@ -12813,7 +12823,7 @@ class ExpressionSet {
   }
 }
 
-// node_modules/path-expression-matcher/src/Matcher.js
+// ../../fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/Matcher.js
 class MatcherView {
   constructor(matcher) {
     this._matcher = matcher;
@@ -13135,7 +13145,7 @@ class Matcher {
   }
 }
 
-// node_modules/is-unsafe/src/contexts/html.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/html.js
 var HTML_PATTERNS = [
   {
     id: "html-script-open",
@@ -13224,7 +13234,7 @@ var HTML_PATTERNS = [
   }
 ];
 var html_default = HTML_PATTERNS;
-// node_modules/is-unsafe/src/contexts/xml.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/xml.js
 var XML_PATTERNS = [
   {
     id: "xml-cdata-injection",
@@ -13288,7 +13298,7 @@ var XML_PATTERNS = [
   }
 ];
 var xml_default = XML_PATTERNS;
-// node_modules/is-unsafe/src/contexts/svg.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/svg.js
 var SVG_PATTERNS = [
   {
     id: "svg-script-element",
@@ -13358,7 +13368,7 @@ var SVG_PATTERNS = [
 ];
 var svg_default = SVG_PATTERNS;
 
-// node_modules/is-unsafe/src/contexts/sql.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/sql.js
 var SQL_PATTERNS = [
   {
     id: "sql-block-comment-open",
@@ -13438,7 +13448,7 @@ var SQL_PATTERNS = [
 ];
 var sql_default = SQL_PATTERNS;
 
-// node_modules/is-unsafe/src/contexts/shell.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/shell.js
 var SHELL_PATTERNS = [
   {
     id: "shell-path-traversal-unix",
@@ -13533,7 +13543,7 @@ var SHELL_PATTERNS = [
 ];
 var shell_default = SHELL_PATTERNS;
 
-// node_modules/is-unsafe/src/contexts/redos.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/redos.js
 var REDOS_PATTERNS = [
   {
     id: "redos-nested-quantifier-plus",
@@ -13578,7 +13588,7 @@ var REDOS_PATTERNS = [
 ];
 var redos_default = REDOS_PATTERNS;
 
-// node_modules/is-unsafe/src/contexts/nosql.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/nosql.js
 var sep = `["'\\s]*:`;
 var NOSQL_PATTERNS = [
   {
@@ -13664,7 +13674,7 @@ var NOSQL_PATTERNS = [
 ];
 var nosql_default = NOSQL_PATTERNS;
 
-// node_modules/is-unsafe/src/contexts/log.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/log.js
 var LOG_PATTERNS = [
   {
     id: "log-crlf-injection",
@@ -13729,7 +13739,7 @@ var LOG_PATTERNS = [
 ];
 var log_default = LOG_PATTERNS;
 
-// node_modules/is-unsafe/src/contexts/sql-strict.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/sql-strict.js
 var SQL_STRICT_EXTRA = [
   {
     id: "sql-line-comment",
@@ -13750,7 +13760,7 @@ var SQL_STRICT_EXTRA = [
 var SQL_STRICT_PATTERNS = [...sql_default, ...SQL_STRICT_EXTRA];
 var sql_strict_default = SQL_STRICT_PATTERNS;
 
-// node_modules/is-unsafe/src/util/decode-entities.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/util/decode-entities.js
 var NAMED = Object.freeze({
   colon: ":",
   Tab: "\t",
@@ -13772,7 +13782,7 @@ function decodeEntities(input) {
   });
 }
 
-// node_modules/is-unsafe/src/index.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/index.js
 html_default.label = "HTML";
 xml_default.label = "XML";
 svg_default.label = "SVG";
@@ -13855,7 +13865,7 @@ function isUnsafe(value, context) {
   return false;
 }
 
-// node_modules/fast-xml-parser/src/xmlparser/OrderedObjParser.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/OrderedObjParser.js
 function extractRawAttributes(prefixedAttrs, options) {
   if (!prefixedAttrs)
     return {};
@@ -14509,7 +14519,7 @@ function sanitizeName(name, options) {
   return name;
 }
 
-// node_modules/fast-xml-parser/src/xmlparser/node2json.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/node2json.js
 var METADATA_SYMBOL2 = XmlNode.getMetaDataSymbol();
 function stripAttributePrefix(attrs, prefix) {
   if (!attrs || typeof attrs !== "object")
@@ -14627,7 +14637,7 @@ function isLeafTag(obj, options) {
   return false;
 }
 
-// node_modules/fast-xml-parser/src/xmlparser/XMLParser.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/XMLParser.js
 class XMLParser {
   constructor(options) {
     this.externalEntities = {};

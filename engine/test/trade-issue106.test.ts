@@ -50,10 +50,10 @@ describe("#106 explain says why", () => {
     const e = searchExplain({ ...s, helpYou: 97, tooSmall: 4, helpBoth: 0, costThem: 3, rescored: 3, held: 3 }, 3, 5);
     expect(e).toContain("Of the other 93, none leaves the other team at least as well off, but 3 cost them a little, less than they gain you");
     expect(e).not.toContain("only 0");
-    expect(searchExplain({ ...s, tooSmall: 0, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toContain("96 raise your week win chance; every one leaves the other team worse off. So no trade with this team helps both sides right now");
+    expect(searchExplain({ ...s, tooSmall: 0, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toContain("96 raise your week win chance; every one leaves the other team worse off. So no one-for-one swap with this team helps both sides right now");
   });
   test("all too small", () => {
-    expect(searchExplain({ ...s, helpYou: 2, tooSmall: 2, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toBe("169 one-for-one swaps were scored. 2 raise your week win chance; all do so by less than 1 point, too little to propose. So no trade with this team helps both sides right now.");
+    expect(searchExplain({ ...s, helpYou: 2, tooSmall: 2, helpBoth: 0, costThem: 0, rescored: 0, held: 0 }, 0, 5)).toBe("169 one-for-one swaps were scored. 2 raise your week win chance; all do so by less than 1 point, too little to propose. So no one-for-one swap with this team helps both sides right now.");
   });
 });
 

@@ -2288,7 +2288,7 @@ const isLowConfidence = (e: Entry) => e.basis?.few_games === true;
  * Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. Issue #106: with
  * `each`, in expected categories won; the swaps that gain too little, and the offers that cost the other team a little.
  */
-export function searchExplain(s: SearchStats, listed: number, top: number, each = false, packages = false): string {
+export function searchExplain(s: SearchStats, listed: number, top: number, each = false, packages = false, size = packages ? 2 : 1): string {
   const one = (k: number) => k === 1;
   const win = each ? "expected categories won" : "week win chance";
   const amount = (pts: number, cats: number) => (each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`);
@@ -2307,7 +2307,7 @@ export function searchExplain(s: SearchStats, listed: number, top: number, each 
     if (rest > 0) parts.push(`Of the other ${rest}, ${noneBoth(rest)}${lower}.`);
   } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${asWell(s.helpBoth)}`}${lower}.`);
   if (s.held < s.rescored) parts.push(`A closer check with more simulated weeks keeps ${s.held} of the best ${s.rescored}.`);
-  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no trade with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no ${size > 1 ? `swap of up to ${size} players a side` : "one-for-one swap"} with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
   const h = s.heldOut?.length ?? 0;
@@ -2435,7 +2435,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
       return ids;
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
-    const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    let maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
     // Issue #215: a player the league page lists Doubtful is never suggested (unless the user asked for him by name); a
     // Questionable one only with the risk stated.
     const injuryOf = new Map<number, string>();
@@ -2449,14 +2449,24 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const riskOf = (gets: Entry[]) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)!));
     // Issue #120: a stated punt is the user's own measure, so it chooses and ranks the offers; the overall change stays beside it.
     const puntScore = eachPunt ? (x: Score) => keptScore(x, eachPunt) : punted ? (x: Score) => x.puntWeekWin ?? x.weekWin : undefined;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
-      ...(puntScore ? { score: puntScore } : {}), ...(giveIds ? { give: giveIds } : {}), ...(getIds ? { get: getIds } : {}), maxPlayers,
-      top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+    const runSearch = (mp: number, into: SearchStats) => searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+      ...(puntScore ? { score: puntScore } : {}), ...(giveIds ? { give: giveIds } : {}), ...(getIds ? { get: getIds } : {}), maxPlayers: mp,
+      top, stats: into, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...(real ? { theirEnv, afterEnv: (next: Entry[]) => afterOf(next, false) } : {}),
       // Issue #106: an offer gains you a real amount; one that costs them a little, and less than it gains you, is an offer too.
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100, fairCost: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...(skipGet.size ? { skipGet } : {}),
       ...(t.include_low_confidence ? {} : { holdOut: isLowConfidence }) });
+    let offers = runSearch(maxPlayers, stats);
+    // ANA-245 follow-up: with no size asked for, a partner with no one-for-one offer is searched again with two-player packages,
+    // so "no trade helps both sides" is said only when swaps of up to two players a side were tried too.
+    let widened = false;
+    if (offers.length === 0 && t.max_players === undefined) {
+      const wide = {} as SearchStats;
+      const more = runSearch(2, wide);
+      widened = true; maxPlayers = 2; offers = more;
+      Object.assign(stats, wide);
+    }
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
@@ -2480,7 +2490,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
           ...(riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}),
         };
       }),
-      explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
+      explain: `${widened ? "No one-for-one swap helps both sides, so swaps of up to 2 players a side were tried too. " : ""}${searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1, maxPlayers)}`,
       assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, ...doubtfulNote, each
         ? `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your expected categories won by at least ${MIN_GAIN_CATEGORIES} a week, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_CATEGORIES} a week; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`
         : `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your weekly win chance by at least ${MIN_GAIN_POINTS} point, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_POINTS} points; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`, ...(punted ? [puntNote(punted)] : []),

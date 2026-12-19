@@ -41,7 +41,7 @@ describe("issue #245: the search's explanation in plain words", () => {
     const e = searchExplain(s, 0, 5, true);
     expect(e).toContain("Of the other 91, none leaves the other team at least as well off, but 4 cost them a little, less than they gain you (at most 0.05 categories a week), so they are offers too.");
     expect(e).toContain("A closer check with more simulated weeks keeps 0 of the best 4.");
-    expect(e).toContain("So no trade with this team helps both sides right now.");
+    expect(e).toContain("So no one-for-one swap with this team helps both sides right now.");
     expect(e).not.toContain("every one lowers");
   });
   test("some leave them as well off and some cost them a little", () => {

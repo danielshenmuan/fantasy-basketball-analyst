@@ -49,7 +49,7 @@ describe("#52 short search list", () => {
   test("explain counts the swaps scored (every pair of the two rosters) and says why fewer than top came back", () => {
     expect(big.explain).toStartWith(`${mine.length * other.length} one-for-one swaps were scored`);
     expect(big.offers!.length).toBeLessThan(200);
-    expect(big.explain).toContain(big.offers!.length === 0 ? "So no trade with this team helps both sides right now." : `listed, not the 200 asked for.`);
+    expect(big.explain).toContain(big.offers!.length === 0 ? "with this team helps both sides right now." : `listed, not the 200 asked for.`);
     expect(big.explain).toMatch(/raise your week win chance; .*(only )?\d+ leaves? the other team at least as well off/);
   });
   test("a full list says so", () => {
@@ -78,7 +78,7 @@ describe("#52 short search list", () => {
     const s = { pairs: 169, slotBlocked: 0, helpYou: 41, helpBoth: 1, rescored: 1, held: 1, nearMisses: [] };
     expect(searchExplain(s, 1, 5)).toBe("169 one-for-one swaps were scored. 41 raise your week win chance; only 1 of those leaves the other team at least as well off. So 1 offer is listed, not the 5 asked for.");
     expect(searchExplain({ ...s, helpYou: 0, helpBoth: 0, rescored: 0, held: 0, slotBlocked: 12 }, 0, 5))
-      .toBe("169 one-for-one swaps were scored (12 left out because a required lineup slot would be empty). None raises your week win chance. So no trade with this team helps both sides right now.");
+      .toBe("169 one-for-one swaps were scored (12 left out because a required lineup slot would be empty). None raises your week win chance. So no one-for-one swap with this team helps both sides right now.");
     expect(searchExplain({ ...s, helpBoth: 3, rescored: 3, held: 2 }, 2, 5)).toContain("A closer check with more simulated weeks keeps 2 of the best 3.");
   });
 });
