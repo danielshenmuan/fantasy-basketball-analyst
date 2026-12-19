@@ -83,6 +83,15 @@ If any `yahoo_*` call fails (Yahoo down, sign-in expired, access ended), say so 
 - Never use Yahoo data to tune or test rankings, weights or backtests.
 - End every answer that used the connector with one line: "Fantasy data provided by Yahoo Fantasy." (the tools return it as `attribution`).
 
+### Needs Node
+
+In Claude Code the plugin's Yahoo connector and its calculator (`analyze.mjs`) both run on Node.js 18 or newer, which Claude Code's own installer does not include (issue #205). Without it the `yahoo_*` tools never appear and every calculation fails. Never fall back silently:
+
+- When the `yahoo_*` tools are not in the session and you can run commands, run `node --version` once before going to the Yahoo pages.
+- If it fails (`node: command not found`, "not recognized") or prints a version below 18, tell the user in one line and stop there, because no number can be worked out without it: "This plugin needs Node.js 18 or newer for Yahoo sign-in and its calculations, and this computer doesn't have it. Install the LTS version from https://nodejs.org, then restart Claude Code." Answer once they say it is installed.
+- If Node is there but the tools are still missing, say in one line that the plugin's Yahoo connector didn't start and that `/mcp` in Claude Code shows why, then carry on with the Yahoo pages below.
+- The same Node line applies when `analyze.mjs` fails because `node` is not found, on any host.
+
 ## Yahoo (basketball.fantasysports.yahoo.com/nba/<league-id>/...)
 
 The page route: use it when the Yahoo connector is not in the session, is not set up, or a call fails.

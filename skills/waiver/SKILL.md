@@ -96,7 +96,7 @@ echo '{"league":{"teams":14,"roster_spots":13},
   | node ../team-check/scripts/analyze.mjs --snapshot https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json
 ```
 
-(Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) `horizon_weeks` is how many upcoming weeks to average, this week first (default 2, at most 4). If the download fails, the script uses the copy bundled with this plugin by itself: the result then has `snapshot.source` "bundled" and a warning, and the cards name it; tell the user. If the script cannot run, say the analysis is unavailable and do not estimate.
+(Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) `horizon_weeks` is how many upcoming weeks to average, this week first (default 2, at most 4). If the download fails, the script uses the copy bundled with this plugin by itself: the result then has `snapshot.source` "bundled" and a warning, and the cards name it; tell the user. If the script cannot run, say the analysis is unavailable and do not estimate. If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `../analyst/reading-a-league.md` instead.
 
 ## Show the waiver card (where the chat app can draw it)
 
