@@ -339,7 +339,10 @@ export function rankWaiverMoves(
   const top = opts.top ?? 8;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
   // Every drop to try; null = add with no drop, allowed only while a roster spot is open.
-  const drops: (Entry | null)[] = [...droppable, ...((env.openSpots ?? 0) > 0 ? [null] : [])];
+  // ANA-258: while a roster spot is open, an add goes into it with nobody dropped. Measured against a drop, the open spot kept
+  // its top-5 free-agent filler, so every drop move counted a second, free pickup and beat the plain add. A drop (to make room
+  // again, or to stream) is the next add's move: the group of adds re-ranks with the spot filled, within the adds left.
+  const drops: (Entry | null)[] = (env.openSpots ?? 0) > 0 ? [null] : [...droppable];
   const without = (drop: Entry | null) => (drop ? roster.filter((p) => p.id !== drop.id) : roster);
   // Issue #71: dropping a player and adding nobody leaves his roster spot empty. In a daily-lock league the roster-size rule
   // fills open spots with replacement-level players; the freed spot must not be filled that way, or "what the add contributes"

@@ -22,9 +22,13 @@ Made-up league and numbers. The user says: "Set up my league."
 
 Next time, "check my team" starts from the card, with no setup. On ESPN, other hosts or pasted text, steps 1 to 3 are the routes in section 3, and the card holds the full settings.
 
+## 0. Check Node before anything else
+
+In Claude Code, before the first question to the user and before any route, follow "Needs Node" in `../analyst/reading-a-league.md`: when the `yahoo_*` tools are not in this session and you can run commands, run `node --version`. If Node is missing or older than 18, send only that section's one line and stop. Ask nothing else and try no other route, because no number can be worked out without Node. Where you cannot run commands, skip this step.
+
 ## 1. Existing profile
 
-Look for `~/.fantasy-analyst/league.json`. If it exists, show the user its contents in plain words (host, league name, teams, roster spots, IL slots, strategy) and ask whether it is still right. If yes, stop here and tell them they can ask for a team check. If they have more than one league, keep one file per league: `~/.fantasy-analyst/<league-name>.json`, and ask which one they mean.
+Look for any saved league file, `~/.fantasy-analyst/*.json` (one file per league; older setups used `league.json`). If one exists, show the user its contents in plain words (host, league name, teams, roster spots, IL slots, strategy) and ask whether it is still right. If yes, stop here and tell them they can ask for a team check. If they have more than one league, keep one file per league: `~/.fantasy-analyst/<league-name>.json`, and ask which one they mean.
 
 If you cannot read files, skip this step and go on.
 
@@ -36,14 +40,14 @@ Ask which site hosts it (Yahoo, ESPN, Sleeper, CBS, or other) and ask them to na
 
 Read everything in one pass without asking the user to paste: follow `../analyst/reading-a-league.md` for the per-host recipes (Yahoo pages, ESPN data endpoints, how ESPN scoring items map to `league.categories` or `league.scoring`). Ask for pasted text only when those fail. In short, move to the next route only when the one before is unavailable or fails.
 
-1. **A connected league tool** (an MCP connector or plugin for that site), if one is available in this session. For Yahoo this is the plugin's Yahoo connector: `yahoo_connection`, the one-time sign-in if needed, `yahoo_my_teams` to pick the league, then `yahoo_league` (every setting below except the tie rule, tiebreakers and the trade review when Yahoo does not send it) and `yahoo_roster`. See "Yahoo-linked mode" in `../analyst/reading-a-league.md`; when the `yahoo_*` tools are missing, check Node first as its "Needs Node" says.
+1. **A connected league tool** (an MCP connector or plugin for that site), if one is available in this session. For Yahoo this is the plugin's Yahoo connector: `yahoo_connection`, the one-time sign-in if needed, `yahoo_my_teams` to pick the league, then `yahoo_league` (every setting below except the tie rule, tiebreakers and the trade review when Yahoo does not send it) and `yahoo_roster`. See "Yahoo-linked mode" in `../analyst/reading-a-league.md`. When the `yahoo_*` tools are missing, step 0 has already checked Node, so move on to the next route.
 2. **Claude in Chrome**, which works in the user's own signed-in browser. If its tools are not loaded, load them first. Open the league in a new tab, and read the settings page and the roster page.
 3. **The built-in browser or computer use**, if the session has one. If the site needs a login, ask the user to sign in in that window, then continue.
 4. **Pasted text.** Ask the user to open the league's settings page and roster page, select all, copy, and paste.
 5. **Screenshots.** Ask for screenshots of the same pages and read them.
 6. **Typing it out.** Last resort: ask the questions in step 4 one at a time.
 
-Do not stop at the first failure. If a route fails, say why in a few words and try the next one. If every route fails, say so and give the user exactly what to paste.
+Do not stop at the first failure. If a route fails, say why in a few words and try the next one. The one exception is missing Node (step 0): it ends the run, and no other route is tried. If every route fails, say so and give the user exactly what to paste.
 
 ## 4. What to collect
 

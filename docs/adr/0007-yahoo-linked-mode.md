@@ -1,6 +1,6 @@
-# ADR 0006: Yahoo-linked mode is a local MCP server in the plugin
+# ADR 0007: Yahoo-linked mode is a local MCP server in the plugin
 
-Status: accepted (Daniel approved the Yahoo API plan on 2026-12-12 and said go on 2026-12-13). Sources and rules: [docs/data-sources.md](../data-sources.md).
+Status: accepted (Daniel approved the Yahoo API plan on 2026-12-12 and said go on 2026-12-13). Sources and rules: [docs/data-sources.md](../data-sources.md). Numbered 0006 until 2026-12-19, when it was renumbered to 0007 because ADR 0006 is Fantasy Value and Ranking (ANA-251).
 
 ## Context
 

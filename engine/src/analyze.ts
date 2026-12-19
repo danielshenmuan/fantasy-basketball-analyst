@@ -22,7 +22,7 @@ import {
   DEFAULT_WEEKS, DEFAULT_WEEK_GAMES, mondayOf, scaledTotals, simulateWeeks, typicalOpponents, weeklyTotals,
   type DraftablePlayer, type WeeklyPlayer, type WeeklyTotals,
 } from "./matchup";
-import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
+import { CATEGORIES, type Band, type Category, type PlayerSeason, type SeasonAverages } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
 import { espnReturnLine, withEspnReturnDates } from "./espn-return";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
@@ -980,7 +980,17 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
   let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
-  const sim: SimPlayer[] = pool.map((p) => {
+  // ANA-257: the simulated teams are drafted from the same rest-of-season form your own players are valued on (as the
+  // any-category path does), not from last season's averages: a team valued on this season's form was being ranked against
+  // teams of last season's players.
+  const simSeasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  const simRecent = splitsFor(snapshot.recent, currentSeason);
+  const simForm: { player_id: number; averages: SeasonAverages }[] = [];
+  for (const sp of snapshot.players) {
+    const e = estimateForm(sp, { reference, current: currentSeason, horizon: "rest_of_season", recent: simRecent, seasonGames: simSeasonGames });
+    if (e.averages) simForm.push({ player_id: sp.id, averages: e.averages });
+  }
+  const sim: SimPlayer[] = simForm.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
@@ -1949,13 +1959,13 @@ export function explainUnranked(u: { add: { name: string; value: number }; reaso
   if (daily) {
     const by = `He would rank ${ord(rank)} of ${size} on your roster by production.`;
     if (u.reason === "bench-only") return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
-    if (u.drop === null) return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but the days he would be placed in a counted slot do not improve your weekly win chance. ${DAILY_LIMIT}` };
+    if (u.drop === null) return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and the days he would be placed in a counted slot are not above that. ${DAILY_LIMIT}` };
     return { ...r, would_replace: u.drop!.name, explanation: `${by} Swapping him for ${u.drop!.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
   }
   if (u.reason === "bench-only") {
     return { ...r, explanation: `He would rank ${ord(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
-  if (u.drop === null) return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but in this model he does not improve your weekly win chance. ${MODEL_LIMIT}` };
+  if (u.drop === null) return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and in this model he is not above that. ${MODEL_LIMIT}` };
   const drop = u.drop!;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };

@@ -227,8 +227,20 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   // Issue #209: every active player counts, bench included, on your team and on the typical teams alike.
   const myActive = myEntries.filter((e) => !e.il); // resolveList already leaves IL players out; kept explicit
   const counted0 = Math.max(roster_spots, myActive.length);
-  const typical0 = typicalAnyOpponents(poolRos as never, { teams, rosterSpots: roster_spots }, roster_spots, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
-  const mine0 = anyTotals(myActive.map((e) => ({ base: e.base!, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), counted0);
+  // ANA-257: a season-long strength, as on the standard-nine path: every team plays an average week (not this week's
+  // schedule), and an open roster spot counts as an average rostered player (the mean of the simulated draft pool),
+  // where it used to count as nobody.
+  const seasonGames = gamesIn(null);
+  const typical0 = typicalAnyOpponents(poolRos as never, { teams, rosterSpots: roster_spots }, roster_spots, seasonGames, { leagues: 300, seed });
+  const openSpots0 = Math.max(0, roster_spots - myActive.length);
+  const fillers0: AnyPlayer[] = [];
+  if (openSpots0 > 0) {
+    const drafted = poolRos.slice(0, teams * roster_spots) as { base: PlayerBase; value: number }[];
+    const mean = Object.fromEntries(Object.keys(drafted[0]!.base).map((k) => [k, drafted.reduce((t, p) => t + p.base[k as BaseKey], 0) / drafted.length])) as PlayerBase;
+    const value = drafted.reduce((t, p) => t + p.value, 0) / drafted.length;
+    for (let i = 0; i < openSpots0; i++) fillers0.push({ base: mean, games: seasonGames(), value });
+  }
+  const mine0 = anyTotals([...myActive.map((e) => ({ base: e.base!, games: seasonGames(e.team), value: e.value, positions: e.positions })), ...fillers0], counted0);
   const ranking = weights ? [] : codes.map((c) => {
     const mineV = categoryValue(c, mine0.t);
     const worse = typical0.filter((o) => (isLowerCategory(c) ? categoryValue(c, o.t) > mineV : categoryValue(c, o.t) < mineV)).length;
@@ -241,7 +253,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     snapshot: { generated_at: snapshot.generated_at, reference_season: snapshot.reference_season },
     league: input.league, names, ranking, assumptions, warnings: [],
     percentile_basis: percentileBasis({
-      teams, leagues: 300, counted: myActive.length, week: true, daily: input.league.lineup_lock === "daily",
+      teams, leagues: 300, counted: myActive.length, week: false, daily: input.league.lineup_lock === "daily",
       il: input.roster.filter((r) => r.status === "IL").map((r) => { const h = resolvePlayer(r.name, snapshot.players); return h.status === "matched" ? h.player.name : r.name; }),
     }),
   };
