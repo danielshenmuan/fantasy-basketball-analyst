@@ -1520,7 +1520,7 @@ function buildPool(lists, o) {
     });
   });
   const dropped = { tagged_out: 0, doubtful: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
-  const doubtful = [];
+  const doubtful = [], noGames = [];
   const kept = [];
   for (const x of seen.values()) {
     if (taggedOut(x.c.injury)) {
@@ -1539,6 +1539,7 @@ function buildPool(lists, o) {
     const g = o.games?.(x.c);
     if (g !== undefined && g <= 0) {
       dropped.no_games_left++;
+      noGames.push(x.c.name);
       continue;
     }
     kept.push({ ...x, g: g ?? 0 });
@@ -1547,7 +1548,7 @@ function buildPool(lists, o) {
   dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
   const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, ...doubtful.length ? { doubtful } : {}, simulated: candidates.length } };
+  return { candidates, info: { sorts, read, unique: seen.size, ...targets.size ? { targets: [...targets] } : {}, dropped, ...doubtful.length ? { doubtful } : {}, ...noGames.length ? { no_games: noGames } : {}, simulated: candidates.length } };
 }
 var DOUBTFUL_SHARE = 0.5;
 var MATCHUP_QUESTIONABLE_SHARE = 0.5;
@@ -3107,6 +3108,9 @@ function renderWaiverCard(card) {
 var MAX_ALTERNATIVES = 4;
 var dropParts = (m) => ({ ...m.il ? { il: m.il } : {}, ...m.drop_cost?.text ? { drop_cost: m.drop_cost.text } : {} });
 var deltaOf = (m, each) => each ? m.delta_categories ?? 0 : m.delta_points;
+var categoryGain = (m) => Object.values(m.categories_delta_points ?? {}).reduce((t, x) => t + x, 0);
+var helpsOf = (m, each) => deltaOf(m, each) > 0 || deltaOf(m, each) === 0 && categoryGain(m) > 0;
+var flatLine = (each, before) => each ? "None of these changes your expected categories won by 0.01 or more, so they are ranked by how much they raise your chances in single categories." : `None of these changes your week win chance (${before}% now), so they are ranked by how much they raise your chances in single categories.`;
 var pickExtras = (m, status, each) => {
   const skip = (status ?? []).filter((x) => x.status === "decided").map((x) => x.category);
   const whole = each ? m.categories_delta ? wholePoints(m.categories_delta, m.delta_categories) : undefined : m.categories_delta_points ? Object.fromEntries(Object.entries(m.categories_delta_points).map(([k, v]) => [k, Math.round(v)])) : undefined;
@@ -3115,7 +3119,7 @@ var pickExtras = (m, status, each) => {
 };
 var altOf = (m, status, each) => {
   const x = pickExtras(m, status, each);
-  return { add: m.add, drop: m.drop, delta_points: deltaOf(m, each), games: m.days_played.length, ...x.categories ? { categories: x.categories } : {}, ...x.role_change ? { role_change: x.role_change } : {}, ...dropParts(m) };
+  return { add: m.add, drop: m.drop, delta_points: deltaOf(m, each), games: m.days_played.length, ...x.categories ? { categories: x.categories } : {}, ...x.role_change ? { role_change: x.role_change } : {}, ...dropParts(m), ...m.next_game ? { next_game: m.next_game } : {} };
 };
 var statusParts = (status) => {
   if (!status)
@@ -3129,13 +3133,16 @@ function buildDailyStreamingCard(d, c) {
   if (!s)
     return;
   const each = s.baseline_expected_categories !== undefined;
-  const helping = s.moves.filter((m) => deltaOf(m, each) > 0);
+  const helping = s.moves.filter((m) => helpsOf(m, each));
   const noAdds = s.adds_left === 0;
   const top = noAdds ? undefined : helping[0];
+  const flat = top !== undefined && deltaOf(top, each) === 0 ? flatLine(each, each ? s.baseline_expected_categories : s.baseline_week_win_pct) : undefined;
   const sp = d.stream_plan;
   if (sp && top && sp.steps.length > 0)
-    return buildPlanCard(d, sp, helping, c, each);
+    return buildPlanCard(d, sp, helping, c, each, flat);
   const notes = [];
+  if (flat)
+    notes.push(flat);
   if (each && c.eachPunt?.length)
     notes.push(eachPuntLine(c.eachPunt));
   if (c.scheduleIncomplete)
@@ -3156,13 +3163,17 @@ function buildDailyStreamingCard(d, c) {
     games_label: "games left this week",
     alternatives: top ? helping.slice(1, 1 + MAX_ALTERNATIVES).map((m) => altOf(m, c.status, each)) : [],
     ...statusParts(c.status),
-    ...noAdds ? { none: NO_ADDS } : !top && s.no_drop ? { none: "No drop is worth it." } : !top ? { none: `No streamer raises your ${each ? "expected categories won" : "week win chance"}.` } : {},
+    ...noAdds ? { none: NO_ADDS } : !top && s.no_drop ? { none: "No drop is worth it." } : !top ? { none: s.no_move?.text ?? `No streamer raises your ${each ? "expected categories won" : "week win chance"}.` } : {},
+    ...!top && !noAdds && s.moves.length ? { closest: s.moves.slice(0, 3).map((m) => ({ add: m.add, drop: m.drop, ...m.il ? { il: m.il } : {}, delta_points: deltaOf(m, each), games: m.days_played.length, ...m.next_game ? { next_game: m.next_game } : {} })) } : {},
+    ...!top && !noAdds && s.no_move?.adds_note ? { adds_note: s.no_move.adds_note } : {},
     notes
   };
 }
-function buildPlanCard(d, sp, helping, c, each = false) {
+function buildPlanCard(d, sp, helping, c, each = false, flat) {
   const s = d.streaming;
   const notes = [];
+  if (flat && (each ? (sp.each?.delta_categories ?? 0) === 0 : sp.delta_points === 0))
+    notes.push(flat);
   if (each && c.eachPunt?.length)
     notes.push(eachPuntLine(c.eachPunt));
   if (c.scheduleIncomplete)
@@ -3350,6 +3361,11 @@ function renderStreamingCard(card) {
   if (hl.after === undefined) {
     html += `<div class="fa-big">${lvl(hl.before)}</div><div class="fa-label">${esc(cap(hl.label))} as the roster stands</div>`;
     html += `<div class="fa-sub"></div><div class="fa-wnone">${esc(card.none ?? "")}</div>`;
+    if (card.adds_note)
+      html += `<div class="fa-sub" style="margin-top:8px">${esc(card.adds_note)}</div>`;
+    if (card.closest?.length) {
+      html += `<div class="fa-rowlabel" style="margin-top:14px">Closest options</div><div class="fa-alts">` + card.closest.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.next_game ? `<small class="fa-acats">Next game ${esc(day(x.next_game))}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir2(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
+    }
   } else {
     const d = hl.delta_points;
     html += `<div class="fa-big"><span class="fa-was">${lvl(hl.before)}</span> → ${lvl(hl.after)}<span class="fa-chg ${dir2(d)}">${sgn(d)} ${cats ? `category wins ${matchupsLabel(n)}` : "points of win chance"}</span></div>` + `<div class="fa-label">${esc(cap(hl.label))}: now → with the plan</div>`;
@@ -3376,12 +3392,12 @@ function renderStreamingCard(card) {
     if (card.spots)
       html += spotsHtml(card.spots, cats);
     if (card.alternatives.length) {
-      html += `<div class="fa-rowlabel" style="margin-top:14px">Other adds</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir2(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
+      html += `<div class="fa-rowlabel" style="margin-top:14px">Other adds</div><div class="fa-alts">` + card.alternatives.map((x) => `<span>${esc(x.add)} <span class="fa-wdrop">→ ${dropText(x.drop, x.il)}</span>${x.next_game ? `<small class="fa-acats">Next game ${esc(day(x.next_game))}</small>` : ""}${x.drop_cost ? `<small class="fa-cost">${esc(x.drop_cost)}</small>` : ""}${x.categories?.length || x.role_change ? `<small class="fa-acats">${x.categories?.length ? catsHtml(x.categories) : ""}${x.role_change ? `${x.categories?.length ? " · " : ""}<span class="fa-role">${esc(roleText(x.role_change))}</span>` : ""}</small>` : ""}</span><span class="fa-n fa-m">${x.games} game${x.games === 1 ? "" : "s"}</span><span class="fa-n ${dir2(x.delta_points)}">${withUnit(x.delta_points)}</span>`).join("") + `</div>`;
     }
     html += statusHtml(card);
   }
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
-  const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change) || card.decided || card.live_gaps ? PICK_CSS : "";
+  const extraCss = card.plan.some((p) => p.categories || p.expected || p.role_change) || card.alternatives.some((x) => x.categories || x.role_change || x.next_game) || card.closest?.some((x) => x.next_game) || card.decided || card.live_gaps ? PICK_CSS : "";
   const timeCss = card.plan.some((p) => p.timing) ? `
 .fa-card .fa-what small.fa-time{color:var(--fa-text)}
 ` : "";
@@ -4498,6 +4514,7 @@ function scoreRoster(roster, env, simWeeks = env.simWeeks) {
 }
 var diff = (a, b) => Object.fromEntries(Object.keys(a.categories).map((c) => [c, a.categories[c] - b.categories[c]]));
 var pointsDiff = (a, b) => a.points !== undefined && b.points !== undefined ? a.points - b.points : undefined;
+var byTotalGain = (a, b) => b.delta - a.delta || b.addDelta - a.addDelta;
 function entersLineup(roster, entry, env) {
   const pad = Math.max(0, env.slots - roster.length);
   const list = pad > 0 ? [...roster, ...padding(env, pad)] : roster;
@@ -4572,7 +4589,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
       }
       picks.push({ ...pick, addGain });
     }
-    return picks.sort((a, b) => b.addGain - a.addGain);
+    return picks.sort((a, b) => b.win - a.win || b.addGain - a.addGain);
   };
   const unranked = [];
   let kept = candidates;
@@ -4604,7 +4621,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
     }
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {} });
   }
-  moves.sort((a, b) => b.addDelta - a.addDelta);
+  moves.sort(byTotalGain);
   return { baseline, moves, unranked, kept };
 }
 function rankForcedDrops(roster, over, env) {
@@ -4707,7 +4724,7 @@ function searchTrades(mine, theirs, env, opts = {}) {
       slotBlocked++;
       return;
     }
-    const dm = mineScore(scoreRoster(nextMine, env, quick)) - baseMine;
+    const dm = mineScore(scoreRoster(nextMine, opts.afterEnv ? opts.afterEnv(nextTheirs) : env, quick)) - baseMine;
     if (gives.length === 1 && gets.length === 1) {
       note(bestGive, gives[0].id, dm);
       note(bestGet, gets[0].id, dm);
@@ -4865,7 +4882,8 @@ function moveTiming(drop, start, firstAdd, playStart, nextDay, asOf, from = play
   const text = today ? "Do today" : after ? `Do after ${when(after)}` : `Do by ${dayName(by)}`;
   return { by, ...after && !today ? { after } : {}, today, games_kept: n, text };
 }
-var scoreOf = (o) => o.each?.score ?? o.win;
+var categoryChance = (o) => o.categories ? Object.values(o.categories).reduce((t, x) => t + x, 0) : 0;
+var scoreOf = (o) => o.each?.score ?? o.win + (o.expected ? 0 : categoryChance(o) * 0.000001);
 function likelyFinal(o) {
   const r1 = (x) => Math.round(x * 10) / 10;
   if (o.expected)
@@ -5240,6 +5258,7 @@ function runDaily(input, snapshot, m, a) {
     const found = [];
     const pool = [];
     let simulated = 0;
+    const noGameNames = [...poolInfo?.no_games ?? []];
     const doubtfulSkipped = new Set(poolInfo?.doubtful ?? []);
     const riskOf = new Map;
     for (const c of candidates) {
@@ -5264,8 +5283,10 @@ function runDaily(input, snapshot, m, a) {
       const row = { entry: e, positions: parsePositions(c.positions), dates: new Map(w.filter((g) => g.date >= playStart).map((g) => [g.date, 1])), active: true };
       const own = typeof c.pct_rostered === "number" || typeof c.pct_change === "number" ? { ...typeof c.pct_rostered === "number" ? { pct_rostered: c.pct_rostered } : {}, ...typeof c.pct_change === "number" ? { pct_change: c.pct_change } : {} } : undefined;
       pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...own ? { ownership: own } : {}, ...riskOf.has(e.id) ? { risk: riskOf.get(e.id) } : {} });
-      if (row.dates.size === 0)
+      if (row.dates.size === 0) {
+        noGameNames.push(e.name);
         continue;
+      }
       simulated++;
       for (const d of drops) {
         const ok = d.row === null || allowed(d.row, e);
@@ -5356,8 +5377,10 @@ function runDaily(input, snapshot, m, a) {
         ...pickInfo(f.f.c.entry, f.days_played),
         timing: f.timing,
         ...f.info,
-        ...riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id) } : {}
+        ...riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id) } : {},
+        ...f.days_played.length ? { next_game: f.days_played[0] } : {}
       })),
+      schedule_check: { from: playStart, to: weekEnd, checked: simulated + noGameNames.length, with_games: simulated, no_games: noGameNames },
       ...doubtfulSkipped.size ? { doubtful_skipped: [...doubtfulSkipped] } : {},
       ...poolInfo ? { pool: { ...poolInfo, simulated } } : {},
       ...dropOptions ? { drop_options: dropOptions } : {}
@@ -5375,6 +5398,20 @@ function runDaily(input, snapshot, m, a) {
         out.streaming.never_dropped = never;
       if (seasonBlocked.size)
         out.streaming.season_cost_blocked = [...seasonBlocked];
+    }
+    {
+      const helps = top.some((f) => f.score > refScore);
+      if (!helps || s.adds_left === 0) {
+        const n = simulated + noGameNames.length;
+        const span = playStart === weekEnd ? `on ${dayName(playStart)}` : `from ${dayName(playStart)} to ${dayName(weekEnd)}`;
+        const measure = refOutcome.each ? "expected categories won" : "week win chance";
+        const players = (k) => `${k} available player${k === 1 ? "" : "s"}`;
+        const full = top.length > 0 && top.every((f) => f.counted_days.length === 0);
+        const nm = s.adds_left === 0 ? { reason: "no_adds", text: "You have no adds left this week, so no pickup can be made this matchup." } : out.streaming.no_drop ? { reason: "no_drop", text: "No drop is worth it." } : n === 0 ? { reason: "no_candidates", text: "No available player could be checked: every candidate given is on a roster, ruled out or not found." } : simulated === 0 ? { reason: "no_games", text: `None of the ${players(n)} checked ${n === 1 ? "has" : "have"} a game ${span}, the days an add made ${firstAdd === a.asOf ? "today" : `on ${dayName(firstAdd)}`} can play.` } : { reason: "no_gain", text: `${simulated === n ? n === 1 ? "The 1 available player checked has" : `All ${players(n)} checked have` : `${simulated} of the ${players(n)} checked ${simulated === 1 ? "has" : "have"}`} a game ${span}, but none raises your ${measure}${full ? ": your lineup is already full on the days they play" : ""}. The closest options are listed.` };
+        if (s.adds_left !== undefined && s.adds_left > 0)
+          nm.adds_note = "Adds left this week do not carry over to next week.";
+        out.streaming.no_move = nm;
+      }
     }
     const acquired = new Map;
     for (const x of s.acquired ?? []) {
@@ -9753,11 +9790,18 @@ function realSetup(input, snapshot, rw, mk, env, season, scheduled) {
   const partnerEnv = { ...env, weeks: scheduled.length > 0 ? scheduled.map((w) => rw.them(w.start, w.games, w)) : [rw.them(null, null)] };
   const partnerSeason = season ? seasonSetup(input, snapshot, partnerEnv, rw.them)?.env : undefined;
   const meets = new Set([...real.schedule].filter(([, o]) => o === real.partner).map(([w]) => w));
+  const base = real.partner ? real.teams.get(real.partner) ?? [] : [];
+  const baseIds = new Set(base.map((p) => p.id));
+  const mineById = new Map(real.mine.map((p) => [p.id, p]));
+  const aligned = (next) => {
+    const ids = new Set(next.map((p) => p.id));
+    return base.filter((p) => ids.has(p.id)).concat(next.flatMap((p) => baseIds.has(p.id) || !mineById.has(p.id) ? [] : [mineById.get(p.id)]));
+  };
   const swap = (e, next) => ({ ...e, weeks: e.weeks.map((w) => {
     if (!w.start || !meets.has(w.start))
       return w;
     const m = rw.meta.get(w.start);
-    return m ? mk(w.start, m.games, m.p, [next]) : w;
+    return m ? mk(w.start, m.games, m.p, [aligned(next)]) : w;
   }) });
   return {
     basis: (season ? season.weeksUsed : env.weeks.map((w) => w.start ?? "")).some((w) => real.schedule.has(w)) ? "schedule" : "league_average",
@@ -10315,7 +10359,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
@@ -10384,15 +10428,16 @@ var lowConfidence = (list) => list.flatMap((e) => {
   return n ? [`${e.name}: ${n}`] : [];
 });
 var isLowConfidence = (e) => e.basis?.few_games === true;
-function searchExplain(s, listed, top, each = false, packages = false) {
+function searchExplain(s, listed, top, each = false, packages = false, size = packages ? 2 : 1) {
   const one = (k) => k === 1;
   const win = each ? "expected categories won" : "week win chance";
   const amount = (pts, cats) => each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`;
   const parts = [`${s.pairs} ${packages ? "" : "one-for-one "}swap${one(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
   const small = s.tooSmall ?? 0, cost = s.costThem ?? 0;
+  const asWell = (n) => one(n) ? "leaves the other team at least as well off" : "leave the other team at least as well off";
   const both = `${s.helpBoth < top && s.helpBoth + cost < top ? "only " : ""}${s.helpBoth}`;
-  const lower = cost ? `, and ${cost} lower${one(cost) ? "s" : ""} it by less than ${one(cost) ? "it raises" : "they raise"} yours (by at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
-  const noneBoth = (n) => s.helpBoth === 0 ? one(n) ? "it lowers the other team's" : "every one lowers the other team's" : `${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`;
+  const lower = cost ? `${s.helpBoth === 0 ? ", but" : ", and"} ${cost} ${s.helpBoth === 0 ? "" : "more "}cost${one(cost) ? "s" : ""} them a little, less than ${one(cost) ? "it gains" : "they gain"} you (at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
+  const noneBoth = (n) => s.helpBoth === 0 ? cost ? `none ${asWell(1)}` : one(n) ? "it leaves the other team worse off" : "every one leaves the other team worse off" : `${both} ${asWell(s.helpBoth)}`;
   if (s.helpYou === 0)
     parts.push(`None raises your ${win}.`);
   else if (small) {
@@ -10401,10 +10446,10 @@ function searchExplain(s, listed, top, each = false, packages = false) {
     if (rest > 0)
       parts.push(`Of the other ${rest}, ${noneBoth(rest)}${lower}.`);
   } else
-    parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`}${lower}.`);
+    parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${asWell(s.helpBoth)}`}${lower}.`);
   if (s.held < s.rescored)
-    parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
-  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+    parts.push(`A closer check with more simulated weeks keeps ${s.held} of the best ${s.rescored}.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no ${size > 1 ? `swap of up to ${size} players a side` : "one-for-one swap"} with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k)
     parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
@@ -10528,7 +10573,7 @@ function tradeWith(input, snapshot, st) {
       return ids;
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
-    const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    let maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
     const injuryOf = new Map;
     for (const r of t.other_roster ?? []) {
       if (typeof r === "string" || !r.injury)
@@ -10541,13 +10586,13 @@ function tradeWith(input, snapshot, st) {
     const doubtfulNote = skipGet.size ? [doubtfulSkipNote(theirs.filter((p) => skipGet.has(p.id)).map((p) => p.name))] : [];
     const riskOf = (gets) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)));
     const puntScore = eachPunt ? (x) => keptScore(x, eachPunt) : punted ? (x) => x.puntWeekWin ?? x.weekWin : undefined;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+    const runSearch = (mp, into) => searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
       ...puntScore ? { score: puntScore } : {},
       ...giveIds ? { give: giveIds } : {},
       ...getIds ? { get: getIds } : {},
-      maxPlayers,
+      maxPlayers: mp,
       top,
-      stats,
+      stats: into,
       nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...real ? { theirEnv, afterEnv: (next) => afterOf(next, false) } : {},
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100,
@@ -10555,6 +10600,16 @@ function tradeWith(input, snapshot, st) {
       ...skipGet.size ? { skipGet } : {},
       ...t.include_low_confidence ? {} : { holdOut: isLowConfidence }
     });
+    let offers = runSearch(maxPlayers, stats);
+    let widened = false;
+    if (offers.length === 0 && t.max_players === undefined) {
+      const wide = {};
+      const more = runSearch(2, wide);
+      widened = true;
+      maxPlayers = 2;
+      offers = more;
+      Object.assign(stats, wide);
+    }
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched = {
@@ -10581,7 +10636,7 @@ function tradeWith(input, snapshot, st) {
           ...riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}
         };
       }),
-      explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
+      explain: `${widened ? "No one-for-one swap helps both sides, so swaps of up to 2 players a side were tried too. " : ""}${searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1, maxPlayers)}`,
       assumptions: [
         ...streamWording(st.assumptions, st),
         ...horizonNote,

@@ -114,7 +114,21 @@ export interface DailyOutput {
       full_days: string[];
       /** Issue #215: he is listed Questionable (or a game-time decision): the risk, in one line. */
       risk?: string;
+      /** Issue #253: his next game in the days an add can play (the first of `days_played`). */
+      next_game?: string;
     } & MoveEffect & PickInfo & DropInfo)[];
+    /**
+     * Issue #253: the schedule check behind the moves. `from`..`to`: the days an add made now can play. `checked`: available players
+     * looked at; `with_games`: those with a game in those days (each one simulated); `no_games`: the others, by name.
+     */
+    schedule_check?: { from: string; to: string; checked: number; with_games: number; no_games: string[] };
+    /**
+     * Issue #253: set when no move raises the measure. `reason`: no_adds (no add left this week), no_games (no player checked has
+     * a game in the days an add can play), no_drop (only a drop the rules keep would help), no_gain (players have games, but none
+     * changes the projected result), no_candidates (no available player could be checked). `text`: one line for the user.
+     * `adds_note`: with adds left, that they do not carry over to next week. The moves listed are still the best options checked.
+     */
+    no_move?: { reason: "no_adds" | "no_games" | "no_drop" | "no_gain" | "no_candidates"; text: string; adds_note?: string };
     /** Issue #215: candidates left out because the league page lists them Doubtful (never suggested). */
     doubtful_skipped?: string[];
     /** Issue #58: a streamer would help only by dropping a player who may not be dropped (the rule, `keep` or `droppable`): "No drop is worth it." */
@@ -438,7 +452,11 @@ export interface DailyEngine<T> {
 /** What one simulation of the week gives: the win chance (0 to 1) and either the categories-won distribution or expected points. */
 export interface DailyOutcome { win: number; distribution?: number[]; expected?: { you: number; opponent: number }; categories?: Record<string, number>; ties?: Record<string, number>; /** Each-category leagues (issue #51). */ each?: EachCategoryResult }
 /** What streaming moves and plan steps are ranked by: the week win chance, or expected categories won (each-category leagues, issue #51). */
-const scoreOf = (o: DailyOutcome): number => o.each?.score ?? o.win;
+/** Category win chances summed: the tiebreak when the week win chance is the same (a settled week, ANA-253 follow-up). */
+const categoryChance = (o: DailyOutcome): number => (o.categories ? Object.values(o.categories).reduce((t, x) => t + x, 0) : 0);
+/** In a win-chance league a settled week leaves every move at the same win chance; a tiny weight on the summed category win
+ * chances then ranks the moves by what they do to the categories, so a pickup is still named while adds are left. */
+const scoreOf = (o: DailyOutcome): number => o.each?.score ?? (o.win + (o.expected ? 0 : categoryChance(o) * 1e-6));
 
 function likelyFinal(o: DailyOutcome): DailyOutput["likely_final"] {
   const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -825,6 +843,8 @@ export function runDaily<T>(
     /** Every candidate found, for the plan's later steps: his team's game days in the period. */
     const pool: { entry: Entry; positions?: string[]; games: string[]; ownership?: { pct_rostered?: number; pct_change?: number }; /** Issue #215. */ risk?: string }[] = [];
     let simulated = 0;
+    /** Issue #253: available players whose team has no game in the days an add can play. */
+    const noGameNames: string[] = [...(poolInfo?.no_games ?? [])];
     // Issue #215: a Doubtful player is never suggested; a Questionable one only with the risk stated.
     const doubtfulSkipped = new Set(poolInfo?.doubtful ?? []);
     const riskOf = new Map<number, string>();
@@ -843,7 +863,7 @@ export function runDaily<T>(
         ? { ...(typeof (c as { pct_rostered?: unknown }).pct_rostered === "number" ? { pct_rostered: (c as { pct_rostered: number }).pct_rostered } : {}), ...(typeof (c as { pct_change?: unknown }).pct_change === "number" ? { pct_change: (c as { pct_change: number }).pct_change } : {}) }
         : undefined;
       pool.push({ entry: e, positions: row.positions, games: w.map((g) => g.date), ...(own ? { ownership: own } : {}), ...(riskOf.has(e.id) ? { risk: riskOf.get(e.id)! } : {}) });
-      if (row.dates.size === 0) continue;
+      if (row.dates.size === 0) { noGameNames.push(e.name); continue; }
       simulated++;
       for (const d of drops) {
         const ok = d.row === null || allowed(d.row, e);
@@ -921,7 +941,9 @@ export function runDaily<T>(
         delta_points: Math.round((f.win - ref) * 1000) / 10, addable: s.adds_left === undefined || s.adds_left > 0, ...effectOf(f.outcome, refOutcome),
         ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing, ...f.info,
         ...(riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id)! } : {}),
+        ...(f.days_played.length ? { next_game: f.days_played[0]! } : {}),
       })),
+      schedule_check: { from: playStart, to: weekEnd, checked: simulated + noGameNames.length, with_games: simulated, no_games: noGameNames },
       ...(doubtfulSkipped.size ? { doubtful_skipped: [...doubtfulSkipped] } : {}),
       ...(poolInfo ? { pool: { ...poolInfo, simulated } } : {}),
       ...(dropOptions ? { drop_options: dropOptions } : {}),
@@ -936,6 +958,25 @@ export function runDaily<T>(
       const never = base.filter((r) => r.active && !everAllowed.has(r.entry.id)).map((r) => r.entry.name);
       if (simulated > 0 && never.length) out.streaming.never_dropped = never;
       if (seasonBlocked.size) out.streaming.season_cost_blocked = [...seasonBlocked];
+    }
+    {
+      // Issue #253: when nothing helps, say why: the add limit, the schedule, the drop rules, or the projection.
+      const helps = top.some((f) => f.score > refScore);
+      if (!helps || s.adds_left === 0) {
+        const n = simulated + noGameNames.length;
+        const span = playStart === weekEnd ? `on ${dayName(playStart)}` : `from ${dayName(playStart)} to ${dayName(weekEnd)}`;
+        const measure = refOutcome.each ? "expected categories won" : "week win chance";
+        const players = (k: number) => `${k} available player${k === 1 ? "" : "s"}`;
+        const full = top.length > 0 && top.every((f) => f.counted_days.length === 0);
+        const nm: NonNullable<NonNullable<DailyOutput["streaming"]>["no_move"]> =
+          s.adds_left === 0 ? { reason: "no_adds", text: "You have no adds left this week, so no pickup can be made this matchup." }
+          : out.streaming.no_drop ? { reason: "no_drop", text: "No drop is worth it." }
+          : n === 0 ? { reason: "no_candidates", text: "No available player could be checked: every candidate given is on a roster, ruled out or not found." }
+          : simulated === 0 ? { reason: "no_games", text: `None of the ${players(n)} checked ${n === 1 ? "has" : "have"} a game ${span}, the days an add made ${firstAdd === a.asOf ? "today" : `on ${dayName(firstAdd)}`} can play.` }
+          : { reason: "no_gain", text: `${simulated === n ? (n === 1 ? "The 1 available player checked has" : `All ${players(n)} checked have`) : `${simulated} of the ${players(n)} checked ${simulated === 1 ? "has" : "have"}`} a game ${span}, but none raises your ${measure}${full ? ": your lineup is already full on the days they play" : ""}. The closest options are listed.` };
+        if (s.adds_left !== undefined && s.adds_left > 0) nm.adds_note = "Adds left this week do not carry over to next week.";
+        out.streaming.no_move = nm;
+      }
     }
     const acquired = new Map<string, string>();
     for (const x of s.acquired ?? []) {

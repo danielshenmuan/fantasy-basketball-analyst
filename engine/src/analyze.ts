@@ -277,7 +277,7 @@ export interface WaiverOutput {
   baseline_week_win_pct: number;
   /** Each-category leagues (issue #51): expected categories won a week as it stands (the moves are ranked by its change). */
   baseline_expected_categories?: number;
-  /** Ranked by what the added player contributes beyond the drop (`add_effect_points`; each-category leagues: `add_effect_categories`). Every move here enters the lineup. */
+  /** Ranked by total gain (`delta_points`; each-category leagues: `delta_categories`), issue #187. Every move here enters the lineup and its add contributes something beyond the drop. */
   moves: ({
     /** `drop` is null when an open roster spot or injured-list slot means nobody has to go. */
     add: string; drop: string | null; week_win_pct: number;
@@ -350,7 +350,7 @@ export interface WaiverOutput {
   partial?: string[];
 }
 /**
- * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
+ * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `delta_categories` (issue #187); `delta_categories`
  * is the change in expected categories won a week; `categories_delta` is each category's part of it (win chance plus tie value x
  * tie chance), and they add up to `delta_categories`.
  */
@@ -1581,10 +1581,20 @@ export function realSetup(input: AnalyzeInput, snapshot: Snapshot, rw: NonNullab
   const partnerEnv: MoveEnv = { ...env, weeks: scheduled.length > 0 ? scheduled.map((w) => rw.them(w.start, w.games, w)) : [rw.them(null, null)] };
   const partnerSeason = season ? seasonSetup(input, snapshot, partnerEnv, rw.them)?.env : undefined;
   const meets = new Set([...real.schedule].filter(([, o]) => o === real.partner).map(([w]) => w));
+  // Issue #245: the partner's roster after the trade, read the same way as the roster your weeks meet before it (players on an
+  // injured-list slot count for nothing, rosters as they are today). The caller's roster reads injured-list players as back, so
+  // using it as is made the partner stronger in that week whatever the trade, and every swap looked worse at full length.
+  const base = real.partner ? real.teams.get(real.partner) ?? [] : [];
+  const baseIds = new Set(base.map((p) => p.id));
+  const mineById = new Map(real.mine.map((p) => [p.id, p]));
+  const aligned = (next: Entry[]): Entry[] => {
+    const ids = new Set(next.map((p) => p.id));
+    return base.filter((p) => ids.has(p.id)).concat(next.flatMap((p) => (baseIds.has(p.id) || !mineById.has(p.id) ? [] : [mineById.get(p.id)!])));
+  };
   const swap = (e: MoveEnv, next: Entry[]): MoveEnv => ({ ...e, weeks: e.weeks.map((w) => {
     if (!w.start || !meets.has(w.start)) return w;
     const m = rw.meta.get(w.start);
-    return m ? mk(w.start, m.games, m.p, [next]) : w;
+    return m ? mk(w.start, m.games, m.p, [aligned(next)]) : w;
   }) });
   return {
     // "schedule" only when a week counted meets a scheduled opponent.
@@ -2202,7 +2212,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
     ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}),
-    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
@@ -2278,24 +2288,26 @@ const isLowConfidence = (e: Entry) => e.basis?.few_games === true;
  * Issue #52: the trade search's count of swaps scored and why the list is as long as it is, in plain words. Issue #106: with
  * `each`, in expected categories won; the swaps that gain too little, and the offers that cost the other team a little.
  */
-export function searchExplain(s: SearchStats, listed: number, top: number, each = false, packages = false): string {
+export function searchExplain(s: SearchStats, listed: number, top: number, each = false, packages = false, size = packages ? 2 : 1): string {
   const one = (k: number) => k === 1;
   const win = each ? "expected categories won" : "week win chance";
   const amount = (pts: number, cats: number) => (each ? `${cats} categories a week` : `${pts} point${pts === 1 ? "" : "s"}`);
   const parts = [`${s.pairs} ${packages ? "" : "one-for-one "}swap${one(s.pairs) ? " was" : "s were"} scored${s.slotBlocked ? ` (${s.slotBlocked} left out because a required lineup slot would be empty)` : ""}.`];
   const small = s.tooSmall ?? 0, cost = s.costThem ?? 0;
+  // Issue #245: plain words. "Leaves the other team at least as well off" (it does not lower their number), and the near-fair
+  // swaps "cost them a little, less than they gain you"; never "every one lowers the other team's, and 18 lower it by less".
+  const asWell = (n: number) => (one(n) ? "leaves the other team at least as well off" : "leave the other team at least as well off");
   const both = `${s.helpBoth < top && s.helpBoth + cost < top ? "only " : ""}${s.helpBoth}`;
-  const lower = cost ? `, and ${cost} lower${one(cost) ? "s" : ""} it by less than ${one(cost) ? "it raises" : "they raise"} yours (by at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
-  // PR 111 review: "none" rather than "only 0" when every swap lowers the other team's.
-  const noneBoth = (n: number) => (s.helpBoth === 0 ? (one(n) ? "it lowers the other team's" : "every one lowers the other team's") : `${both} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`);
+  const lower = cost ? `${s.helpBoth === 0 ? ", but" : ", and"} ${cost} ${s.helpBoth === 0 ? "" : "more "}cost${one(cost) ? "s" : ""} them a little, less than ${one(cost) ? "it gains" : "they gain"} you (at most ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}), so ${one(cost) ? "it is an offer" : "they are offers"} too` : "";
+  const noneBoth = (n: number) => (s.helpBoth === 0 ? (cost ? `none ${asWell(1)}` : one(n) ? "it leaves the other team worse off" : "every one leaves the other team worse off") : `${both} ${asWell(s.helpBoth)}`);
   if (s.helpYou === 0) parts.push(`None raises your ${win}.`);
   else if (small) {
     const rest = s.helpYou - small;
     parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${small === s.helpYou ? (one(small) ? "it does" : "all do") : `${small} of ${one(s.helpYou) ? "it" : "those"} do${one(small) ? "es" : ""}`} so by less than ${amount(MIN_GAIN_POINTS, MIN_GAIN_CATEGORIES)}, too little to propose.`);
     if (rest > 0) parts.push(`Of the other ${rest}, ${noneBoth(rest)}${lower}.`);
-  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${one(s.helpBoth) ? "does" : "do"} not lower the other team's`}${lower}.`);
-  if (s.held < s.rescored) parts.push(`Re-scored at full length, ${s.held} of the ${s.rescored} checked still ${one(s.held) ? "does" : "do"}.`);
-  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no offer is listed (${top} asked for).` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
+  } else parts.push(`${s.helpYou} ${one(s.helpYou) ? "raises" : "raise"} your ${win}; ${s.helpBoth === 0 ? noneBoth(s.helpYou) : `${both} of ${one(s.helpYou) ? "it" : "those"} ${asWell(s.helpBoth)}`}${lower}.`);
+  if (s.held < s.rescored) parts.push(`A closer check with more simulated weeks keeps ${s.held} of the best ${s.rescored}.`);
+  parts.push(listed >= top ? `The best ${top} are listed.` : listed === 0 ? `So no ${size > 1 ? `swap of up to ${size} players a side` : "one-for-one swap"} with this team helps both sides right now.` : `So ${listed} offer${one(listed) ? " is" : "s are"} listed, not the ${top} asked for.`);
   const k = s.nearMisses.length;
   if (k) parts.push(`${k} near-miss${one(k) ? " helps" : "es help"} you but ${one(k) ? "lowers" : "lower"} the other team's ${win} as much or more, by up to ${amount(NEAR_MISS_POINTS, NEAR_MISS_CATEGORIES)}: listed apart in \`near_misses\`, not as offers.`);
   const h = s.heldOut?.length ?? 0;
@@ -2423,7 +2435,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
       return ids;
     };
     const giveIds = pickIds(t.give, mine, " (give)"), getIds = pickIds(t.get, theirs, " (get)");
-    const maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
+    let maxPlayers = Math.max(1, Math.min(3, Math.floor(t.max_players ?? 1)));
     // Issue #215: a player the league page lists Doubtful is never suggested (unless the user asked for him by name); a
     // Questionable one only with the risk stated.
     const injuryOf = new Map<number, string>();
@@ -2437,14 +2449,24 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
     const riskOf = (gets: Entry[]) => gets.filter((p) => taggedQuestionable(injuryOf.get(p.id))).map((p) => questionableRisk(p.name, injuryOf.get(p.id)!));
     // Issue #120: a stated punt is the user's own measure, so it chooses and ranks the offers; the overall change stays beside it.
     const puntScore = eachPunt ? (x: Score) => keptScore(x, eachPunt) : punted ? (x: Score) => x.puntWeekWin ?? x.weekWin : undefined;
-    const offers = searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
-      ...(puntScore ? { score: puntScore } : {}), ...(giveIds ? { give: giveIds } : {}), ...(getIds ? { get: getIds } : {}), maxPlayers,
-      top, stats, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
+    const runSearch = (mp: number, into: SearchStats) => searchTrades(mine, theirs.filter((p) => !myAll.has(p.id)), env, {
+      ...(puntScore ? { score: puntScore } : {}), ...(giveIds ? { give: giveIds } : {}), ...(getIds ? { get: getIds } : {}), maxPlayers: mp,
+      top, stats: into, nearMiss: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...(real ? { theirEnv, afterEnv: (next: Entry[]) => afterOf(next, false) } : {}),
       // Issue #106: an offer gains you a real amount; one that costs them a little, and less than it gains you, is an offer too.
       minGain: each ? MIN_GAIN_CATEGORIES : MIN_GAIN_POINTS / 100, fairCost: each ? NEAR_MISS_CATEGORIES : NEAR_MISS_POINTS / 100,
       ...(skipGet.size ? { skipGet } : {}),
       ...(t.include_low_confidence ? {} : { holdOut: isLowConfidence }) });
+    let offers = runSearch(maxPlayers, stats);
+    // ANA-245 follow-up: with no size asked for, a partner with no one-for-one offer is searched again with two-player packages,
+    // so "no trade helps both sides" is said only when swaps of up to two players a side were tried too.
+    let widened = false;
+    if (offers.length === 0 && t.max_players === undefined) {
+      const wide = {} as SearchStats;
+      const more = runSearch(2, wide);
+      widened = true; maxPlayers = 2; offers = more;
+      Object.assign(stats, wide);
+    }
     const look = looker(st.estimated, [input.roster, t.other_roster ?? []], snapshot.players);
     const sharedNote = shared.length > 0 ? [`${shared.map((p) => p.name).join(", ")} ${shared.length === 1 ? "is" : "are"} listed on both your roster and the other team's, so ${shared.length === 1 ? "he was" : "they were"} left out of the search. Check both rosters on your league page.`] : [];
     const searched: TradeOutput = {
@@ -2468,7 +2490,7 @@ export function tradeWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetup
           ...(riskOf(o.gets).length ? { risk: riskOf(o.gets) } : {}),
         };
       }),
-      explain: searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1),
+      explain: `${widened ? "No one-for-one swap helps both sides, so swaps of up to 2 players a side were tried too. " : ""}${searchExplain(stats, offers.length, top, Boolean(each), maxPlayers > 1, maxPlayers)}`,
       assumptions: [...streamWording(st.assumptions, st), ...horizonNote, ...slotNote, ...sharedNote, ...doubtfulNote, each
         ? `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your expected categories won by at least ${MIN_GAIN_CATEGORIES} a week, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_CATEGORIES} a week; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`
         : `Offers are ${maxPlayers > 1 ? `swaps of up to ${maxPlayers} players a side` : "one-for-one swaps"} that raise your weekly win chance by at least ${MIN_GAIN_POINTS} point, and either do not lower the other team's or lower it by less than they raise yours (at most ${NEAR_MISS_POINTS} points; each offer's \`other_team\` says how much). They model the two rosters only: what the other owner actually values, and positions, are not modelled.`, ...(punted ? [puntNote(punted)] : []),

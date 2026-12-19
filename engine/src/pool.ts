@@ -40,6 +40,8 @@ export interface PoolInfo {
   dropped: { tagged_out: number; /** Issue #215: tagged Doubtful, never suggested. */ doubtful: number; excluded: number; no_games_left: number; over_cap: number };
   /** Issue #215: the Doubtful players left out, by name. */
   doubtful?: string[];
+  /** Issue #253: the players left out because the schedule shows no game for them in the days an add can play, by name. */
+  no_games?: string[];
   /** Candidates sent to the simulation. */
   simulated: number;
 }
@@ -102,21 +104,21 @@ export function buildPool(lists: CandidateList[], o: { targets?: string[]; exclu
     });
   });
   const dropped = { tagged_out: 0, doubtful: 0, excluded: 0, no_games_left: 0, over_cap: 0 };
-  const doubtful: string[] = [];
+  const doubtful: string[] = [], noGames: string[] = [];
   const kept: { c: PoolCandidate; round: number; pos: number; g: number }[] = [];
   for (const x of seen.values()) {
     if (taggedOut(x.c.injury)) { dropped.tagged_out++; continue; }
     if (taggedDoubtful(x.c.injury)) { dropped.doubtful++; doubtful.push(x.c.name); continue; }
     if (o.exclude?.has(nameKey(x.c.name))) { dropped.excluded++; continue; }
     const g = o.games?.(x.c);
-    if (g !== undefined && g <= 0) { dropped.no_games_left++; continue; }
+    if (g !== undefined && g <= 0) { dropped.no_games_left++; noGames.push(x.c.name); continue; }
     kept.push({ ...x, g: g ?? 0 });
   }
   kept.sort((a, b) => a.round - b.round || b.g - a.g || a.pos - b.pos);
   dropped.over_cap = Math.max(0, kept.length - POOL_CAP);
   const candidates = kept.slice(0, POOL_CAP).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
-  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, ...(doubtful.length ? { doubtful } : {}), simulated: candidates.length } };
+  return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, ...(doubtful.length ? { doubtful } : {}), ...(noGames.length ? { no_games: noGames } : {}), simulated: candidates.length } };
 }
 
 // ---- what the user says about availability (issue #47) ----------------------------------------------------------------
