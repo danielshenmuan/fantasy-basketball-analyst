@@ -5723,8 +5723,18 @@ function analyzeAny(input, snapshotIn, codes, weights) {
   const myEntries = resolveList(input.roster, snapshot, estimatedRos, names);
   const myActive = myEntries.filter((e) => !e.il);
   const counted0 = Math.max(roster_spots, myActive.length);
-  const typical0 = typicalAnyOpponents(poolRos, { teams, rosterSpots: roster_spots }, roster_spots, gamesIn(wk0?.games ?? null), { leagues: 300, seed });
-  const mine0 = anyTotals(myActive.map((e) => ({ base: e.base, games: gamesIn(wk0?.games ?? null)(e.team), value: e.value, positions: e.positions })), counted0);
+  const seasonGames = gamesIn(null);
+  const typical0 = typicalAnyOpponents(poolRos, { teams, rosterSpots: roster_spots }, roster_spots, seasonGames, { leagues: 300, seed });
+  const openSpots0 = Math.max(0, roster_spots - myActive.length);
+  const fillers0 = [];
+  if (openSpots0 > 0) {
+    const drafted = poolRos.slice(0, teams * roster_spots);
+    const mean = Object.fromEntries(Object.keys(drafted[0].base).map((k) => [k, drafted.reduce((t, p) => t + p.base[k], 0) / drafted.length]));
+    const value = drafted.reduce((t, p) => t + p.value, 0) / drafted.length;
+    for (let i = 0;i < openSpots0; i++)
+      fillers0.push({ base: mean, games: seasonGames(), value });
+  }
+  const mine0 = anyTotals([...myActive.map((e) => ({ base: e.base, games: seasonGames(e.team), value: e.value, positions: e.positions })), ...fillers0], counted0);
   const ranking = weights ? [] : codes.map((c) => {
     const mineV = categoryValue(c, mine0.t);
     const worse = typical0.filter((o) => isLowerCategory(c) ? categoryValue(c, o.t) > mineV : categoryValue(c, o.t) < mineV).length;
@@ -5744,7 +5754,7 @@ function analyzeAny(input, snapshotIn, codes, weights) {
       teams,
       leagues: 300,
       counted: myActive.length,
-      week: true,
+      week: false,
       daily: input.league.lineup_lock === "daily",
       il: input.roster.filter((r) => r.status === "IL").map((r) => {
         const h = resolvePlayer(r.name, snapshot.players);
@@ -8634,7 +8644,15 @@ function analyze(input, snapshotIn) {
   const { pool, currentSeason, currentPool, teamGames, weightCurrent: w } = lb;
   let baseline = lb.baseline;
   const blendInfo = { reference_season: reference, current_season: w > 0 ? currentSeason : null, team_games: w > 0 ? teamGames : 0, weight_current: w };
-  const sim = pool.map((p) => {
+  const simSeasonGames = seasonGamesOf(snapshot.players, currentSeason);
+  const simRecent = splitsFor(snapshot.recent, currentSeason);
+  const simForm = [];
+  for (const sp of snapshot.players) {
+    const e = estimateForm(sp, { reference, current: currentSeason, horizon: "rest_of_season", recent: simRecent, seasonGames: simSeasonGames });
+    if (e.averages)
+      simForm.push({ player_id: sp.id, averages: e.averages });
+  }
+  const sim = simForm.map((p) => {
     const z = categoryZ(p.averages, baseline);
     const a = p.averages;
     return {
