@@ -281,6 +281,12 @@ export interface Unranked {
   /** For breaks-slot: the required slots no player on the roster could fill after the best-on-paper move. */ empty_slots?: string[];
 }
 
+/**
+ * Issue #187: waiver moves rank by total gain (`delta`), so a no-drop add into an open spot with a bigger gain ranks above a
+ * swap with a smaller one, however much the swap's add contributes beyond its drop. Ties go to the bigger add effect.
+ */
+export const byTotalGain = (a: { delta: number; addDelta: number }, b: { delta: number; addDelta: number }): number => b.delta - a.delta || b.addDelta - a.addDelta;
+
 /** Does `entry` count in the lineup of `roster` (padded with the replacement player like scoreRoster)? Same pick as weeklyTotals. */
 export function entersLineup(roster: Entry[], entry: Entry, env: MoveEnv): boolean {
   const pad = Math.max(0, env.slots - roster.length);
@@ -311,9 +317,10 @@ export function slotsBroken(before: Entry[], after: Entry[], env: MoveEnv): stri
 }
 
 /**
- * Best add for each candidate (with the drop that serves it best), ranked by what the ADDED player contributes beyond
- * the drop itself. A candidate who would not enter the lineup, or whose gain is only the drop, is not ranked: its
- * numbers would be the effect of removing a player, identical for every such candidate.
+ * Best add for each candidate (with the drop that serves it best), ranked by the move's total gain (`delta`: the change
+ * against the roster as it stands; issue #187, Daniel's call). A candidate who would not enter the lineup, or whose gain is
+ * only the drop (what the ADDED player contributes beyond the drop is zero or less), is not ranked: its numbers would be the
+ * effect of removing a player, identical for every such candidate.
  * Rank with a quick pass, then re-score the top few at full length so the reported numbers are steady.
  */
 export function rankWaiverMoves(
@@ -368,7 +375,8 @@ export function rankWaiverMoves(
       if (addGain <= 0) { unranked.push({ add, reason: pick.win > dropOnlyAt(null, weeks, dropOnlyQuick) ? "drop-helps" : "no-gain-from-add", drop: pick.drop }); continue; }
       picks.push({ ...pick, addGain });
     }
-    return picks.sort((a, b) => b.addGain - a.addGain);
+    // Issue #187: by total gain (the baseline is the same for every pick, so the score after the move orders them).
+    return picks.sort((a, b) => b.win - a.win || b.addGain - a.addGain);
   };
   const unranked: Unranked[] = [];
   let kept = candidates;
@@ -378,7 +386,7 @@ export function rankWaiverMoves(
     for (const p of screened.slice(opts.screen.keep)) unranked.push({ add: p.add, reason: "below-top" });
   }
   const picks = measure(kept, quick, unranked);
-  // Rank by what the add contributes, then re-score the best few at full length so the reported numbers are steady.
+  // Rank by total gain, then re-score the best few at full length so the reported numbers are steady.
   const baseline = scoreRoster(roster, env);
   const dropOnlyFull = new Map<number, Score>();
   const moves: Move[] = [];
@@ -392,7 +400,7 @@ export function rankWaiverMoves(
     if (objective(after) - objective(baseline) <= 0) { unranked.push({ add, reason: "no-gain-from-add", drop }); continue; }
     moves.push({ add, drop, after, delta: objective(after) - objective(baseline), dropOnlyDelta: only - objective(baseline), dropOnly: dropOnlyScore(drop, env.simWeeks, dropOnlyFull), addDelta, categoryDelta: diff(after, baseline), ...(pointsDiff(after, baseline) !== undefined ? { pointsDelta: pointsDiff(after, baseline) } : {}) });
   }
-  moves.sort((a, b) => b.addDelta - a.addDelta);
+  moves.sort(byTotalGain);
   return { baseline, moves, unranked, kept };
 }
 
