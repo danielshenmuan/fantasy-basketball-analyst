@@ -1259,19 +1259,81 @@ function choleskyOf(m) {
 }
 var LUCK_CHOL = choleskyOf(BASE_LUCK_CORRELATION);
 var Z_BUF = Array(LUCK_STATS.length).fill(0);
+var C_BUF = Array(LUCK_STATS.length).fill(0);
+var SH = LUCK_STATS.map((k) => BASE_LUCK_SHARE[k]);
+if (LUCK_STATS.join() !== "minutes,fgm,fga,ftm,fta,fg3m,fg3a,oreb,dreb,ast,stl,blk,turnovers,pf")
+  throw new Error("applyLuck is out of step with LUCK_STATS");
+var [SH0, SH1, SH2, SH3, SH4, SH5, SH6, SH7, SH8, SH9, SH10, SH11, SH12, SH13] = SH;
+if (BASE_KEYS.join() !== "minutes,fgm,fga,ftm,fta,fg3m,fg3a,oreb,dreb,ast,stl,blk,turnovers,pf,dd,td")
+  throw new Error("addBase is out of step with the base keys");
+function copyBase(e) {
+  return {
+    minutes: e.minutes,
+    fgm: e.fgm,
+    fga: e.fga,
+    ftm: e.ftm,
+    fta: e.fta,
+    fg3m: e.fg3m,
+    fg3a: e.fg3a,
+    oreb: e.oreb,
+    dreb: e.dreb,
+    ast: e.ast,
+    stl: e.stl,
+    blk: e.blk,
+    turnovers: e.turnovers,
+    pf: e.pf,
+    dd: e.dd,
+    td: e.td
+  };
+}
+function addBase(t, e) {
+  t.minutes += e.minutes;
+  t.fgm += e.fgm;
+  t.fga += e.fga;
+  t.ftm += e.ftm;
+  t.fta += e.fta;
+  t.fg3m += e.fg3m;
+  t.fg3a += e.fg3a;
+  t.oreb += e.oreb;
+  t.dreb += e.dreb;
+  t.ast += e.ast;
+  t.stl += e.stl;
+  t.blk += e.blk;
+  t.turnovers += e.turnovers;
+  t.pf += e.pf;
+  t.dd += e.dd;
+  t.td += e.td;
+}
+function applyLuck(t, scale, c) {
+  t.minutes = Math.max(0, t.minutes * (1 + SH0 * scale * c[0]));
+  t.fgm = Math.max(0, t.fgm * (1 + SH1 * scale * c[1]));
+  t.fga = Math.max(0, t.fga * (1 + SH2 * scale * c[2]));
+  t.ftm = Math.max(0, t.ftm * (1 + SH3 * scale * c[3]));
+  t.fta = Math.max(0, t.fta * (1 + SH4 * scale * c[4]));
+  t.fg3m = Math.max(0, t.fg3m * (1 + SH5 * scale * c[5]));
+  t.fg3a = Math.max(0, t.fg3a * (1 + SH6 * scale * c[6]));
+  t.oreb = Math.max(0, t.oreb * (1 + SH7 * scale * c[7]));
+  t.dreb = Math.max(0, t.dreb * (1 + SH8 * scale * c[8]));
+  t.ast = Math.max(0, t.ast * (1 + SH9 * scale * c[9]));
+  t.stl = Math.max(0, t.stl * (1 + SH10 * scale * c[10]));
+  t.blk = Math.max(0, t.blk * (1 + SH11 * scale * c[11]));
+  t.turnovers = Math.max(0, t.turnovers * (1 + SH12 * scale * c[12]));
+  t.pf = Math.max(0, t.pf * (1 + SH13 * scale * c[13]));
+}
 function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
-  const t = { ...a.t };
+  const t = copyBase(a.t);
   if (luck) {
-    const n = LUCK_STATS.length, z = Z_BUF;
+    const n = LUCK_STATS.length, z = Z_BUF, c = C_BUF;
     for (let i = 0;i < n; i++)
       z[i] = g();
     for (let i = 0;i < n; i++) {
-      const row = LUCK_CHOL[i], k = LUCK_STATS[i];
-      let c = 0;
+      const row = LUCK_CHOL[i];
+      let ci = 0;
       for (let j = 0;j < row.length; j++)
-        c = c + row[j] * z[j];
-      t[k] = Math.max(0, t[k] * (1 + BASE_LUCK_SHARE[k] * scale * c));
+        ci = ci + row[j] * z[j];
+      c[i] = ci;
     }
+    applyLuck(t, scale, c);
     if (needDD) {
       let n = 0;
       for (const p of a.ddGames)
@@ -1288,8 +1350,7 @@ function anyOutcome(a, luck, g, rand, scale, needDD, needTD, extra) {
     }
   }
   if (extra)
-    for (const k of BASE_KEYS)
-      t[k] += extra[k];
+    addBase(t, extra);
   return t;
 }
 function simulateAny(me, opponents, codes, opts = {}) {
@@ -4558,7 +4619,7 @@ function rankWaiverMoves(roster, candidates, env, opts = {}) {
   const droppable = opts.droppable ?? roster;
   const top = opts.top ?? 8;
   const quick = opts.quickWeeks ?? env.quickWeeks ?? Math.min(env.simWeeks, 3000);
-  const drops = [...droppable, ...(env.openSpots ?? 0) > 0 ? [null] : []];
+  const drops = (env.openSpots ?? 0) > 0 ? [null] : [...droppable];
   const without = (drop) => drop ? roster.filter((p) => p.id !== drop.id) : roster;
   const dropEnv = (drop) => drop && env.rosterSpots !== undefined && roster.length <= env.rosterSpots ? { ...env, rosterSpots: env.rosterSpots - 1 } : env;
   const dropOnlyScore = (drop, weeks, cache) => {
@@ -10131,14 +10192,14 @@ function explainUnranked(u, roster, slots, daily = false) {
     if (u.reason === "bench-only")
       return { ...r, explanation: `${by} On none of the days modelled would he be placed in one of your ${slots} counted slots: every day he plays, players ahead of him fill them. ${DAILY_LIMIT}` };
     if (u.drop === null)
-      return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but the days he would be placed in a counted slot do not improve your weekly win chance. ${DAILY_LIMIT}` };
+      return { ...r, explanation: `${by} He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and the days he would be placed in a counted slot are not above that. ${DAILY_LIMIT}` };
     return { ...r, would_replace: u.drop.name, explanation: `${by} Swapping him for ${u.drop.name}, the player he would most plausibly replace, does not improve your weekly win chance: what he adds on the days he would be placed in a counted slot is not above what you give up. ${DAILY_LIMIT}` };
   }
   if (u.reason === "bench-only") {
     return { ...r, explanation: `He would rank ${ord2(rank)} of ${size} on your roster by weekly production, outside your ${slots} counted lineup spots, so this model counts him as a bench player. ${MODEL_LIMIT}` };
   }
   if (u.drop === null)
-    return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but in this model he does not improve your weekly win chance. ${MODEL_LIMIT}` };
+    return { ...r, explanation: `He would fit on an open roster spot with nobody dropped, but that spot is already counted at the average of the top 5 free agents, and in this model he is not above that. ${MODEL_LIMIT}` };
   const drop = u.drop;
   const dropRank = 1 + roster.filter((p) => p.value > drop.value).length + (u.add.value > drop.value ? 1 : 0);
   return { ...r, would_replace: drop.name, would_replace_rank: dropRank, explanation: `He would rank ${ord2(rank)} of ${size} by weekly production. The player he would most plausibly replace, ${drop.name}, ranks ${ord2(dropRank)}; in this model the swap does not improve your weekly win chance (his counted production is not above what you give up). ${MODEL_LIMIT}` };

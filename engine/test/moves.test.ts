@@ -113,11 +113,11 @@ describe("issue #187: waiver moves rank by total gain", () => {
   const roster = [...lineup(9), entry("okay", { pts: 11, reb: 4 }, 1.5)];
   const good = entry("good", { pts: 18, reb: 6 }, 5), fringe = entry("fringe", { pts: 16, reb: 5 }, 1);
   const r = rankWaiverMoves(roster, [fringe, good], { ...env, openSpots: 1 });
-  test("an open-spot add with a bigger total gain ranks above a swap with a bigger add effect", () => {
-    expect(r.moves.map((m) => [m.add.name, m.drop?.name ?? null])).toEqual([["good", null], ["fringe", "okay"]]);
-    const [g, f] = r.moves;
-    expect(g!.delta).toBeGreaterThan(f!.delta);
-    expect(f!.addDelta).toBeGreaterThan(g!.addDelta); // the old ranking (by add effect) would have put "fringe" first
+  test("an open-spot add with a bigger total gain is listed; the swap with a bigger add effect is not", () => {
+    // ANA-258: while a spot is open an add goes into it with nobody dropped, so the "fringe for okay" swap (large add effect,
+    // small total gain, which the old ranking by add effect put first) is no longer offered at all.
+    expect(r.moves.map((m) => [m.add.name, m.drop?.name ?? null])).toEqual([["good", null]]);
+    expect(r.moves[0]!.delta).toBeGreaterThan(0);
   });
   test("the listed moves never rise in total gain", () => {
     for (let i = 1; i < r.moves.length; i++) expect(r.moves[i]!.delta).toBeLessThanOrEqual(r.moves[i - 1]!.delta);
