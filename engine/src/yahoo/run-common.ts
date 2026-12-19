@@ -72,7 +72,8 @@ export function refOf(p: YahooPlayer): PlayerRef {
 
 /** Runs the calculator on a request built in code. Its refusals (a missing position, an unknown category) are shown as they are. */
 export function runEngine(request: AnalyzeInput, snapshot: Snapshot): AnyObj {
-  try { return analyzeLeague(request, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); }
+  // ANA-206: every Yahoo-linked call read each player's live status from Yahoo, so Yahoo's status wins (no tag = healthy).
+  try { return analyzeLeague({ ...request, host_status: true }, snapshot) as AnyObj; } catch (e) { throw new AnalysisError(e instanceof Error ? e.message : String(e)); }
 }
 
 /** Old data and the bundled copy, said on the result and its cards. */

@@ -24,7 +24,7 @@ import {
 } from "./matchup";
 import { CATEGORIES, type Band, type Category, type PlayerSeason } from "./types";
 import { parsePositions, parseSlots, type Slots } from "./lineup";
-import { espnReturnLine, withEspnReturnDates } from "./espn-return";
+import { espnReturnLine, espnStatusLine, withEspnReturnDates, withEspnStatuses } from "./espn-return";
 import { addDays, availabilityFromHost, DEFAULT_RAMP, gamesWithAvailability, nextMonday, OUT_A_MONTH_DAYS, outForSeason, outNoDate, shortDate } from "./availability";
 import { buildLineupCard } from "./card-lineup";
 import { buildRotoStandingsCard } from "./card-standings";
@@ -133,6 +133,11 @@ export interface AnalyzeInput {
     /** How the league reviews trades, from the settings page (issue #50): the veto-risk note shows only for "league_vote" or "commissioner"; absent, as a general caution. */
     trade_review?: TradeReview };
   roster: PlayerRef[];
+  /**
+   * ANA-206: true when the caller read each player's status from the league host (a Yahoo-linked call): the host's status then
+   * wins and a player with no tag is healthy. Absent: players with no tag take the nightly ESPN status (espn-return.ts).
+   */
+  host_status?: boolean;
   /** The team's name as the league shows it: a label on the team-check card only (no number depends on it). */
   team_name?: string;
   /** Today (YYYY-MM-DD) for injury windows. Default: the snapshot's date. */
@@ -656,6 +661,8 @@ export interface AnalyzeOutput extends Omit<TeamAssessment, "categories"> {
   categories?: TeamAssessment["categories"];
   /** Issue #118: players given ESPN's published return date (Yahoo gives none). Say "ESPN return date" with each. */
   espn_return_dates?: import("./espn-return").EspnReturn[];
+  /** ANA-206: players that came with no status (the call did not read the host's) and took ESPN's. */
+  espn_statuses?: import("./espn-return").EspnStatus[];
   /** `source` "bundled": the download failed and the copy bundled with the plugin was used (issue #75). */
   snapshot: { generated_at: string; reference_season: string; source?: "bundled" };
   /** Issue #75: the data is more than two days older than `as_of` (or today) during the season. Every card says so. */
@@ -713,9 +720,11 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   const normalized = leagueEnd(normalizeMoves(inputIn));
   check(normalized);
   // Issue #118: out with no date -> ESPN's published return date when ESPN has one (Yahoo gives none). Said on every output.
-  const espn = withEspnReturnDates(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  // ANA-206 (Daniel, Dec 19): a call that did not read the host's status takes ESPN's for players that came with none.
+  const espnSt = withEspnStatuses(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const espn = withEspnReturnDates(espnSt.input, snapshotIn, asOfOf(normalized, snapshotIn));
   const input = espn.input;
-  const espnLine = espnReturnLine(espn.used, snapshotIn);
+  const espnLine = [espnStatusLine(espnSt.used, snapshotIn), espnReturnLine(espn.used, snapshotIn)].filter(Boolean).join(" ") || undefined;
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
     if (espnLine) r.assumptions.unshift(espnLine);
@@ -744,7 +753,8 @@ export function analyzeLeague(inputIn: AnalyzeInput, snapshotIn: Snapshot): Anal
   if (input.outlook) out.outlook = outlookFor(input, snapshot);
   if (espnLine) {
     out.assumptions.unshift(espnLine);
-    out.espn_return_dates = espn.used;
+    if (espn.used.length) out.espn_return_dates = espn.used;
+    if (espnSt.used.length) out.espn_statuses = espnSt.used;
     if (out.matchup) {
       out.matchup.assumptions.unshift(espnLine);
       const dates = new Map(espn.used.map((u) => [u.name.toLowerCase(), u.return_date]));
