@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { estimateForm, splitsFor, PAST_SEASON, FADE_FULL_GAMES, ROLE_CHANGE_MPG, type RecentWindow, type SnapshotRecent } from "../src/recent";
+import { estimateForm, splitsFor, PAST_SEASON, VALUE_WEIGHTS, VALUE_MIN_GAMES, ROLE_CHANGE_MPG, type RecentWindow, type SnapshotRecent } from "../src/recent";
 import type { SeasonAverages, SeasonLine } from "../src/types";
 
-// Issue #45: players are valued on current form. Two pinned cases: a veteran whose role shrank (the Vucevic case of
+// Issue #45: players are valued on current form; since ANA-223/224 (ADR 0008) as one weighted average of per-game stats. Two pinned cases: a veteran whose role shrank (the Vucevic case of
 // 2026-12-03, his real lines) and a bench player whose role grew.
 const REF = "2025-26", CUR = "2026-27";
 const RECENT: SnapshotRecent = {
@@ -27,52 +27,63 @@ const grew = {
 };
 const opts = (horizon: "pickup" | "rest_of_season", recent: SnapshotRecent | null = RECENT) => ({ reference: REF, current: CUR, horizon, recent });
 
-describe("current form (issue #45)", () => {
-  test("role shrank: valued well below the three-season level, flagged against last season", () => {
+describe("player value: weighted per-game average (ANA-223 / ANA-224, ADR 0008)", () => {
+  const W = { last7: 0.5, last14: 1, last30: 1, season: 1, last_season: 1, two_seasons_ago: 0.5 };
+  test("the weights are the owner's, and a source needs 3 games", () => {
+    expect(VALUE_WEIGHTS).toEqual(W);
+    expect(VALUE_MIN_GAMES).toBe(3);
+  });
+  test("role shrank: every source at its weight (no 14-day window in this file, so the 15-day one stands in)", () => {
     const e = estimateForm(shrank, opts("pickup"));
-    expect(e.averages!.min!).toBeLessThan(22);
+    const want = (0.5 * 8 + 1 * 8.8 + 1 * 5.4 + 1 * 4.5 + 1 * 15.1 + 0.5 * 18.2) / 5;
+    expect(e.averages!.pts).toBeCloseTo(want, 9);
     expect(e.averages!.pts).toBeLessThan(11);           // three-season estimate: ~16.5
-    expect(e.basis!.basis).toBe("last7+last15+season+2025-26");
-    expect(e.basis!.games).toEqual({ season: 17, last7: 3, last15: 5, last30: 10, last_season: 64 });
+    expect(e.basis!.basis).toBe("last7+last15+last30+season+2025-26+2024-25");
+    expect(e.basis!.games).toEqual({ season: 17, last7: 3, last15: 5, last30: 10, last_season: 64, two_seasons_ago: 68 });
     expect(e.basis!.role_change).toEqual({ from_mpg: 28.4, to_mpg: 12.9, window: "season", vs: "last_season" });
   });
-  test("role grew: minutes and production follow the new role, flagged against the season", () => {
+  test("role grew: the windows pull the value up, flagged against the season", () => {
     const e = estimateForm(grew, opts("pickup"));
-    expect(e.averages!.min!).toBeGreaterThan(25);
-    expect(e.averages!.pts).toBeGreaterThan(8);
-    expect(e.basis!.basis).toBe("last7+last15+season");   // 40 games this season: last season no longer used
-    expect(e.basis!.games.last_season).toBeUndefined();
+    expect(e.averages!.pts).toBeCloseTo((0.5 * 15 + 14 + 10 + 5 + 4.5) / 4.5, 9);
+    expect(e.averages!.min!).toBeCloseTo((0.5 * 32 + 30 + 24 + 14 + 12) / 4.5, 9);
     expect(e.basis!.role_change).toEqual({ from_mpg: 14, to_mpg: 32, window: "last7", vs: "season" });
     expect(e.confidence).toBe("high");
   });
-  test("trades lean less on the last days than pickups", () => {
-    const p = estimateForm(grew, opts("pickup")).averages!.min!, t = estimateForm(grew, opts("rest_of_season")).averages!.min!;
-    expect(t).toBeLessThan(p);
-    expect(t).toBeGreaterThan(14);
-    expect(estimateForm(grew, opts("rest_of_season")).basis!.basis).toBe("last7+last15+last30+season");
+  test("the same value for pickups and trades", () => {
+    for (const p of [shrank, grew]) expect(estimateForm(p, opts("rest_of_season")).averages).toEqual(estimateForm(p, opts("pickup")).averages!);
   });
-  test("one game in a window barely moves the estimate (shrinkage by games)", () => {
-    const steady = { seasons: [line(CUR, 40, 30, avg(15, 6, 3, 30))], recent: { last7: win(1, 40, avg(30, 10, 5, 40)), last15: win(1, 40, avg(30, 10, 5, 40)), last30: win(1, 40, avg(30, 10, 5, 40)) } };
+  test("a file with a 14-day window uses it, not the 15-day one", () => {
+    const rec: SnapshotRecent = { ...RECENT, windows: { ...RECENT.windows!, last14: { days: 14, from: "2026-11-19" } } };
+    const p = { ...grew, recent: { ...grew.recent, last14: win(6, 30, avg(20, 6.5, 2.8, 30)) } };
+    const e = estimateForm(p, opts("pickup", rec));
+    expect(e.averages!.pts).toBeCloseTo((0.5 * 15 + 20 + 10 + 5 + 4.5) / 4.5, 9);
+    expect(e.basis!.basis).toBe("last7+last14+last30+season+2025-26");
+  });
+  test("a source under 3 games is left out and the rest rescale", () => {
+    const steady = { seasons: [line(CUR, 40, 30, avg(15, 6, 3, 30))], recent: { last7: win(1, 40, avg(30, 10, 5, 40)), last15: win(2, 40, avg(30, 10, 5, 40)), last30: win(3, 40, avg(30, 10, 5, 40)) } };
     const e = estimateForm(steady, opts("pickup"));
-    expect(e.averages!.min!).toBeLessThan(34);
-    expect(e.basis!.role_change).toBeUndefined();           // 1 game: below the window's minimum games
+    expect(e.averages!.pts).toBeCloseTo((15 + 30) / 2, 9);
+    expect(e.basis!.basis).toBe("last30+season");
+    expect(e.basis!.role_change).toBeUndefined();
   });
-  test("no game this season: last season alone, low confidence", () => {
+  test("FG% and FT% are the weighted made over the weighted attempted", () => {
+    const e = estimateForm(shrank, opts("pickup"));
+    expect(e.averages!.fg_pct).toBeCloseTo(e.averages!.fgm! / e.averages!.fga, 10);
+    expect(e.averages!.ft_pct).toBeCloseTo(e.averages!.ftm! / e.averages!.fta, 10);
+  });
+  test("no game this season: last season and two seasons ago, low confidence", () => {
     const e = estimateForm({ seasons: [line(REF, 50, 25, avg(12, 5, 2, 25)), line("2024-25", 70, 32, avg(20, 7, 4, 32))] }, opts("pickup"));
-    expect(e.averages!.min!).toBeCloseTo(25, 5);
-    expect(e.basis!.basis).toBe("2025-26");
+    expect(e.averages!.pts).toBeCloseTo((12 + 0.5 * 20) / 1.5, 9);
+    expect(e.basis!.basis).toBe("2025-26+2024-25");
     expect(e.confidence).toBe("low");
   });
-  test("last season fades out on the fixed schedule (issue #211), and is dropped from untilGames", () => {
+  test("last season keeps its weight however many games this season has (no fade)", () => {
     const at = (gp: number) => estimateForm({ seasons: [line(CUR, gp, 20, avg(10, 4, 2, 20)), line(REF, 70, 34, avg(25, 8, 6, 34))] }, opts("pickup", null));
-    expect(at(FADE_FULL_GAMES.volume - 1).averages!.min!).toBeGreaterThan(20);
-    expect(at(FADE_FULL_GAMES.volume).averages!.min!).toBeCloseTo(20, 5);
-    expect(at(FADE_FULL_GAMES.volume).averages!.pts).toBeCloseTo(10, 5);
-    expect(at(PAST_SEASON.untilGames).averages!.min!).toBeCloseTo(20, 5);
+    for (const gp of [5, 15, PAST_SEASON.untilGames, 60]) expect(at(gp).averages!.pts).toBeCloseTo((10 + 25) / 2, 9);
   });
   test("older snapshot without splits: season to date, and the basis says so", () => {
     const e = estimateForm(shrank, opts("pickup", null));
-    expect(e.basis!.basis).toBe("season+2025-26");
+    expect(e.basis!.basis).toBe("season+2025-26+2024-25");
     expect(e.basis!.games.last7).toBeUndefined();
     expect(e.basis!.role_change?.window).toBe("season");
     expect(splitsFor(undefined, CUR)).toBeNull();
@@ -83,7 +94,7 @@ describe("current form (issue #45)", () => {
     const bad = { seasons: grew.seasons, recent: { last7: win(4, 95, avg(15, 7, 3, 32)) } };
     const e = estimateForm(bad, opts("pickup"));
     expect(e.basis!.games.last7).toBe(0);
-    expect(e.averages!.min!).toBeCloseTo(14, 5);
+    expect(e.averages!.min!).toBeCloseTo((14 + 12) / 2, 5);
   });
   test("threshold is the measured one", () => { expect(ROLE_CHANGE_MPG).toBe(10); });
 });
@@ -102,7 +113,7 @@ describe("current form in analyze()", () => {
   const roster = [{ name: "James Harden" }];
   test("an old file: season to date, and the assumptions say there are no splits", () => {
     const out = analyze({ league, roster }, base);
-    expect(out.assumptions.some((a) => a.includes("no last-7/15/30-day splits"))).toBe(true);
+    expect(out.assumptions.some((a) => a.includes("no last-7/14/30-day splits"))).toBe(true);
     expect(out.players[0]!.basis!.basis).toBe(`season+${REF}`);
   });
   test("a file with splits: the role shrank, the team check says so", () => {

@@ -3,55 +3,32 @@ import { seasonLabel, startYear, CURRENT_MIN_GAMES } from "./history";
 import type { Confidence, Estimate, SeasonAverages, SeasonLine } from "./types";
 
 /**
- * Player values from current form (issue #45, ADR 0004). Every number below was measured on 2025-26 with
- * scripts/recency-backtest.ts (docs/recent-form.md): per-game production in the next week for pickups, over the rest of the
- * season for trades.
- *
- * Minutes and per-minute rates are blended separately, each a games-weighted average over the windows:
- *     minutes = sum_k a_k x games_k x mpg_k / sum_k a_k x games_k
- *     rate    = sum_k b_k x games_k x stat_k / sum_k b_k x games_k x mpg_k,   per-game estimate = rate x minutes.
- * The windows overlap (last 7 days are inside last 15 and the season), so a game in the last 7 days counts with
- * a_last7 + a_last15 + a_season. Weighting by games is the shrinkage: one or two games in a window move the estimate little.
- * A role change shows first in minutes, so minutes lean on the last days and rates on the season.
+ * Player values (ANA-223 / ANA-224, owner's decision Dec 18, ADR 0008, superseding ADR 0004): one weighted average of per-game
+ * stats over six sources, the same for every horizon:
+ *     last 7 days 0.5, last 14 days 1, last 30 days 1, this season 1, last season 1, two seasons ago 0.5
+ *     per-game estimate = sum_k w_k x per-game_k / sum_k w_k, over the sources with at least VALUE_MIN_GAMES games.
+ * A missing source (no last season, a rookie, an empty or thin window) is left out and the rest rescale to 100%. The windows
+ * overlap (the last 7 days are inside the last 14, the last 30 and the season), which is the recency curve: a game in the last 7
+ * days counts in four sources. FG% and FT% are the weighted made over the weighted attempted. Minutes are the same weighted
+ * average and only describe the player (`basis.mpg`); they no longer drive the value (the minutes x per-minute two-step is gone).
  */
 export type Horizon = "pickup" | "rest_of_season";
-export type WindowKey = "last7" | "last15" | "last30";
-export const WINDOW_KEYS: readonly WindowKey[] = ["last7", "last15", "last30"];
-type Part = WindowKey | "season";
+/** DATA-96: newer files add a 14-day window (the value average's); last15 stays for the role-change flag and older files. */
+export type WindowKey = "last7" | "last14" | "last15" | "last30";
+export const WINDOW_KEYS: readonly WindowKey[] = ["last7", "last14", "last15", "last30"];
 
-export const FORM_WEIGHTS: Record<Horizon, { minutes: Record<Part, number>; rates: Record<Part, number> }> = {
-  /** Waiver and streaming candidates, and every player in this week's matchup and daily decisions. */
-  pickup: { minutes: { last7: 8, last15: 8, last30: 0, season: 1 }, rates: { last7: 0.25, last15: 0, last30: 0, season: 1 } },
-  /** Trades, team check and outlook: the rest of the season. */
-  rest_of_season: { minutes: { last7: 2, last15: 2, last30: 2, season: 1 }, rates: { last7: 0, last15: 0, last30: 0, season: 1 } },
-};
+/** One source of the value average (ANA-224). "last14" reads the file's 14-day window, or its 15-day one in an older file. */
+export type ValueSource = "last7" | "last14" | "last30" | "season" | "last_season" | "two_seasons_ago";
+export const VALUE_WEIGHTS: Record<ValueSource, number> = { last7: 0.5, last14: 1, last30: 1, season: 1, last_season: 1, two_seasons_ago: 0.5 };
+/** A source with fewer games than this is left out (owner's decision Dec 18; back-test in ANA-224). */
+export const VALUE_MIN_GAMES = 3;
 /**
- * Last season: read only while this season has fewer than `untilGames` games (owner's rule: no past season once there is
- * enough this-season data); with no game this season it is the whole estimate (its games capped at `gamesCap`). In between
- * it is the prior of the per-stat fade (issue #211, below). Never an average of several seasons.
+ * `untilGames`: this season's games before the role-change flag compares with the season to date instead of last season, and
+ * before confidence is "high". `gamesCap`: a past season's games counted in `effectiveGames`.
  */
 export const PAST_SEASON = { gamesCap: 40, untilGames: 30 } as const;
-/**
- * Issue #211 (owner's decision Dec 18, back-tested on game logs 2023-24..2025-26, first 30 team games): early in the season each
- * stat is a fixed fade from last season's per game to this season's, w = min(1, games this season / full), so this season counts
- * fully after `full` games. Volume stats (and minutes) 15, steals, blocks and threes 25.
- */
-export const FADE_FULL_GAMES = { volume: 15, slow: 25 } as const;
-const SLOW_STATS = new Set(["stl", "blk", "fg3m", "fg3a"]);
-/** Issue #211: FG% and FT% shrink toward last season by this season's attempts, w = A / (A + k). */
-export const PCT_SHRINK_ATTEMPTS = { fg_pct: 250, ft_pct: 75 } as const;
-/** This season's weight for one stat after `g` games (issue #211). */
-export const fadeWeight = (stat: string, g: number) => Math.min(1, g / (SLOW_STATS.has(stat) ? FADE_FULL_GAMES.slow : FADE_FULL_GAMES.volume));
-/**
- * Issue #96: a season with fewer games than this is not a real season of data (he missed it): the prior is the most recent
- * season, up to two back, with at least this many games, at the weight last season would get.
- */
+/** Issue #212: last season's players with at least this many games make the rookie prior (the average player). */
 export const FULL_SEASON_MIN_GP = 20;
-/**
- * Issue #96: a player returning from a missed season. His recent windows hold his first games back (a minutes ramp-up), so a
- * window with fewer games than this is left out and the earlier season carries the estimate.
- */
-export const RETURN_WINDOW_MIN_GAMES = 3;
 /** A minutes change this large holds into the next week at least two times in three, in every comparison (measured). */
 export const ROLE_CHANGE_MPG = 10;
 /** Issue #62: games this season outside the window needed to compare the window with them alone. */
@@ -60,7 +37,7 @@ export const ROLE_CHANGE_EARLIER_MIN_GAMES = 5;
  * Games needed in a window for the flag. Season to date against last season: 2 (issue #60, measured: with 2 to 4 games a change of
  * 10+ MPG held into the next week 80% of the time, 91 player-weeks; with 1 game 54%, 24, so one game is never flagged).
  */
-export const ROLE_CHANGE_MIN_GAMES: Record<WindowKey | "season", number> = { last7: 2, last15: 4, last30: 99, season: 2 };
+export const ROLE_CHANGE_MIN_GAMES: Record<WindowKey | "season", number> = { last7: 2, last14: 99, last15: 4, last30: 99, season: 2 };
 /**
  * Issue #60: once teams have played this many games, a player with fewer this season is valued mostly on last season (one game
  * weighs 1 against up to 20 for last season): his confidence is "low", `basis.few_games` is set and trades flag him
@@ -94,10 +71,10 @@ export interface PlayerBasis {
   /** The parts the estimate rests on, e.g. "last7+last15+season" or "season+2025-26". */
   basis: string;
   /** Games in each part. Windows are absent when the data file has no recent splits. */
-  games: { last7?: number; last15?: number; last30?: number; season: number; last_season?: number };
+  games: { last7?: number; last14?: number; last15?: number; last30?: number; season: number; last_season?: number; two_seasons_ago?: number };
   /** Projected minutes per game. */
   mpg: number;
-  /** Issue #96: last season had fewer than FULL_SEASON_MIN_GP games; the prior is `from` (an earlier season). */
+  /** Issue #96: last season had too few games to count (fewer than VALUE_MIN_GAMES); `from` is the earlier season used. */
   missed_season?: { season: string; from: string };
   confidence: Confidence;
   role_change?: RoleChange;
@@ -112,15 +89,12 @@ export interface PlayerBasis {
 }
 export type FormEstimate = Estimate & { basis?: PlayerBasis };
 
-/**
- * Per-minute stats; dd_rate / td_rate scale with minutes, capped at 1. fg_pct / ft_pct are not blended as rates: they are
- * the blended made / blended attempted (issue #59), from the parts that have made shots (every current file).
- */
+/** Stats averaged per game. fg_pct / ft_pct are not averaged: they are the weighted made / weighted attempted (issue #59). */
 const COUNTING = ["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta", "fgm", "ftm", "oreb", "dreb", "pf", "fg3a", "dd_rate", "td_rate"] as const;
 const REQUIRED = new Set(["pts", "reb", "ast", "stl", "blk", "fg3m", "turnovers", "fga", "fta"]);
 const PCT = [["fg_pct", "fgm", "fga"], ["ft_pct", "ftm", "fta"]] as const;
 
-interface Piece { part: Part | "past"; g: number; mpg: number; avg: SeasonAverages; wMin: number; wRate: number }
+interface Piece { source: ValueSource; label: string; g: number; mpg: number; avg: SeasonAverages; w: number }
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
@@ -144,33 +118,33 @@ export function validWindow(w: RecentWindow | undefined): w is RecentWindow {
     && [...REQUIRED].every((f) => Number.isFinite((w.averages as unknown as Record<string, number>)[f]));
 }
 
-/** Minutes, per-minute rates and made / attempted shots blended over `pieces` (the formula at the top of this file). */
+/** The weighted average of per-game stats over `pieces` (the formula at the top of this file), per stat over the pieces that have it. */
 function blendPieces(pieces: Piece[]): Record<string, number | undefined> {
-  const sum = (f: (x: Piece) => number, w: (x: Piece) => number, keep: (x: Piece) => boolean = () => true) =>
-    pieces.reduce((t, x) => (keep(x) ? t + w(x) * x.g * f(x) : t), 0);
-  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
+  const get = (x: Piece, f: string) => (x.avg as unknown as Record<string, number | undefined>)[f];
+  const has = (f: string) => (x: Piece) => typeof get(x, f) === "number" && Number.isFinite(get(x, f));
+  const avgOf = (f: string, keep: (x: Piece) => boolean) => {
+    const den = pieces.reduce((t, x) => (keep(x) ? t + x.w : t), 0);
+    return den > 0 ? pieces.reduce((t, x) => (keep(x) ? t + x.w * get(x, f)! : t), 0) / den : undefined;
+  };
   const out: Record<string, number | undefined> = {};
   for (const f of COUNTING) {
-    const has = (x: Piece) => typeof (x.avg as unknown as Record<string, number | undefined>)[f] === "number";
-    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
-    if (minDen <= 0) { if (REQUIRED.has(f)) out[f] = 0; continue; }
-    const rate = sum((x) => (x.avg as unknown as Record<string, number>)[f]!, (x) => x.wRate, has) / minDen;
-    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
+    const v = avgOf(f, has(f));
+    if (v === undefined) { if (REQUIRED.has(f)) out[f] = 0; continue; }
+    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, v) : v;
   }
   for (const [f, made, att] of PCT) {
-    const num = (x: Piece) => (x.avg as unknown as Record<string, number | undefined>)[made];
-    const hasMade = (x: Piece) => typeof num(x) === "number" && Number.isFinite(num(x));
-    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
-      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
-      out[f] = den > 0 ? sum((x) => num(x)!, (x) => x.wRate, hasMade) / den : 0;
+    const hasMade = (x: Piece) => has(made)(x) && has(att)(x);
+    if (pieces.some(hasMade)) {
+      const den = pieces.reduce((t, x) => (hasMade(x) ? t + x.w * get(x, att)! : t), 0);
+      out[f] = den > 0 ? pieces.reduce((t, x) => (hasMade(x) ? t + x.w * get(x, made)! : t), 0) / den : 0;
       continue;
     }
     // Older files without made shots: the written percentages, weighted by attempts.
-    const hasPct = (x: Piece) => Number.isFinite(x.avg[f]);
-    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
-    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
+    const hasPct = (x: Piece) => has(f)(x) && has(att)(x);
+    const den = pieces.reduce((t, x) => (hasPct(x) ? t + x.w * get(x, att)! : t), 0);
+    out[f] = den > 0 ? pieces.reduce((t, x) => (hasPct(x) ? t + x.w * get(x, f)! * get(x, att)! : t), 0) / den : 0;
   }
-  out.min = minutes;
+  out.min = pieces.reduce((t, x) => t + x.w * x.mpg, 0) / pieces.reduce((t, x) => t + x.w, 0);
   return out;
 }
 
@@ -215,98 +189,74 @@ export function rookieRuleFor(players: Pick<SnapshotPlayer, "seasons">[], refere
 }
 
 /**
- * One player's per-game estimate for a horizon, from his season to date, his recent windows (when the file has them) and,
- * while this season is short, last season. `recent` is the snapshot's top-level `recent` (null: the file has no splits,
- * so the season to date stands in for them and `basis` says so).
+ * One player's per-game estimate (ANA-223 / ANA-224): the weighted average of the sources at the top of this file. `horizon`
+ * no longer changes the weights (one set for pickups and the rest of the season); it is kept for the callers and the wording.
+ * `recent` is the snapshot's top-level `recent` (null: the file has no splits, so the windows are left out and `basis` says so).
  */
 export function estimateForm(p: Pick<SnapshotPlayer, "seasons"> & { recent?: Partial<Record<WindowKey, RecentWindow>> },
   o: { reference: string; current: string; horizon: Horizon; recent: SnapshotRecent | null; /** Games of the season so far (seasonGamesOf); issue #60. */ seasonGames?: number; /** Issue #212. */ rookie?: RookieRule }): FormEstimate {
-  const W = FORM_WEIGHTS[o.horizon];
   const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
   const gS = cur?.gp ?? 0;
-  const pieces: Piece[] = [];
   const games: PlayerBasis["games"] = { season: gS };
-
-  // Last season: only while this season is short. One season only, never an average: last season, or (issue #96) when he
-  // missed it (fewer than FULL_SEASON_MIN_GP games) the most recent season up to two back that has them; else the most
-  // recent season with any game when he has none this season, or last season's few games.
   const ref = startYear(o.reference);
-  let past: SeasonLine | undefined;
-  if (gS < PAST_SEASON.untilGames) {
-    const line = (b: number) => p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
-    past = [0, 1, 2].map(line).find((s) => s && s.gp >= FULL_SEASON_MIN_GP)
-      ?? (gS === 0 ? [0, 1, 2].map(line).find((s) => s) : line(0));
-  }
-  // Issue #212: a rookie (no completed season at all) gets last season's average player as his "last season".
-  const rookie = !past && o.rookie && !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
+  const line = (back: number) => p.seasons.find((s) => s.season === seasonLabel(ref - back) && s.gp > 0 && s.mpg > 0);
+  let last = line(0), older = line(1);
+
+  // Issue #212: a rookie (no completed season at all) counts as last season's average player for the first two fantasy weeks,
+  // then as his "last season" source.
+  const rookie = !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
   if (rookie && rookie.averageUntil && rookie.asOf <= rookie.averageUntil) {
     const basis: PlayerBasis = { basis: "average_player", games, mpg: r1(rookie.mpg), confidence: "low", rookie: { counted_as: "average", until: rookie.averageUntil } };
     return { averages: { ...rookie.prior }, confidence: "low", effectiveGames: 0, seasonsUsed: [], basis };
   }
-  if (rookie && gS < PAST_SEASON.untilGames) past = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
-  const missed = !!past && !rookie && past.season !== o.reference && (p.seasons.find((s) => s.season === o.reference)?.gp ?? 0) < FULL_SEASON_MIN_GP;
+  if (rookie) last = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
 
-  if (o.recent) {
-    for (const k of WINDOW_KEYS) {
+  const all: Piece[] = [];
+  if (o.recent && gS > 0) {
+    const fourteen: WindowKey = o.recent.windows.last14 ? "last14" : "last15";
+    for (const [source, k] of [["last7", "last7"], ["last14", fourteen], ["last30", "last30"]] as const) {
       if (!o.recent.windows[k]) continue;
       const w = p.recent?.[k];
       games[k] = validWindow(w) ? w.gp : 0;
-      // Issue #96: back from a missed season, a window of one or two ramp-up games is not a trend.
-      if (missed && validWindow(w) && w.gp < RETURN_WINDOW_MIN_GAMES) continue;
-      if (validWindow(w) && gS > 0) pieces.push({ part: k, g: w.gp, mpg: w.mpg, avg: w.averages, wMin: W.minutes[k], wRate: W.rates[k] });
+      if (validWindow(w)) all.push({ source, label: k, g: w.gp, mpg: w.mpg, avg: w.averages, w: VALUE_WEIGHTS[source] });
     }
   }
-  if (cur && cur.mpg > 0) pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
-  if (past) {
-    // With games this season it is the prior of the per-stat fade below (issue #211), not a weighted piece of the blend.
-    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: 1, wRate: 1 });
-    if (!rookie) games.last_season = past.gp;
-  }
-  if (pieces.length === 0 || (!past && gS < CURRENT_MIN_GAMES)) {
+  if (cur && cur.mpg > 0) all.push({ source: "season", label: "season", g: gS, mpg: cur.mpg, avg: cur.averages, w: VALUE_WEIGHTS.season });
+  if (last) { all.push({ source: "last_season", label: last.season, g: last.gp, mpg: last.mpg, avg: last.averages, w: VALUE_WEIGHTS.last_season }); if (!rookie) games.last_season = last.gp; }
+  if (older && !rookie) { all.push({ source: "two_seasons_ago", label: older.season, g: older.gp, mpg: older.mpg, avg: older.averages, w: VALUE_WEIGHTS.two_seasons_ago }); games.two_seasons_ago = older.gp; }
+
+  // A source with fewer than VALUE_MIN_GAMES games is left out. When none has that many, the ones he has stand in (low confidence).
+  const enough = all.filter((x) => x.g >= VALUE_MIN_GAMES);
+  const pieces = enough.length ? enough : all;
+  if (pieces.length === 0 || (!enough.length && !last && gS < CURRENT_MIN_GAMES)) {
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
-
-  // Issue #211: this season (its windows and season to date) is blended on its own; last season is then faded out per stat.
-  const own = pieces.filter((x) => x.part !== "past");
-  const thisPieces = gS > 0 && own.length ? own : pieces;
-  const out = blendPieces(thisPieces);
-  const pastPiece = gS > 0 && own.length ? pieces.find((x) => x.part === "past") : undefined;
-  if (pastPiece) {
-    const prior = blendPieces([pastPiece]);
-    for (const f of [...COUNTING, "min"] as const) {
-      if (out[f] === undefined || prior[f] === undefined) continue;
-      const w = fadeWeight(f, gS);
-      out[f] = w * out[f]! + (1 - w) * prior[f]!;
-    }
-    for (const [f, made, att] of PCT) {
-      if (out[f] === undefined || prior[f] === undefined) continue;
-      const attempts = cur!.averages[att] * gS;
-      const w = attempts / (attempts + PCT_SHRINK_ATTEMPTS[f]);
-      out[f] = w * out[f]! + (1 - w) * prior[f]!;
-      if (out[made] !== undefined) out[made] = out[att]! * out[f]!; // made stays attempts x rate
-    }
-  }
+  const out = blendPieces(pieces);
   const minutes = out.min!;
   const averages = out as unknown as SeasonAverages;
+  const used = (src: ValueSource) => pieces.some((x) => x.source === src);
+  const lastUsed = used("last_season"), olderUsed = used("two_seasons_ago");
 
-  // Last season's games still counting: all of them (capped) with no game this season, then the volume fade's share (issue #211).
-  const effectiveGames = gS + (past ? Math.min(past.gp, PAST_SEASON.gamesCap) * (gS > 0 ? 1 - fadeWeight("pts", gS) : 1) : 0);
-  const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
-  const confidence: Confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || (gS > 0 && past && !few) ? "medium" : "low";
-  const parts = [
-    ...WINDOW_KEYS.filter((k) => pieces.some((x) => x.part === k && (x.wMin > 0 || x.wRate > 0))),
-    ...(gS > 0 ? ["season"] : []),
-    ...(past ? [past.season] : []),
-  ];
-  const basis: PlayerBasis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
+  // Games behind the estimate: this season's, plus each past season's used (capped at PAST_SEASON.gamesCap) at its weight.
+  const cap = (g: number) => Math.min(g, PAST_SEASON.gamesCap);
+  const effectiveGames = (used("season") ? gS : 0)
+    + (lastUsed ? cap(last!.gp) * VALUE_WEIGHTS.last_season : 0) + (olderUsed ? cap(older!.gp) * VALUE_WEIGHTS.two_seasons_ago : 0);
+  const pastUsed = lastUsed || olderUsed;
+  const few = pastUsed && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
+  const confidence: Confidence = !enough.length ? "low"
+    : gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || (gS > 0 && pastUsed && !few) ? "medium" : "low";
+  const basis: PlayerBasis = { basis: pieces.map((x) => x.label).join("+"), games, mpg: r1(minutes), confidence };
   if (few) { basis.few_games = true; if (cur) basis.season_mpg = r1(cur.mpg); }
-  if (missed && past) basis.missed_season = { season: o.reference, from: past.season };
-  // Issue #103: the flag reads only the windows the estimate reads, so a left-out ramp-up window is not reported as a role.
-  const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent![k]!.gp < RETURN_WINDOW_MIN_GAMES) : []);
-  if (rookie && past) basis.rookie = { counted_as: "fading", ...(rookie.averageUntil ? { until: rookie.averageUntil } : {}) };
-  const rc = roleChange(p, cur, rookie ? undefined : past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
+  // Issue #96: last season had too few games to count, so the season before it carries the past.
+  if (!rookie && !lastUsed && olderUsed) basis.missed_season = { season: o.reference, from: older!.season };
+  if (rookie && lastUsed) basis.rookie = { counted_as: "fading", ...(rookie.averageUntil ? { until: rookie.averageUntil } : {}) };
+  // Issue #103: back from a missed season, the flag reads only the windows the value reads (a 1-2 game ramp-up is no role).
+  const leftOut = new Set(basis.missed_season ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent![k]!.gp < VALUE_MIN_GAMES) : []);
+  const rc = roleChange(p, cur, rookie ? undefined : last ?? older, o.recent, leftOut);
   if (rc) basis.role_change = rc;
-  const seasonsUsed = [...(gS > 0 ? [o.current] : []), ...(past ? [past.season] : [])];
+  const curUsed = pieces.some((x) => x.source === "season" || x.source === "last7" || x.source === "last14" || x.source === "last30");
+  const seasonsUsed = [...(curUsed ? [o.current] : []),
+    ...(lastUsed ? [last!.season] : []), ...(olderUsed ? [older!.season] : [])];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
   return { averages, confidence, effectiveGames, seasonsUsed, ...(gS > 0 && noCompleted && !rookie ? { currentSeasonOnly: true } : {}), basis };
 }
@@ -371,14 +321,13 @@ export function missedSeasonNote(b: PlayerBasis | undefined): string | undefined
 
 /** One line for the assumptions: what players are valued on, for this horizon and this data file. */
 export function formNote(horizon: Horizon, recent: SnapshotRecent | null): string {
-  const W = FORM_WEIGHTS[horizon];
-  const list = (w: Record<Part, number>) => (["last7", "last15", "last30", "season"] as Part[]).filter((k) => w[k] > 0).map((k) => `${k} ${w[k]}`).join(", ");
   const head = horizon === "pickup"
     ? "Players are valued on current form for the next week:"
     : "Players are valued on current form for the rest of the season:";
-  const past = `last season fades out per stat as this season's games add up: this season counts fully after ${FADE_FULL_GAMES.volume} games (${FADE_FULL_GAMES.slow} for steals, blocks and threes); FG% and FT% lean on last season by this season's attempts (${PCT_SHRINK_ATTEMPTS.fg_pct} and ${PCT_SHRINK_ATTEMPTS.ft_pct}) until ${PAST_SEASON.untilGames} games; alone for a player with no game this season; never a multi-season average.`;
-  if (!recent) {
-    return `${head} this data file has no last-7/15/30-day splits, so each player is valued on his season to date instead of his recent games; ${past}`;
-  }
-  return `${head} minutes per game from ${list(W.minutes)} (weights per game), per-minute production from ${list(W.rates)}; ${past} Recent games through ${recent.through}. Each player's \`basis\` lists the parts used and the games in each.`;
+  const W = VALUE_WEIGHTS;
+  const seasons = `this season ${W.season}, last season ${W.last_season}, two seasons ago ${W.two_seasons_ago}`;
+  const rule = `a weighted average of per-game stats, any source with fewer than ${VALUE_MIN_GAMES} games left out and the rest rescaled; FG% and FT% are weighted made over weighted attempted.`;
+  if (!recent) return `${head} ${seasons}, ${rule} This data file has no last-7/14/30-day splits, so the recent windows are left out.`;
+  const fourteen = recent.windows.last14 ? "last 14 days" : "last 15 days (this file has no 14-day window)";
+  return `${head} last 7 days ${W.last7}, ${fourteen} ${W.last14}, last 30 days ${W.last30}, ${seasons}, ${rule} Recent games through ${recent.through}. Each player's \`basis\` lists the sources used and the games in each.`;
 }

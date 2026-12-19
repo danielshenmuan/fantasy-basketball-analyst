@@ -1,6 +1,6 @@
 # ADR 0004: Players are valued on current form, with one basis per horizon
 
-Status: accepted (issue #45). Weights and back-test: [docs/recent-form.md](../recent-form.md).
+Status: superseded by [ADR 0008](0008-weighted-per-game-value.md) for how a player is valued (ANA-223, ANA-224). The table of which tools ask for which horizon still holds; both horizons now get the same estimate. Old weights and back-test: [docs/recent-form.md](../recent-form.md).
 
 ## Context
 

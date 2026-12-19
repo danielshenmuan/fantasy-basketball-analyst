@@ -2821,7 +2821,7 @@ function expectedOverAny(a, games, c) {
 }
 
 // src/card-picks.ts
-var WINDOW = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "this season" };
+var WINDOW = { last7: "last 7 days", last14: "last 14 days", last15: "last 15 days", last30: "last 30 days", season: "this season" };
 var roleText = (r) => `Minutes ${Math.round(r.from_mpg)} → ${Math.round(r.to_mpg)} (${WINDOW[r.window]})`;
 var expectedText = (e, games) => {
   const parts = Object.entries(e).filter(([k]) => k !== "FGA" && k !== "FTA").map(([k, v]) => k.endsWith("%") ? `${Math.round(v)}% ${k.slice(0, -1)}` : /^[A-Z0-9]+$/.test(k) ? `${Math.round(v)} ${k.toLowerCase()}` : `${k} ${v.toFixed(1)}`);
@@ -5265,21 +5265,14 @@ function liveMoveScore(d, add, drop) {
 }
 
 // src/recent.ts
-var WINDOW_KEYS = ["last7", "last15", "last30"];
-var FORM_WEIGHTS = {
-  pickup: { minutes: { last7: 8, last15: 8, last30: 0, season: 1 }, rates: { last7: 0.25, last15: 0, last30: 0, season: 1 } },
-  rest_of_season: { minutes: { last7: 2, last15: 2, last30: 2, season: 1 }, rates: { last7: 0, last15: 0, last30: 0, season: 1 } }
-};
+var WINDOW_KEYS = ["last7", "last14", "last15", "last30"];
+var VALUE_WEIGHTS = { last7: 0.5, last14: 1, last30: 1, season: 1, last_season: 1, two_seasons_ago: 0.5 };
+var VALUE_MIN_GAMES = 3;
 var PAST_SEASON = { gamesCap: 40, untilGames: 30 };
-var FADE_FULL_GAMES = { volume: 15, slow: 25 };
-var SLOW_STATS = new Set(["stl", "blk", "fg3m", "fg3a"]);
-var PCT_SHRINK_ATTEMPTS = { fg_pct: 250, ft_pct: 75 };
-var fadeWeight = (stat, g) => Math.min(1, g / (SLOW_STATS.has(stat) ? FADE_FULL_GAMES.slow : FADE_FULL_GAMES.volume));
 var FULL_SEASON_MIN_GP = 20;
-var RETURN_WINDOW_MIN_GAMES = 3;
 var ROLE_CHANGE_MPG = 10;
 var ROLE_CHANGE_EARLIER_MIN_GAMES = 5;
-var ROLE_CHANGE_MIN_GAMES = { last7: 2, last15: 4, last30: 99, season: 2 };
+var ROLE_CHANGE_MIN_GAMES = { last7: 2, last14: 99, last15: 4, last30: 99, season: 2 };
 var LOW_CONFIDENCE_GAMES = 5;
 function seasonGamesOf(players, current) {
   let m = 0;
@@ -5308,33 +5301,34 @@ function validWindow(w) {
   return !!w && Number.isInteger(w.gp) && w.gp > 0 && Number.isFinite(w.mpg) && w.mpg > 0 && w.mpg <= 60 && !!w.averages && [...REQUIRED].every((f) => Number.isFinite(w.averages[f]));
 }
 function blendPieces(pieces) {
-  const sum = (f, w, keep = () => true) => pieces.reduce((t, x) => keep(x) ? t + w(x) * x.g * f(x) : t, 0);
-  const minutes = sum((x) => x.mpg, (x) => x.wMin) / sum(() => 1, (x) => x.wMin);
+  const get = (x, f) => x.avg[f];
+  const has = (f) => (x) => typeof get(x, f) === "number" && Number.isFinite(get(x, f));
+  const avgOf = (f, keep) => {
+    const den = pieces.reduce((t, x) => keep(x) ? t + x.w : t, 0);
+    return den > 0 ? pieces.reduce((t, x) => keep(x) ? t + x.w * get(x, f) : t, 0) / den : undefined;
+  };
   const out = {};
   for (const f of COUNTING) {
-    const has = (x) => typeof x.avg[f] === "number";
-    const minDen = sum((x) => x.mpg, (x) => x.wRate, has);
-    if (minDen <= 0) {
+    const v = avgOf(f, has(f));
+    if (v === undefined) {
       if (REQUIRED.has(f))
         out[f] = 0;
       continue;
     }
-    const rate = sum((x) => x.avg[f], (x) => x.wRate, has) / minDen;
-    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, rate * minutes) : rate * minutes;
+    out[f] = f === "dd_rate" || f === "td_rate" ? Math.min(1, v) : v;
   }
   for (const [f, made, att] of PCT) {
-    const num = (x) => x.avg[made];
-    const hasMade = (x) => typeof num(x) === "number" && Number.isFinite(num(x));
-    if (pieces.some((x) => hasMade(x) && x.wRate > 0)) {
-      const den = sum((x) => x.avg[att], (x) => x.wRate, hasMade);
-      out[f] = den > 0 ? sum((x) => num(x), (x) => x.wRate, hasMade) / den : 0;
+    const hasMade = (x) => has(made)(x) && has(att)(x);
+    if (pieces.some(hasMade)) {
+      const den = pieces.reduce((t, x) => hasMade(x) ? t + x.w * get(x, att) : t, 0);
+      out[f] = den > 0 ? pieces.reduce((t, x) => hasMade(x) ? t + x.w * get(x, made) : t, 0) / den : 0;
       continue;
     }
-    const hasPct = (x) => Number.isFinite(x.avg[f]);
-    const den = sum((x) => x.avg[att], (x) => x.wRate, hasPct);
-    out[f] = den > 0 ? sum((x) => x.avg[f] * x.avg[att], (x) => x.wRate, hasPct) / den : 0;
+    const hasPct = (x) => has(f)(x) && has(att)(x);
+    const den = pieces.reduce((t, x) => hasPct(x) ? t + x.w * get(x, att) : t, 0);
+    out[f] = den > 0 ? pieces.reduce((t, x) => hasPct(x) ? t + x.w * get(x, f) * get(x, att) : t, 0) / den : 0;
   }
-  out.min = minutes;
+  out.min = pieces.reduce((t, x) => t + x.w * x.mpg, 0) / pieces.reduce((t, x) => t + x.w, 0);
   return out;
 }
 var AVERAGE_PLAYER = "average player";
@@ -5376,94 +5370,77 @@ function rookieRuleFor(players, reference, asOf, seasonStart) {
   return base ? { ...base, asOf, ...seasonStart ? { averageUntil: rookieAverageUntil(seasonStart) } : {} } : undefined;
 }
 function estimateForm(p, o) {
-  const W = FORM_WEIGHTS[o.horizon];
   const cur = p.seasons.find((s) => s.season === o.current && s.gp > 0);
   const gS = cur?.gp ?? 0;
-  const pieces = [];
   const games = { season: gS };
   const ref = startYear(o.reference);
-  let past;
-  if (gS < PAST_SEASON.untilGames) {
-    const line = (b) => p.seasons.find((s) => s.season === seasonLabel(ref - b) && s.gp > 0 && s.mpg > 0);
-    past = [0, 1, 2].map(line).find((s) => s && s.gp >= FULL_SEASON_MIN_GP) ?? (gS === 0 ? [0, 1, 2].map(line).find((s) => s) : line(0));
-  }
-  const rookie = !past && o.rookie && !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
+  const line = (back) => p.seasons.find((s) => s.season === seasonLabel(ref - back) && s.gp > 0 && s.mpg > 0);
+  let last = line(0), older = line(1);
+  const rookie = !p.seasons.some((s) => s.season !== o.current && s.gp > 0) ? o.rookie : undefined;
   if (rookie && rookie.averageUntil && rookie.asOf <= rookie.averageUntil) {
     const basis = { basis: "average_player", games, mpg: r1(rookie.mpg), confidence: "low", rookie: { counted_as: "average", until: rookie.averageUntil } };
     return { averages: { ...rookie.prior }, confidence: "low", effectiveGames: 0, seasonsUsed: [], basis };
   }
-  if (rookie && gS < PAST_SEASON.untilGames)
-    past = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
-  const missed = !!past && !rookie && past.season !== o.reference && (p.seasons.find((s) => s.season === o.reference)?.gp ?? 0) < FULL_SEASON_MIN_GP;
-  if (o.recent) {
-    for (const k of WINDOW_KEYS) {
+  if (rookie)
+    last = { season: AVERAGE_PLAYER, gp: PAST_SEASON.gamesCap, mpg: rookie.mpg, averages: rookie.prior };
+  const all = [];
+  if (o.recent && gS > 0) {
+    const fourteen = o.recent.windows.last14 ? "last14" : "last15";
+    for (const [source, k] of [["last7", "last7"], ["last14", fourteen], ["last30", "last30"]]) {
       if (!o.recent.windows[k])
         continue;
       const w = p.recent?.[k];
       games[k] = validWindow(w) ? w.gp : 0;
-      if (missed && validWindow(w) && w.gp < RETURN_WINDOW_MIN_GAMES)
-        continue;
-      if (validWindow(w) && gS > 0)
-        pieces.push({ part: k, g: w.gp, mpg: w.mpg, avg: w.averages, wMin: W.minutes[k], wRate: W.rates[k] });
+      if (validWindow(w))
+        all.push({ source, label: k, g: w.gp, mpg: w.mpg, avg: w.averages, w: VALUE_WEIGHTS[source] });
     }
   }
   if (cur && cur.mpg > 0)
-    pieces.push({ part: "season", g: gS, mpg: cur.mpg, avg: cur.averages, wMin: W.minutes.season, wRate: W.rates.season });
-  if (past) {
-    pieces.push({ part: "past", g: Math.min(past.gp, PAST_SEASON.gamesCap), mpg: past.mpg, avg: past.averages, wMin: 1, wRate: 1 });
+    all.push({ source: "season", label: "season", g: gS, mpg: cur.mpg, avg: cur.averages, w: VALUE_WEIGHTS.season });
+  if (last) {
+    all.push({ source: "last_season", label: last.season, g: last.gp, mpg: last.mpg, avg: last.averages, w: VALUE_WEIGHTS.last_season });
     if (!rookie)
-      games.last_season = past.gp;
+      games.last_season = last.gp;
   }
-  if (pieces.length === 0 || !past && gS < CURRENT_MIN_GAMES) {
+  if (older && !rookie) {
+    all.push({ source: "two_seasons_ago", label: older.season, g: older.gp, mpg: older.mpg, avg: older.averages, w: VALUE_WEIGHTS.two_seasons_ago });
+    games.two_seasons_ago = older.gp;
+  }
+  const enough = all.filter((x) => x.g >= VALUE_MIN_GAMES);
+  const pieces = enough.length ? enough : all;
+  if (pieces.length === 0 || !enough.length && !last && gS < CURRENT_MIN_GAMES) {
     return { averages: null, confidence: "none", effectiveGames: 0, seasonsUsed: [] };
   }
-  const own = pieces.filter((x) => x.part !== "past");
-  const thisPieces = gS > 0 && own.length ? own : pieces;
-  const out = blendPieces(thisPieces);
-  const pastPiece = gS > 0 && own.length ? pieces.find((x) => x.part === "past") : undefined;
-  if (pastPiece) {
-    const prior = blendPieces([pastPiece]);
-    for (const f of [...COUNTING, "min"]) {
-      if (out[f] === undefined || prior[f] === undefined)
-        continue;
-      const w = fadeWeight(f, gS);
-      out[f] = w * out[f] + (1 - w) * prior[f];
-    }
-    for (const [f, made, att] of PCT) {
-      if (out[f] === undefined || prior[f] === undefined)
-        continue;
-      const attempts = cur.averages[att] * gS;
-      const w = attempts / (attempts + PCT_SHRINK_ATTEMPTS[f]);
-      out[f] = w * out[f] + (1 - w) * prior[f];
-      if (out[made] !== undefined)
-        out[made] = out[att] * out[f];
-    }
-  }
+  const out = blendPieces(pieces);
   const minutes = out.min;
   const averages = out;
-  const effectiveGames = gS + (past ? Math.min(past.gp, PAST_SEASON.gamesCap) * (gS > 0 ? 1 - fadeWeight("pts", gS) : 1) : 0);
-  const few = !!past && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
-  const confidence = gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && past && !few ? "medium" : "low";
-  const parts = [
-    ...WINDOW_KEYS.filter((k) => pieces.some((x) => x.part === k && (x.wMin > 0 || x.wRate > 0))),
-    ...gS > 0 ? ["season"] : [],
-    ...past ? [past.season] : []
-  ];
-  const basis = { basis: parts.join("+"), games, mpg: r1(minutes), confidence };
+  const used = (src) => pieces.some((x) => x.source === src);
+  const lastUsed = used("last_season"), olderUsed = used("two_seasons_ago");
+  const cap = (g) => Math.min(g, PAST_SEASON.gamesCap);
+  const effectiveGames = (used("season") ? gS : 0) + (lastUsed ? cap(last.gp) * VALUE_WEIGHTS.last_season : 0) + (olderUsed ? cap(older.gp) * VALUE_WEIGHTS.two_seasons_ago : 0);
+  const pastUsed = lastUsed || olderUsed;
+  const few = pastUsed && gS < LOW_CONFIDENCE_GAMES && (o.seasonGames ?? 0) >= LOW_CONFIDENCE_GAMES;
+  const confidence = !enough.length ? "low" : gS >= PAST_SEASON.untilGames ? "high" : gS >= 15 || gS > 0 && pastUsed && !few ? "medium" : "low";
+  const basis = { basis: pieces.map((x) => x.label).join("+"), games, mpg: r1(minutes), confidence };
   if (few) {
     basis.few_games = true;
     if (cur)
       basis.season_mpg = r1(cur.mpg);
   }
-  if (missed && past)
-    basis.missed_season = { season: o.reference, from: past.season };
-  const leftOut = new Set(missed ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < RETURN_WINDOW_MIN_GAMES) : []);
-  if (rookie && past)
+  if (!rookie && !lastUsed && olderUsed)
+    basis.missed_season = { season: o.reference, from: older.season };
+  if (rookie && lastUsed)
     basis.rookie = { counted_as: "fading", ...rookie.averageUntil ? { until: rookie.averageUntil } : {} };
-  const rc = roleChange(p, cur, rookie ? undefined : past ?? p.seasons.find((s) => s.season === o.reference && s.gp > 0), o.recent, leftOut);
+  const leftOut = new Set(basis.missed_season ? WINDOW_KEYS.filter((k) => validWindow(p.recent?.[k]) && p.recent[k].gp < VALUE_MIN_GAMES) : []);
+  const rc = roleChange(p, cur, rookie ? undefined : last ?? older, o.recent, leftOut);
   if (rc)
     basis.role_change = rc;
-  const seasonsUsed = [...gS > 0 ? [o.current] : [], ...past ? [past.season] : []];
+  const curUsed = pieces.some((x) => x.source === "season" || x.source === "last7" || x.source === "last14" || x.source === "last30");
+  const seasonsUsed = [
+    ...curUsed ? [o.current] : [],
+    ...lastUsed ? [last.season] : [],
+    ...olderUsed ? [older.season] : []
+  ];
   const noCompleted = !p.seasons.some((s) => s.season !== o.current && s.gp > 0);
   return { averages, confidence, effectiveGames, seasonsUsed, ...gS > 0 && noCompleted && !rookie ? { currentSeasonOnly: true } : {}, basis };
 }
@@ -5522,14 +5499,14 @@ function missedSeasonNote(b) {
   return `Missed ${b.missed_season.season}: valued from ${b.missed_season.from}${now}.`;
 }
 function formNote(horizon, recent) {
-  const W = FORM_WEIGHTS[horizon];
-  const list = (w) => ["last7", "last15", "last30", "season"].filter((k) => w[k] > 0).map((k) => `${k} ${w[k]}`).join(", ");
   const head = horizon === "pickup" ? "Players are valued on current form for the next week:" : "Players are valued on current form for the rest of the season:";
-  const past = `last season fades out per stat as this season's games add up: this season counts fully after ${FADE_FULL_GAMES.volume} games (${FADE_FULL_GAMES.slow} for steals, blocks and threes); FG% and FT% lean on last season by this season's attempts (${PCT_SHRINK_ATTEMPTS.fg_pct} and ${PCT_SHRINK_ATTEMPTS.ft_pct}) until ${PAST_SEASON.untilGames} games; alone for a player with no game this season; never a multi-season average.`;
-  if (!recent) {
-    return `${head} this data file has no last-7/15/30-day splits, so each player is valued on his season to date instead of his recent games; ${past}`;
-  }
-  return `${head} minutes per game from ${list(W.minutes)} (weights per game), per-minute production from ${list(W.rates)}; ${past} Recent games through ${recent.through}. Each player's \`basis\` lists the parts used and the games in each.`;
+  const W = VALUE_WEIGHTS;
+  const seasons = `this season ${W.season}, last season ${W.last_season}, two seasons ago ${W.two_seasons_ago}`;
+  const rule = `a weighted average of per-game stats, any source with fewer than ${VALUE_MIN_GAMES} games left out and the rest rescaled; FG% and FT% are weighted made over weighted attempted.`;
+  if (!recent)
+    return `${head} ${seasons}, ${rule} This data file has no last-7/14/30-day splits, so the recent windows are left out.`;
+  const fourteen = recent.windows.last14 ? "last 14 days" : "last 15 days (this file has no 14-day window)";
+  return `${head} last 7 days ${W.last7}, ${fourteen} ${W.last14}, last 30 days ${W.last30}, ${seasons}, ${rule} Recent games through ${recent.through}. Each player's \`basis\` lists the sources used and the games in each.`;
 }
 
 // src/banked.ts
