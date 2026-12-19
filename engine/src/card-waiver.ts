@@ -61,6 +61,11 @@ export interface WaiverCard {
     later?: number;
     /** Issue #218, live waiver: the categories this move changes most this week, win chance before → after (whole percent). */
     this_week_categories?: { name: string; before: number; after: number }[];
+    /**
+     * Issue #222, live waiver: the move has no number for this week, and why, in words ("No game left this week"). `delta_points`
+     * is then 0 and not shown; the weeks after this matchup are on the `later` line only.
+     */
+    this_week_none?: string;
     /** Issue #216: punted categories this move makes winnable this week (up 2 points or more). */
     punt_helps?: string[];
     this_matchup?: { delta: number; games: number; /** Issue #219: his games placed in a counted slot, and the days he sits because the lineup is full. */ counted: number; full_days: string[] };
@@ -153,6 +158,13 @@ export function afterLabel(periodWeeks: number[]): string {
   return `next ${periodWeeks.length} ${long ? "matchup periods" : "weeks"}`;
 }
 
+/** Issue #222: why a live row has no number for this week, in words. */
+const NONE_TEXT: Record<"no_game_left" | "time_limit" | "not_scored", string> = {
+  no_game_left: "No game left this week",
+  time_limit: "This week not worked out (time limit)",
+  not_scored: "This week not worked out",
+};
+
 /** Issue #219: his games left this matchup, and how many of them count (the rest sit because the lineup is full). */
 function tmGames(t: { games: number; counted: number; full_days: string[] }): string {
   const g = `${t.games} game${t.games === 1 ? "" : "s"} left`;
@@ -196,7 +208,13 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     // Issues #216-#218, live waiver: the row is this week's matchup. Its number is this week's change, its categories this week's win
     // chances before → after, and the weeks after this matchup move to one labelled line (`later`).
     const t = live ? o.moves[i]!.this_matchup : undefined;
-    if (!live || !t) return r;
+    if (!live) return r;
+    if (!t) {
+      // Issue #222: no number for this week. The row's own number covers the weeks after this matchup, so it never stands under
+      // this week's heading: it moves to the labelled `later` line and the row says why this week has none.
+      const { categories: _c, category_wins: _w, games: _g, ...rest } = r;
+      return { ...rest, delta_points: 0, later: each ? r.category_wins ?? r.delta_points : r.delta_points, this_week_none: NONE_TEXT[o.moves[i]!.this_matchup_none ?? "not_scored"] };
+    }
     const pct = t.categories_pct ?? {};
     const moved = c.categoryOrder.filter((k) => pct[k] && Math.abs(pct[k]![1] - pct[k]![0]) >= 2)
       .sort((a, b) => Math.abs(pct[b]![1] - pct[b]![0]) - Math.abs(pct[a]![1] - pct[a]![0]));
@@ -288,7 +306,7 @@ function renderLive(card: WaiverCard, head: string): string {
       if (r.role_change) meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
       if (r.risk) meta.push(`<span class="fa-risk">Risk: ${esc(r.risk)}</span>`);
       return `<div class="fa-wrow"><div class="fa-wtop"><span class="fa-wname"><small>${i + 1}</small>Add ${esc(r.add)} <span class="fa-wdrop">→ ${r.drop === null ? "open roster spot" : `drop ${esc(r.drop)}`}</span></span>` +
-        `<span class="fa-wnum ${dir(r.delta_points)}">${unitOf(r.delta_points)}</span></div>` +
+        (r.this_week_none !== undefined ? `<span class="fa-wnum">${esc(r.this_week_none)}</span></div>` : `<span class="fa-wnum ${dir(r.delta_points)}">${unitOf(r.delta_points)}</span></div>`) +
         `<div class="fa-track"><div class="fa-fill fa-win" style="width:${w.toFixed(1)}%"></div></div>` +
         (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
     }).join("") + `</div>`;
