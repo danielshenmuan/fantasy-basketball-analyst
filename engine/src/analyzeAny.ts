@@ -18,7 +18,7 @@ import { buildMatchupCard, whatIfLine } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, typicalOpponentDays, type DailyEngine } from "./daily";
 import { gtdChecks, type GtdCheck } from "./gtd";
-import { liveMoveInput, thisMatchupOf } from "./livewaiver";
+import { liveMoveInput, liveMoveScore } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
 import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion } from "./sideutil";
@@ -209,8 +209,8 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
   const seed = input.seed ?? 1;
   const assumptions = [
     weights
-      ? `This is a head-to-head points league. Points = ${Object.entries(weights).map(([c, x]) => `${x} x ${c}`).join(" + ")}. Players are valued, and typical opponents drafted, on fantasy points per game; the side with more points in the week wins.`
-      : `This league scores ${codes.join(", ")}. Players are valued, and typical opponents drafted, on those categories only.`,
+      ? `This is a head-to-head points league. Points = ${Object.entries(weights).map(([c, x]) => `${x} x ${c}`).join(" + ")}. Players are valued on fantasy points per game (and so are typical opponents, wherever they stand in for leaguemates' real rosters); the side with more points in the week wins.`
+      : `This league scores ${codes.join(", ")}. Players are valued on those categories only (and so are typical opponents, wherever they stand in for leaguemates' real rosters).`,
     `${formNote("rest_of_season", recent)} Positions are ignored. Week-to-week luck was measured on 2025-26 weekly results for each base stat (made and attempted shots, rebounds by kind, assists, steals, blocks, turnovers, fouls, minutes); double-doubles and triple-doubles are sampled game by game from each player's own rate.`,
     ...(w > 0 ? [`League baseline: ${Math.round((1 - w) * 100)}% ${reference}, ${Math.round(w * 100)}% ${current} (season blend after ${teamGames} games).`] : []),
   ];
@@ -261,7 +261,7 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     if (input.waiver) {
       // Issue #68: with a live score and daily lineups, this matchup's number per move, and the horizon after this matchup.
       const live = out.matchup ? liveWaiverOf(input, out.matchup, (add, drop) =>
-        thisMatchupOf(runAnyMatchup(liveMoveInput(input, add, drop), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true).daily, add.name, drop)) : undefined;
+        liveMoveScore(runAnyMatchup(liveMoveInput(input, add, drop), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true).daily, add.name, drop)) : undefined;
       const snap = live ? afterMatchup(snapshot, live.periodEnd) : snapshot;
       // Issue #105: the rest-of-season drop guard for the group of adds, on the weeks after the waiver horizon.
       const rosGuard: WaiverGuard = (end, ids) => {
@@ -487,7 +487,8 @@ function runAnyMatchup(
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
   // Decided / in play / swing (issues #47, #54): category leagues with a real opponent. Same simulated weeks as `categories`.
   let categoryStatus: AnyMatchupOutput["category_status"];
-  if (opp && !weights) {
+  // Issue #222: a live waiver re-run (moves_only) reads only the streaming moves, so the category status is skipped.
+  if (opp && !weights && !m.daily?.stream?.moves_only) {
     const prog = (x: typeof me): AnyStatusSide => (sf ? { banked: bank(x.banked!), remaining: x.remaining, share: x.share } : { banked: ZERO_BASE(), remaining: x.totals, share: 1 });
     const avail = resolveAvailability(input.availability, snapshot.players);
     const faLeft = (team?: string) => (sf?.games_left ? leftFor(team) : sf ? gamesFor(team) * sf.remaining_share! : gamesFor(team));

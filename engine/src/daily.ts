@@ -48,6 +48,11 @@ export interface DailyInput {
     adds_left?: number;
     /** Allow an add with no drop (an open roster spot). */
     open_spot?: boolean;
+    /**
+     * Issue #222 (internal): a re-run made only for one move's number on this matchup (the live waiver's `this_matchup`). Only
+     * `streaming.moves` is read from it, so the multi-day plan, the one-spot-or-two comparison and the drop options are skipped.
+     */
+    moves_only?: boolean;
     top?: number;
     /** When an add can play: "same_day" (default) or "next_day". Overrides `league.adds_effective`. */
     adds_effective?: "same_day" | "next_day";
@@ -898,7 +903,7 @@ export function runDaily<T>(
       const o = evaluate(rows, a.weeks, fullGames).outcome;
       const t = f.m.timing;
       // Made today instead: the dropped player's games before the add's first counted game are lost too.
-      const today = f.m.now && t.games_kept > 0 ? evaluate(f.m.now, a.weeks, fullGames).outcome : undefined;
+      const today = f.m.now && t.games_kept > 0 && !s.moves_only ? evaluate(f.m.now, a.weeks, fullGames).outcome : undefined;
       const timing: MoveTiming = today
         ? { ...t, if_today: { week_win_pct: Math.round(today.win * 100), delta_points: Math.round((today.win - o.win) * 1000) / 10, ...(today.each && o.each ? { delta_categories: r2(today.each.score - o.each.score) } : {}) } }
         : t;
@@ -978,6 +983,8 @@ export function runDaily<T>(
         out.streaming.no_move = nm;
       }
     }
+    // Issue #222: a live waiver re-run reads only streaming.moves; the plan and the one-spot-or-two comparison are skipped.
+    if (s.moves_only) return out;
     const acquired = new Map<string, string>();
     for (const x of s.acquired ?? []) {
       if (typeof x?.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(x.date)) throw new Error("daily.stream.acquired needs {name, date} with date as YYYY-MM-DD");

@@ -12,7 +12,7 @@ import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { periodOver } from "./periodover";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotPlayer, type SnapshotWeek } from "./snapshot";
 import { gtdChecks, type GtdCheck } from "./gtd";
-import { liveBaseline, liveMoveInput, thisMatchupOf, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline } from "./livewaiver";
+import { liveBaseline, liveMoveInput, liveMoveScore, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline, type ThisMatchupNone } from "./livewaiver";
 import { afterMatchup, costsMoreThanItGains, dropGuard, weeksAfter, DROP_COST_WEEKS, type DropCost, type DropGuard } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
@@ -308,6 +308,12 @@ export interface WaiverOutput {
     each_punt_fit?: { kept: number; expected_categories: number; delta_categories: number };
     /** Issue #68: this matchup on the live model, the streaming plan's number for the same move (live score, real opponent, games from as_of). */
     this_matchup?: ThisMatchup;
+    /**
+     * Issue #222: a live waiver move with no `this_matchup`, and why: "no_game_left" (his team has no game left this matchup that
+     * an add made now can play), "time_limit" (not worked out in the time allowed) or "not_scored". The move's other numbers still
+     * cover the weeks after this matchup only; they are never this matchup's.
+     */
+    this_matchup_none?: ThisMatchupNone;
     /** Issue #215: the added player is listed Questionable (or a game-time decision): the risk, in one line. */
     risk?: string;
   } & Partial<EachMoveFields>)[];
@@ -1012,7 +1018,7 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
   const matchup = input.matchup ? runMatchup(input, snapshot, reference, currentSeason, baseline, names) : undefined;
   // Issue #68: with a live score and daily lineups, each waiver move also gets this matchup's number from the streaming model.
   const live = input.waiver && matchup ? liveWaiverOf(input, matchup, (add, drop) =>
-    thisMatchupOf(runMatchup(liveMoveInput(input, add, drop), snapshot, reference, currentSeason, baseline, [], true).daily, add.name, drop)) : undefined;
+    liveMoveScore(runMatchup(liveMoveInput(input, add, drop), snapshot, reference, currentSeason, baseline, [], true).daily, add.name, drop)) : undefined;
   const waiver = input.waiver ? runWaiver(input, snapshot, reference, currentSeason, baseline, matchup?.category_status?.categories, live) : undefined;
   const trade = input.trade ? runTrade(input, snapshot, reference, currentSeason, baseline) : undefined;
   return {
@@ -1349,7 +1355,8 @@ function runMatchup(
     assumptions.push("Some players' games were changed by an injury status read from the league page or by a scenario you gave. Scenarios and a return day are your assumptions, not measured facts; a ramp-up after a return (default 80% output for 3 games) is also an assumption.");
   // Decided / in play / swing (issue #47): a real opponent only. Same simulated weeks as `categories`.
   let categoryStatus: MatchupOutput["category_status"];
-  if (opp) {
+  // Issue #222: a live waiver re-run (moves_only) reads only the streaming moves, so the category status is skipped.
+  if (opp && !m.daily?.stream?.moves_only) {
     const zeroT = (): WeeklyTotals => ({ pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 });
     const prog = (x: typeof me) => (sf ? { banked: x.banked!, remaining: x.remaining, share: x.share } : { banked: zeroT(), remaining: x.totals, share: 1 });
     const avail = resolveAvailability(input.availability, snapshot.players);
@@ -2124,16 +2131,6 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
   const w0 = st.env.weeks[0]!;
   const gamesFirst = (e: Entry) => Math.round((w0.gamesOf ? w0.gamesOf(e) : w0.gamesFor(e.team)) * 10) / 10;
   let bestUse: WaiverOutput["best_use_of_adds"];
-  // Issue #68: this matchup's number for each ranked move, from the live streaming model (never blended with the horizon's).
-  // Issue #222: worked out before the group of adds, moves in rank order; past the budget the rest go without it.
-  const liveScores: (ThisMatchup | undefined)[] = [];
-  if (live) {
-    for (let i = 0; i < moves.length; i++) {
-      if (overBudget()) { partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name))); break; }
-      const e = moves[i]!.add;
-      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
-    }
-  }
   if (w.adds_left !== undefined) {
     if (!Number.isInteger(w.adds_left) || w.adds_left < 0) throw new Error("waiver.adds_left must be a whole number of 0 or more");
     if (w.adds_left === 0) bestUse = { adds_left: 0, moves: [], week_win_pct: winPct(base.weekWin), delta_points: 0, ...(base.each ? { expected_categories: r2(base.each.score), delta_categories: 0 } : {}), note: "You have no adds left this week, so no pickup can be made this matchup." };
@@ -2206,6 +2203,21 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
       };
     }
   }
+  // Issue #68: this matchup's number for each ranked move, from the live streaming model (never blended with the horizon's).
+  // Issue #222: worked out after the group of adds (which needs none of them), moves in rank order; past the budget the rest go
+  // without it, so the group of adds always gets the time first.
+  const liveScores: (ThisMatchup | ThisMatchupNone)[] = [];
+  if (live) {
+    for (let i = 0; i < moves.length; i++) {
+      if (overBudget()) {
+        partial.push(partialMatchup(moves.slice(i).map((m) => m.add.name)));
+        for (let j = i; j < moves.length; j++) liveScores.push("time_limit");
+        break;
+      }
+      const e = moves[i]!.add;
+      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
+    }
+  }
   const out: WaiverOutput = {
     weeks_used: st.weeksUsed, games_source: st.gamesSource, schedule_incomplete: st.scheduleIncomplete,
     baseline_week_win_pct: winPct(base.weekWin),
@@ -2239,7 +2251,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     out.this_matchup_baseline = live.baseline;
     for (let i = 0; i < out.moves.length; i++) {
       const t = liveScores[i];
-      if (t) out.moves[i]!.this_matchup = t;
+      if (typeof t === "object") out.moves[i]!.this_matchup = t;
+      else if (t) out.moves[i]!.this_matchup_none = t;
     }
     // Issue #216 (Daniel's decision): pickups are judged on this matchup only, so live moves are ranked by it unless the user
     // asked for the weeks after ("horizon"). A move the time budget left without it goes last.

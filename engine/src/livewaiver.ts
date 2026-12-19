@@ -37,9 +37,17 @@ export interface LiveWaiver {
   /** Last day of the current matchup period: the rest-of-horizon weeks start after it. */
   periodEnd: string;
   baseline: ThisMatchupBaseline;
-  /** The move scored on the live model; undefined when the streaming model finds no such move. */
-  score(add: { name: string; positions?: string | string[]; injury?: string; return_date?: string }, drop: string | null): ThisMatchup | undefined;
+  /** The move scored on the live model; when the streaming model finds no such move, why (`ThisMatchupNone`). */
+  score(add: { name: string; positions?: string | string[]; injury?: string; return_date?: string }, drop: string | null): ThisMatchup | ThisMatchupNone;
 }
+
+/**
+ * Issue #222: why a live waiver move has no `this_matchup`:
+ * - "no_game_left": the added player's team has no game in the days an add made now can play this matchup.
+ * - "time_limit": the time budget ran out before this move was worked out (it is listed in `partial` too).
+ * - "not_scored": the streaming model listed no such move (for example a drop the season check keeps).
+ */
+export type ThisMatchupNone = "no_game_left" | "time_limit" | "not_scored";
 
 /** Is the waiver this request asks for live: a counted live score, a daily section and a schedule? */
 export const liveBaseline = (d: DailyOutput | undefined, opponent?: string): ThisMatchupBaseline | undefined =>
@@ -53,7 +61,7 @@ export function liveMoveInput(input: AnalyzeInput, add: { name: string; position
     ...input, league, waiver: undefined, trade: undefined,
     matchup: {
       ...m,
-      daily: { ...(m.daily ?? {}), stream: { candidates: [add], top: 1, ...(drop === null ? { droppable: [], open_spot: true } : { droppable: [drop] }) } },
+      daily: { ...(m.daily ?? {}), stream: { candidates: [add], top: 1, moves_only: true, ...(drop === null ? { droppable: [], open_spot: true } : { droppable: [drop] }) } },
     },
   };
 }
@@ -68,4 +76,11 @@ export function thisMatchupOf(d: DailyOutput | undefined, add: string, drop: str
     ...(mv.expected_points_delta !== undefined ? { expected_points_delta: mv.expected_points_delta } : {}),
     ...(mv.categories_pct ? { categories_pct: mv.categories_pct } : {}),
   };
+}
+
+/** Issue #222: the live re-run's number for `add`/`drop`, or why it has none. */
+export function liveMoveScore(d: DailyOutput | undefined, add: string, drop: string | null): ThisMatchup | ThisMatchupNone {
+  const t = thisMatchupOf(d, add, drop);
+  if (t) return t;
+  return d?.streaming?.schedule_check?.no_games.includes(add) ? "no_game_left" : "not_scored";
 }
