@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { weeklyTotals } from "../src/matchup";
-import { evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv } from "../src/moves";
+import { byTotalGain, evaluateTrade, rankWaiverMoves, scoreRoster, searchTrades, type Entry, type MoveEnv } from "../src/moves";
 import type { SeasonAverages } from "../src/types";
 import { explainUnranked } from "../src/analyze";
 
@@ -76,7 +76,7 @@ describe("rankWaiverMoves", () => {
     expect(r.moves.length + r.unranked.length).toBe(cands.length);
     expect(r.unranked.some((u) => u.reason === "below-top")).toBe(true);
   });
-  test("ranks by the add's own effect: a bench add never outranks a lineup add on drop-driven gain", () => {
+  test("a bench add is never ranked on drop-driven gain, so it never outranks a lineup add", () => {
     const deep = [...lineup(10, {}, "d"), entry("hurts", { pts: 12, turnovers: 5, fg_pct: 0.38, fgm: 4.2, ft_pct: 0.6, ftm: 1.8 }, 9.5), ...lineup(3, { pts: 6, reb: 2 }, "b")];
     const r = rankWaiverMoves(deep, [entry("benchA", { pts: 7 }, -3), good], env);
     expect(r.moves.map((m) => m.add.name)).toEqual(["good"]);
@@ -103,6 +103,28 @@ describe("rankWaiverMoves", () => {
   test("respects droppable", () => {
     const { moves } = rankWaiverMoves(roster, [good], env, { droppable: [roster[0]!] });
     expect(moves[0]!.drop!.name).toBe(roster[0]!.name);
+  });
+});
+
+describe("issue #187: waiver moves rank by total gain", () => {
+  // A full roster (10 players for 10 slots) with one open spot. "good" goes into the open spot and benches "okay". "fringe" is
+  // valued below everyone, so it only enters by dropping "okay"; dropping "okay" alone leaves his slot to the replacement
+  // player, so that swap's add effect is large while its total gain is small.
+  const roster = [...lineup(9), entry("okay", { pts: 11, reb: 4 }, 1.5)];
+  const good = entry("good", { pts: 18, reb: 6 }, 5), fringe = entry("fringe", { pts: 16, reb: 5 }, 1);
+  const r = rankWaiverMoves(roster, [fringe, good], { ...env, openSpots: 1 });
+  test("an open-spot add with a bigger total gain ranks above a swap with a bigger add effect", () => {
+    expect(r.moves.map((m) => [m.add.name, m.drop?.name ?? null])).toEqual([["good", null], ["fringe", "okay"]]);
+    const [g, f] = r.moves;
+    expect(g!.delta).toBeGreaterThan(f!.delta);
+    expect(f!.addDelta).toBeGreaterThan(g!.addDelta); // the old ranking (by add effect) would have put "fringe" first
+  });
+  test("the listed moves never rise in total gain", () => {
+    for (let i = 1; i < r.moves.length; i++) expect(r.moves[i]!.delta).toBeLessThanOrEqual(r.moves[i - 1]!.delta);
+  });
+  test("byTotalGain: total gain first, add effect breaks a tie", () => {
+    const list = [{ n: "a", delta: 0.02, addDelta: 0.09 }, { n: "b", delta: 0.05, addDelta: 0.05 }, { n: "c", delta: 0.05, addDelta: 0.07 }];
+    expect(list.slice().sort(byTotalGain).map((x) => x.n)).toEqual(["c", "b", "a"]);
   });
 });
 

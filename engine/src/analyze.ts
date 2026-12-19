@@ -277,7 +277,7 @@ export interface WaiverOutput {
   baseline_week_win_pct: number;
   /** Each-category leagues (issue #51): expected categories won a week as it stands (the moves are ranked by its change). */
   baseline_expected_categories?: number;
-  /** Ranked by what the added player contributes beyond the drop (`add_effect_points`; each-category leagues: `add_effect_categories`). Every move here enters the lineup. */
+  /** Ranked by total gain (`delta_points`; each-category leagues: `delta_categories`), issue #187. Every move here enters the lineup and its add contributes something beyond the drop. */
   moves: ({
     /** `drop` is null when an open roster spot or injured-list slot means nobody has to go. */
     add: string; drop: string | null; week_win_pct: number;
@@ -350,7 +350,7 @@ export interface WaiverOutput {
   partial?: string[];
 }
 /**
- * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `add_effect_categories`; `delta_categories`
+ * Each-category leagues (issue #51): a move's numbers in categories. Moves are ranked by `delta_categories` (issue #187); `delta_categories`
  * is the change in expected categories won a week; `categories_delta` is each category's part of it (win chance plus tie value x
  * tie chance), and they add up to `delta_categories`.
  */
@@ -2202,7 +2202,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
     ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}),
-    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by what the added player contributes beyond the drop. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.
