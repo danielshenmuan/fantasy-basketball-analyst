@@ -117,7 +117,7 @@ echo '{"league":{"teams":14,"roster_spots":13},
 
 (Use the path of the bundled script that is installed with this plugin: `skills/team-check/scripts/analyze.mjs`.) Add `"week_start":"YYYY-MM-DD"` inside `matchup` for a week other than the current one. If the download fails, the script uses the copy bundled with this plugin by itself: the result then has `snapshot.source` "bundled" and a warning, and the cards name it; tell the user.
 
-If the script cannot run at all, say the analysis is unavailable. Do not estimate the numbers yourself.
+If the script cannot run at all, say the analysis is unavailable. Do not estimate the numbers yourself. If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `../analyst/reading-a-league.md` instead.
 
 ## Show the matchup card (where the chat app can draw it)
 

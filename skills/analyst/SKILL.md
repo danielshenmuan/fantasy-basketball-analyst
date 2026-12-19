@@ -107,4 +107,4 @@ When the chat app can draw inline visuals or artifacts (Claude.ai, the Claude de
   - Anything else the skill marks as changing what a number means (rougher numbers on an assumed schedule, a stale data file, a setting the model does not count).
 - **Never say**: "not a prediction", "measured, not certain", "you make the moves yourself", "read-only", "I didn't change anything", "entertainment, not betting advice"; which model or method was used, simulation counts, luck, seeds, run-to-run differences, data sources or dates; your own observations about the run. Read-only behaviour is a rule you follow, not something you announce.
 
-If the engine cannot run, say the analysis is unavailable. Do not estimate.
+If the engine cannot run, say the analysis is unavailable. Do not estimate. If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `reading-a-league.md` instead.

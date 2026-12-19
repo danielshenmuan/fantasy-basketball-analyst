@@ -53,7 +53,7 @@ echo '{"league":{"teams":12,"roster_spots":13},"matchup":{"lineup_slots":10},"ro
 
 If the download fails, the script uses the copy bundled with this plugin by itself: the result then has `snapshot.source` "bundled" and a warning, and the cards name it; tell the user.
 
-If the script cannot run at all (no Node, no file access), tell the user the analysis is unavailable. Do not estimate the numbers yourself.
+If the script cannot run at all (no Node, no file access), tell the user the analysis is unavailable. Do not estimate the numbers yourself. If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `../analyst/reading-a-league.md` instead.
 
 ## Show the team-check card (where the chat app can draw it)
 

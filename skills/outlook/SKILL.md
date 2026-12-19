@@ -57,7 +57,7 @@ echo '{"team_name":"Pick and Roll Call","league":{"teams":12,"roster_spots":13,"
   | node ../team-check/scripts/analyze.mjs --snapshot https://storage.googleapis.com/fantasy-survivors-analyst-data/snapshot.json
 ```
 
-(Use the bundled script: `skills/team-check/scripts/analyze.mjs`.) `outlook.move` accepts `add`/`drop` or `give`/`get`, each player as a name or `{name, ...}` (the trade tool's lists work as they are), and re-runs the whole season with the change. `weeks` (default 2000 per week) and `runs` (default 5000) set the simulation size; a long season is slow, so keep the defaults. If the script cannot run, say the analysis is unavailable.
+(Use the bundled script: `skills/team-check/scripts/analyze.mjs`.) `outlook.move` accepts `add`/`drop` or `give`/`get`, each player as a name or `{name, ...}` (the trade tool's lists work as they are), and re-runs the whole season with the change. `weeks` (default 2000 per week) and `runs` (default 5000) set the simulation size; a long season is slow, so keep the defaults. If the script cannot run, say the analysis is unavailable. If it fails because `node` is not found, it is the missing Node.js: say the one line in "Needs Node" in `../analyst/reading-a-league.md` instead.
 
 ## Show the outlook card (where the chat app can draw it)
 
