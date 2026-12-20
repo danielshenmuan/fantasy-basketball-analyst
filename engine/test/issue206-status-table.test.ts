@@ -53,6 +53,11 @@ describe("withStatusTable", () => {
     expect(withStatusTable(s1, { ...doc(), as_of: "not a time" }, NOW)).toBe(s1);
     expect(withStatusTable(s1, null, NOW)).toBe(s1);
   });
+  test("a table with every player healthy is a failed refresh and is ignored (Dec 20 live run)", () => {
+    const allHealthy = { ...doc(), players: doc().players.map((p) => ({ ...p, status: "HEALTHY" })) };
+    const s = snap();
+    expect(withStatusTable(s, allHealthy, NOW)).toBe(s);
+  });
   test("a snapshot with no injury list takes the table", () => {
     const s0 = { ...snap(), injuries: undefined } as Snapshot;
     expect(withStatusTable(s0, doc(), NOW).injuries?.players.length).toBe(2);

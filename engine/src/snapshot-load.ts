@@ -33,6 +33,8 @@ export function withStatusTable(snapshot: Snapshot, doc: StatusDoc | null | unde
       status: p.status_raw ?? null, fantasy_status: p.fantasy_status ?? null, return_date: p.return_date ?? null,
       body_part: p.body_part ?? null, reported: p.reported_at ?? null,
     }));
+  // A table with nobody injured is a failed refresh (ESPN's list is never empty in season): keep the snapshot's own list.
+  if (!players.length) return snapshot;
   return { ...snapshot, injuries: { source: "espn", fetched_at: doc.as_of, players } };
 }
 

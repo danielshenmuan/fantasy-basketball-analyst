@@ -15956,6 +15956,8 @@ function withStatusTable(snapshot, doc, now = new Date) {
     body_part: p.body_part ?? null,
     reported: p.reported_at ?? null
   }));
+  if (!players.length)
+    return snapshot;
   return { ...snapshot, injuries: { source: "espn", fetched_at: doc.as_of, players } };
 }
 var statusUrlFor = (src) => src.startsWith("https://") && src.endsWith("/snapshot.json") ? src.slice(0, -"snapshot.json".length) + "player_status.json" : null;
