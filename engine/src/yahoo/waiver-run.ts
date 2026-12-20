@@ -48,6 +48,12 @@ export interface WaiverArgs {
  * sort and window, read together.
  */
 export const BLEND_WINDOWS = ["last7", "last30", "season"] as const;
+/**
+ * Issue #246 (live, Dec 20): every sort over all three windows was 24 to 27 Yahoo lists, which doubled the read time (about 18 to
+ * 35 seconds) and left this matchup's numbers no time. So only the first window is read by every sort; the others are read with
+ * Yahoo's rank list alone, which the pool takes in full (pool.ts WINDOW_RANK).
+ */
+export const RANK_ONLY_WINDOWS = ["last30", "season"] as const;
 
 /** Lists the user names in `consider` go in as one extra list; buildPool keeps its first 5 (the fallback share). */
 export const MAX_CONSIDER = 5;
@@ -178,7 +184,12 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
   // The free-agent lists (players on waivers too: a waiver claim is a move), plus the players the user named.
   const sorts = sortsFor(league, open, a.targets ?? []);
   // Issue #213: the leaguemates' real rosters, read alongside: moves are scored against those teams, not simulated drafts.
-  const [fa, asked, mates] = await Promise.all([reads.freeAgents(a.league_key, sorts, windows), considered(d, a.league_key, a.consider ?? [], notes),
+  const freeAgents = async () => {
+    if (a.window) return reads.freeAgents(a.league_key, sorts, windows);
+    const [full, rank] = await Promise.all([reads.freeAgents(a.league_key, sorts, ["last7"]), reads.freeAgents(a.league_key, ["yahoo_rank"], [...RANK_ONLY_WINDOWS])]);
+    return { lists: [...full.lists, ...rank.lists], notes: [...new Set([...full.notes, ...rank.notes])] };
+  };
+  const [fa, asked, mates] = await Promise.all([freeAgents(), considered(d, a.league_key, a.consider ?? [], notes),
     roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => undefined)]);
   if (mates) {
     const others = toLeagueRosters(mates, a.team_key);

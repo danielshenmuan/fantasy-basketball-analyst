@@ -1526,6 +1526,7 @@ var PER_CATEGORY = 15;
 var PER_TARGET = 20;
 var FALLBACK = 5;
 var POOL_CAP = 60;
+var WINDOW_RANK = 25;
 var SCREENED_POOL_CAP = 100;
 var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
 var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
@@ -1546,10 +1547,12 @@ var nameKey = (n) => nameTokens(n).join(" ");
 var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
 var WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
-function blendPoolNote(windows) {
-  const w = windows.map((x) => WINDOW_LABEL[x] ?? x);
-  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
-  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+function blendPoolNote(windows, rankOnly = []) {
+  const label = (x) => WINDOW_LABEL[x] ?? x;
+  const join = (w) => w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
+  const only = new Set(rankOnly);
+  const full = windows.filter((x) => !only.has(x)).map(label), rank = windows.filter((x) => only.has(x)).map(label);
+  const from = windows.length === 0 ? "the free-agent lists sent" : rank.length && full.length ? `the free-agent lists sorted over the ${join(full)}, plus Yahoo's rank list over the ${join(rank)}` : rank.length ? `Yahoo's rank list over the ${join(rank)}` : `the free-agent lists sorted over the ${join(full)}${full.length === 1 ? "" : " (one list per window)"}`;
   return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
 }
 function parseTargets(targets, codes) {
@@ -1572,11 +1575,17 @@ function buildPool(lists, o) {
     const code = isFallback(l.by) ? undefined : categoryCode(l.by);
     return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
   });
+  const rankOnly = new Set(kinds.filter((k) => k.l.window && !k.l.asked).map((k) => k.l.window));
+  for (const k of kinds)
+    if (k.l.window && !k.l.asked && !(k.fallback && k.l.by === "yahoo_rank"))
+      rankOnly.delete(k.l.window);
+  if (rankOnly.size === new Set(kinds.filter((k) => k.l.window && !k.l.asked).map((k) => k.l.window)).size)
+    rankOnly.clear();
   const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
   const seen = new Map;
   let read = 0, pos = 0;
   order.forEach((k) => {
-    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
+    const take = k.target ? PER_TARGET : k.fallback ? k.l.by === "yahoo_rank" && k.l.window && rankOnly.has(k.l.window) ? WINDOW_RANK : FALLBACK : PER_CATEGORY;
     k.l.players.slice(0, take).forEach((c, i) => {
       read++;
       const key = nameKey(c.name ?? "");
@@ -1623,6 +1632,7 @@ function buildPool(lists, o) {
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  const rankOnlyWindows = windows.filter((w) => rankOnly.has(w));
   return { candidates, info: {
     sorts,
     read,
@@ -1633,6 +1643,7 @@ function buildPool(lists, o) {
     ...noGames.length ? { no_games: noGames } : {},
     simulated: candidates.length,
     ...windows.length ? { windows } : {},
+    ...rankOnlyWindows.length ? { rank_only_windows: rankOnlyWindows } : {},
     ranked_by: o.value ? "blended_value" : "list_rank"
   } };
 }
@@ -9961,7 +9972,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [], poolInfo.rank_only_windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;

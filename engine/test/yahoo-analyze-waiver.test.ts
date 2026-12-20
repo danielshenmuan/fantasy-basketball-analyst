@@ -121,13 +121,20 @@ describe("#173 yahoo_analyze_waiver", () => {
     expect(out.found).toBe(true);
     expect(out.read).toMatchObject({ matchup: true, windows: ["last7", "last30", "season"], adds_left: 2 }); // 4 a week, 2 used
     expect(out.read.sorts.at(-1)).toBe("yahoo_rank");
-    // Players on waivers count too: the lists are read with status=A, each sort over each window (issue #214).
+    // Players on waivers count too: the lists are read with status=A. Every sort over the last 7 days (issue #214); the 30-day
+    // and season windows by Yahoo's rank list alone (issue #246: 3 windows of every sort doubled the read time).
     const fa = y.calls.filter((c) => c.includes("/players;status=A;"));
-    expect(fa.length).toBe(out.read.sorts.length * 3);
-    for (const t of ["lastweek", "lastmonth", "season"]) expect(fa.filter((c) => c.includes(`sort_type=${t};`)).length).toBe(out.read.sorts.length);
+    expect(fa.length).toBe(out.read.sorts.length + 2);
+    expect(fa.filter((c) => c.includes("sort_type=lastweek;")).length).toBe(out.read.sorts.length);
+    for (const t of ["lastmonth", "season"]) {
+      const w = fa.filter((c) => c.includes(`sort_type=${t};`));
+      expect(w.length).toBe(1);
+      expect(w[0]).toContain("sort=AR;");
+    }
     expect(out.waiver.pool.windows).toEqual(["last7", "last30", "season"]);
+    expect(out.waiver.pool.rank_only_windows).toEqual(["last30", "season"]);
     expect(out.waiver.pool.ranked_by).toBe("blended_value");
-    expect(out.waiver.assumptions.some((a: string) => a.startsWith("Candidates come from the free-agent lists sorted over the last 7 days, last 30 days and season"))).toBe(true);
+    expect(out.waiver.assumptions.some((a: string) => a.startsWith("Candidates come from the free-agent lists sorted over the last 7 days, plus Yahoo's rank list over the last 30 days and season, merged"))).toBe(true);
     expect(out.waiver.pool.simulated).toBeGreaterThan(0);
     expect(out.waiver.best_use_of_adds.adds_left).toBe(2);
     const names = new Set(free.map(nm));
