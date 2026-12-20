@@ -1526,6 +1526,7 @@ var PER_CATEGORY = 15;
 var PER_TARGET = 20;
 var FALLBACK = 5;
 var POOL_CAP = 60;
+var WINDOW_RANK = 25;
 var SCREENED_POOL_CAP = 100;
 var OUT_TAGS = new Set(["OUT", "O", "INJ", "IL", "SUSP", "NA"]);
 var taggedOut = (injury) => OUT_TAGS.has((injury ?? "").trim().toUpperCase());
@@ -1546,10 +1547,12 @@ var nameKey = (n) => nameTokens(n).join(" ");
 var WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last30: "last 30 days", season: "season" };
 var WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 var isFallback = (by) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
-function blendPoolNote(windows) {
-  const w = windows.map((x) => WINDOW_LABEL[x] ?? x);
-  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
-  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+function blendPoolNote(windows, rankOnly = []) {
+  const label = (x) => WINDOW_LABEL[x] ?? x;
+  const join = (w) => w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
+  const only = new Set(rankOnly);
+  const full = windows.filter((x) => !only.has(x)).map(label), rank = windows.filter((x) => only.has(x)).map(label);
+  const from = windows.length === 0 ? "the free-agent lists sent" : rank.length && full.length ? `the free-agent lists sorted over the ${join(full)}, plus Yahoo's rank list over the ${join(rank)}` : rank.length ? `Yahoo's rank list over the ${join(rank)}` : `the free-agent lists sorted over the ${join(full)}${full.length === 1 ? "" : " (one list per window)"}`;
   return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
 }
 function parseTargets(targets, codes) {
@@ -1572,11 +1575,17 @@ function buildPool(lists, o) {
     const code = isFallback(l.by) ? undefined : categoryCode(l.by);
     return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
   });
+  const rankOnly = new Set(kinds.filter((k) => k.l.window && !k.l.asked).map((k) => k.l.window));
+  for (const k of kinds)
+    if (k.l.window && !k.l.asked && !(k.fallback && k.l.by === "yahoo_rank"))
+      rankOnly.delete(k.l.window);
+  if (rankOnly.size === new Set(kinds.filter((k) => k.l.window && !k.l.asked).map((k) => k.l.window)).size)
+    rankOnly.clear();
   const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
   const seen = new Map;
   let read = 0, pos = 0;
   order.forEach((k) => {
-    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
+    const take = k.target ? PER_TARGET : k.fallback ? k.l.by === "yahoo_rank" && k.l.window && rankOnly.has(k.l.window) ? WINDOW_RANK : FALLBACK : PER_CATEGORY;
     k.l.players.slice(0, take).forEach((c, i) => {
       read++;
       const key = nameKey(c.name ?? "");
@@ -1623,6 +1632,7 @@ function buildPool(lists, o) {
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered" : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  const rankOnlyWindows = windows.filter((w) => rankOnly.has(w));
   return { candidates, info: {
     sorts,
     read,
@@ -1633,6 +1643,7 @@ function buildPool(lists, o) {
     ...noGames.length ? { no_games: noGames } : {},
     simulated: candidates.length,
     ...windows.length ? { windows } : {},
+    ...rankOnlyWindows.length ? { rank_only_windows: rankOnlyWindows } : {},
     ranked_by: o.value ? "blended_value" : "list_rank"
   } };
 }
@@ -10585,7 +10596,7 @@ function waiverWith(input, snapshot, st, status, live, rosGuard) {
     ...poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {},
     ...doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {},
     names,
-    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
+    assumptions: [...spot ? openSpotWording(st.assumptions) : st.assumptions, ...extra, ...doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : [], ...poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [], poolInfo.rank_only_windows ?? [])] : [], ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...punted ? [puntNote(punted)] : [], ...each && w.punt?.length ? [EACH_PUNT_NOTE] : []]
   };
   if (live) {
     out.this_matchup_baseline = live.baseline;
@@ -11308,7 +11319,7 @@ async function analyzeYahooMatchup(a, d) {
 // src/yahoo/tools.ts
 import { fileURLToPath } from "node:url";
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/util.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/util.js
 var nameStartChar = ":A-Za-z_\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD";
 var nameChar = nameStartChar + "\\-.\\d\\u00B7\\u0300-\\u036F\\u203F-\\u2040";
 var nameRegexp = "[" + nameStartChar + "][" + nameChar + "]*";
@@ -11346,7 +11357,7 @@ var DANGEROUS_PROPERTY_NAMES = [
 ];
 var criticalProperties = ["__proto__", "constructor", "prototype"];
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/validator.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/validator.js
 var defaultOptions = {
   allowBooleanAttributes: false,
   unpairedTags: []
@@ -11699,7 +11710,7 @@ function getPositionFromMatch(match) {
   return match.startIndex + match[1].length;
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/@nodable/entities/src/entities.js
+// ../../fantasy-basketball-analyst/engine/node_modules/@nodable/entities/src/entities.js
 var CURRENCY = {
   cent: "¢",
   pound: "£",
@@ -11747,7 +11758,7 @@ var COMMON_HTML = {
   frac34: "¾"
 };
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/@nodable/entities/src/EntityDecoder.js
+// ../../fantasy-basketball-analyst/engine/node_modules/@nodable/entities/src/EntityDecoder.js
 var ENTITY_ACTION = Object.freeze({
   ALLOW: "allow",
   BLOCK: "block",
@@ -12037,7 +12048,7 @@ class EntityDecoder {
     return this._applyNCRAction(effective, token, cp);
   }
 }
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/OptionsBuilder.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/OptionsBuilder.js
 var defaultOnDangerousProperty = (name) => {
   if (DANGEROUS_PROPERTY_NAMES.includes(name)) {
     return "__" + name;
@@ -12160,7 +12171,7 @@ var buildOptions = function(options) {
   return built;
 };
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/xmlNode.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/xmlNode.js
 var METADATA_SYMBOL;
 if (typeof Symbol !== "function") {
   METADATA_SYMBOL = "@@xmlMetadata";
@@ -12205,7 +12216,7 @@ class XmlNode {
   }
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/xml-naming/src/index.js
+// ../../fantasy-basketball-analyst/engine/node_modules/xml-naming/src/index.js
 var nameStartChar10 = ":A-Za-z_" + "À-ÖØ-öø-˿" + "Ͱ-ͽ" + "Ϳ-҆҈-῿" + "‌-‍" + "⁰-↏" + "Ⰰ-⿯" + "、-퟿" + "豈-﷏" + "ﷰ-�";
 var nameChar10 = nameStartChar10 + "\\-\\.\\d" + "·" + "̀-ͯ" + "‿-⁀";
 var nameStartChar11 = ":A-Za-z_" + "À-˿" + "Ͱ-ͽ" + "Ϳ-҆҈-῿" + "‌-‍" + "⁰-↏" + "Ⰰ-⿯" + "、-퟿" + "豈-﷏" + "ﷰ-�" + "\uD800\uDC00-\uDB7F\uDFFF";
@@ -12235,7 +12246,7 @@ var getRegexes = (xmlVersion = "1.0", asciiOnly = false) => {
 };
 var qName = (str, { xmlVersion = "1.0", asciiOnly = false } = {}) => typeof str === "string" && getRegexes(xmlVersion, asciiOnly).qName.test(str);
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/DocTypeReader.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/DocTypeReader.js
 class DocTypeReader {
   constructor(options, xmlVersion) {
     this.suppressValidationErr = !options;
@@ -12528,7 +12539,7 @@ function validateEntityName2(name, xmlVersion) {
     throw new Error(`Invalid entity name ${name}`);
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/anynum/digitTable.js
+// ../../fantasy-basketball-analyst/engine/node_modules/anynum/digitTable.js
 var SCRIPT_ZEROS = [
   48,
   1632,
@@ -12610,7 +12621,7 @@ for (const zero of SCRIPT_ZEROS) {
   }
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/anynum/anynum.js
+// ../../fantasy-basketball-analyst/engine/node_modules/anynum/anynum.js
 var CHAR_0 = 48;
 var CHAR_9 = 57;
 var CHAR_MINUS = 45;
@@ -12693,7 +12704,7 @@ function anynum(str) {
 }
 var anynum_default = anynum;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/strnum/strnum.js
+// ../../fantasy-basketball-analyst/engine/node_modules/strnum/strnum.js
 var hexRegex = /^[-+]?0x[a-fA-F0-9]+$/;
 var binRegex = /^0b[01]+$/;
 var octRegex = /^0o[0-7]+$/;
@@ -12848,7 +12859,7 @@ function handleInfinity(str, num, options) {
   }
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/ignoreAttributes.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/ignoreAttributes.js
 function getIgnoreAttributesFn(ignoreAttributes) {
   if (typeof ignoreAttributes === "function") {
     return ignoreAttributes;
@@ -12868,7 +12879,7 @@ function getIgnoreAttributesFn(ignoreAttributes) {
   return () => false;
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/Expression.js
+// ../../fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/Expression.js
 class Expression {
   constructor(pattern, options = {}, data) {
     this.pattern = pattern;
@@ -12993,7 +13004,7 @@ class Expression {
   }
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/ExpressionSet.js
+// ../../fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/ExpressionSet.js
 class ExpressionSet {
   constructor() {
     this._byDepthAndTag = new Map;
@@ -13091,7 +13102,7 @@ class ExpressionSet {
   }
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/Matcher.js
+// ../../fantasy-basketball-analyst/engine/node_modules/path-expression-matcher/src/Matcher.js
 class MatcherView {
   constructor(matcher) {
     this._matcher = matcher;
@@ -13413,7 +13424,7 @@ class Matcher {
   }
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/html.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/html.js
 var HTML_PATTERNS = [
   {
     id: "html-script-open",
@@ -13502,7 +13513,7 @@ var HTML_PATTERNS = [
   }
 ];
 var html_default = HTML_PATTERNS;
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/xml.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/xml.js
 var XML_PATTERNS = [
   {
     id: "xml-cdata-injection",
@@ -13566,7 +13577,7 @@ var XML_PATTERNS = [
   }
 ];
 var xml_default = XML_PATTERNS;
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/svg.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/svg.js
 var SVG_PATTERNS = [
   {
     id: "svg-script-element",
@@ -13636,7 +13647,7 @@ var SVG_PATTERNS = [
 ];
 var svg_default = SVG_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/sql.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/sql.js
 var SQL_PATTERNS = [
   {
     id: "sql-block-comment-open",
@@ -13716,7 +13727,7 @@ var SQL_PATTERNS = [
 ];
 var sql_default = SQL_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/shell.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/shell.js
 var SHELL_PATTERNS = [
   {
     id: "shell-path-traversal-unix",
@@ -13811,7 +13822,7 @@ var SHELL_PATTERNS = [
 ];
 var shell_default = SHELL_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/redos.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/redos.js
 var REDOS_PATTERNS = [
   {
     id: "redos-nested-quantifier-plus",
@@ -13856,7 +13867,7 @@ var REDOS_PATTERNS = [
 ];
 var redos_default = REDOS_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/nosql.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/nosql.js
 var sep = `["'\\s]*:`;
 var NOSQL_PATTERNS = [
   {
@@ -13942,7 +13953,7 @@ var NOSQL_PATTERNS = [
 ];
 var nosql_default = NOSQL_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/log.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/log.js
 var LOG_PATTERNS = [
   {
     id: "log-crlf-injection",
@@ -14007,7 +14018,7 @@ var LOG_PATTERNS = [
 ];
 var log_default = LOG_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/sql-strict.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/contexts/sql-strict.js
 var SQL_STRICT_EXTRA = [
   {
     id: "sql-line-comment",
@@ -14028,7 +14039,7 @@ var SQL_STRICT_EXTRA = [
 var SQL_STRICT_PATTERNS = [...sql_default, ...SQL_STRICT_EXTRA];
 var sql_strict_default = SQL_STRICT_PATTERNS;
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/util/decode-entities.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/util/decode-entities.js
 var NAMED = Object.freeze({
   colon: ":",
   Tab: "\t",
@@ -14050,7 +14061,7 @@ function decodeEntities(input) {
   });
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/index.js
+// ../../fantasy-basketball-analyst/engine/node_modules/is-unsafe/src/index.js
 html_default.label = "HTML";
 xml_default.label = "XML";
 svg_default.label = "SVG";
@@ -14133,7 +14144,7 @@ function isUnsafe(value, context) {
   return false;
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/OrderedObjParser.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/OrderedObjParser.js
 function extractRawAttributes(prefixedAttrs, options) {
   if (!prefixedAttrs)
     return {};
@@ -14787,7 +14798,7 @@ function sanitizeName(name, options) {
   return name;
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/node2json.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/node2json.js
 var METADATA_SYMBOL2 = XmlNode.getMetaDataSymbol();
 function stripAttributePrefix(attrs, prefix) {
   if (!attrs || typeof attrs !== "object")
@@ -14905,7 +14916,7 @@ function isLeafTag(obj, options) {
   return false;
 }
 
-// ../../../home/claude/fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/XMLParser.js
+// ../../fantasy-basketball-analyst/engine/node_modules/fast-xml-parser/src/xmlparser/XMLParser.js
 class XMLParser {
   constructor(options) {
     this.externalEntities = {};
@@ -15280,6 +15291,7 @@ function readStatus() {
 
 // src/yahoo/waiver-run.ts
 var BLEND_WINDOWS = ["last7", "last30", "season"];
+var RANK_ONLY_WINDOWS = ["last30", "season"];
 var MAX_CONSIDER = 5;
 var POINTS_SORTS = 3;
 var MAX_CATEGORY_SORTS = 8;
@@ -15400,8 +15412,14 @@ async function analyzeYahooWaiver(a, d) {
     read = { today, matchup: false };
   }
   const sorts = sortsFor(league, open, a.targets ?? []);
+  const freeAgents = async () => {
+    if (a.window)
+      return reads.freeAgents(a.league_key, sorts, windows);
+    const [full, rank] = await Promise.all([reads.freeAgents(a.league_key, sorts, ["last7"]), reads.freeAgents(a.league_key, ["yahoo_rank"], [...RANK_ONLY_WINDOWS])]);
+    return { lists: [...full.lists, ...rank.lists], notes: [...new Set([...full.notes, ...rank.notes])] };
+  };
   const [fa, asked, mates] = await Promise.all([
-    reads.freeAgents(a.league_key, sorts, windows),
+    freeAgents(),
     considered(d, a.league_key, a.consider ?? [], notes),
     roto ? Promise.resolve(undefined) : reads.allRosters(a.league_key).catch(() => {
       return;

@@ -2269,7 +2269,7 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     players_basis: playersBasis([input.roster, candList], snapshot, st.estimated),
     ...(poolInfo ? { pool: { ...poolInfo, simulated: cands.length } } : {}),
     ...(doubtfulSkipped.length ? { doubtful_skipped: doubtfulSkipped } : {}),
-    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...(poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [])] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
+    names, assumptions: [...(spot ? openSpotWording(st.assumptions) : st.assumptions), ...extra, ...(doubtfulSkipped.length ? [doubtfulSkipNote(doubtfulSkipped)] : []), ...(poolInfo?.ranked_by === "blended_value" ? [blendPoolNote(poolInfo.windows ?? [], poolInfo.rank_only_windows ?? [])] : []), ...avail.notes, "Moves are ranked by the total change in your weekly win chance, so an add into an open spot can rank above a swap. A player who would not enter your lineup, or who adds nothing beyond removing the drop, is listed as not ranked.", ...(punted ? [puntNote(punted)] : []), ...(each && w.punt?.length ? [EACH_PUNT_NOTE] : [])],
   };
   if (live) {
     // Issue #68: this matchup's number for each listed move, from the live streaming model; never blended with the horizon's.

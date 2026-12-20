@@ -19,6 +19,12 @@ import { nameTokens, resolvePlayer } from "./snapshot";
  */
 export const PER_CATEGORY = 15, PER_TARGET = 20, FALLBACK = 5, POOL_CAP = 60;
 /**
+ * Issue #246 (live, Dec 20): reading every category over three windows took 24 to 27 Yahoo lists and doubled the read time, so
+ * the 30-day and season windows are read with Yahoo's rank list alone. A rank list that is the only list of its window stands in
+ * for the whole window, so it gives all of its players (Yahoo sends 25), not the fallback share.
+ */
+export const WINDOW_RANK = 25;
+/**
  * Issue #187: the cap when every candidate is screened on a short run first (`waiver.screen_to`). Live check (Dec 18, 6 leagues):
  * the cap of 60 cut 15 to 23 players per league, and in 5 of the 6 one of them ranked among the top 8 moves (as high as #3) once
  * the cap was 100. Screening them cost about 1 to 2 seconds; no league's pool reached 100 (largest 83).
@@ -56,6 +62,8 @@ export interface PoolInfo {
   simulated: number;
   /** Issue #214: the windows the lists were read over, in order, and how the merged pool was ordered. */
   windows?: string[];
+  /** Issue #246: the windows read with Yahoo's rank list alone (no category lists), in order. */
+  rank_only_windows?: string[];
   ranked_by?: "blended_value" | "list_rank";
 }
 
@@ -82,11 +90,16 @@ export const WINDOW_LABEL = { last7: "last 7 days", last15: "last 15 days", last
 const WINDOW_ORDER = ["last7", "last15", "last30", "season"];
 const isFallback = (by: string) => /^(pct|percent|%)[ _-]?(rostered|owned)?$|rostered|owned/i.test(by.trim());
 
-/** Issue #214: one line for the assumptions on how the waiver pool was chosen. */
-export function blendPoolNote(windows: string[]): string {
-  const w = windows.map((x) => WINDOW_LABEL[x as keyof typeof WINDOW_LABEL] ?? x);
-  const list = w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
-  const from = w.length === 0 ? "the free-agent lists sent" : `the free-agent lists sorted over the ${list}${w.length === 1 ? "" : " (one list per window)"}`;
+/** Issue #214: one line for the assumptions on how the waiver pool was chosen. `rankOnly`: windows read with Yahoo's rank alone (#246). */
+export function blendPoolNote(windows: string[], rankOnly: string[] = []): string {
+  const label = (x: string) => WINDOW_LABEL[x as keyof typeof WINDOW_LABEL] ?? x;
+  const join = (w: string[]) => (w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`);
+  const only = new Set(rankOnly);
+  const full = windows.filter((x) => !only.has(x)).map(label), rank = windows.filter((x) => only.has(x)).map(label);
+  const from = windows.length === 0 ? "the free-agent lists sent"
+    : rank.length && full.length ? `the free-agent lists sorted over the ${join(full)}, plus Yahoo's rank list over the ${join(rank)}`
+    : rank.length ? `Yahoo's rank list over the ${join(rank)}`
+    : `the free-agent lists sorted over the ${join(full)}${full.length === 1 ? "" : " (one list per window)"}`;
   return `Candidates come from ${from}, merged and ordered by each player's blended value (last 7 days, last 14, last 30, this season, last season and two seasons ago, the same weights as every player value), so one hot week does not decide who is checked.`;
 }
 
@@ -115,12 +128,17 @@ export function buildPool(lists: CandidateList[], o: {
     const code = isFallback(l.by) ? undefined : categoryCode(l.by);
     return { l, code, target: code !== undefined && targets.has(code), fallback: code === undefined };
   });
+  // Issue #246: a window whose only list is Yahoo's rank list.
+  const rankOnly = new Set<string>(kinds.filter((k) => k.l.window && !k.l.asked).map((k) => k.l.window!));
+  for (const k of kinds) if (k.l.window && !k.l.asked && !(k.fallback && k.l.by === "yahoo_rank")) rankOnly.delete(k.l.window);
+  // Only beside a window read by every sort: lists read over one window alone keep the old shares.
+  if (rankOnly.size === new Set(kinds.filter((k) => k.l.window && !k.l.asked).map((k) => k.l.window)).size) rankOnly.clear();
   // Target lists first, then the other categories, then the fallback; each truncated to its share.
   const order = [...kinds.filter((k) => k.target), ...kinds.filter((k) => !k.target && !k.fallback), ...kinds.filter((k) => k.fallback)];
   const seen = new Map<string, { c: PoolCandidate; round: number; pos: number }>();
   let read = 0, pos = 0;
   order.forEach((k) => {
-    const take = k.target ? PER_TARGET : k.fallback ? FALLBACK : PER_CATEGORY;
+    const take = k.target ? PER_TARGET : k.fallback ? (k.l.by === "yahoo_rank" && k.l.window && rankOnly.has(k.l.window) ? WINDOW_RANK : FALLBACK) : PER_CATEGORY;
     k.l.players.slice(0, take).forEach((c, i) => {
       read++;
       const key = nameKey(c.name ?? "");
@@ -151,8 +169,9 @@ export function buildPool(lists: CandidateList[], o: {
   const candidates = kept.slice(0, cap).map((x) => x.c);
   const sorts = order.map((k) => `${k.l.asked ? "asked by name" : k.fallback ? (k.l.by === "yahoo_rank" ? "Yahoo rank" : "percent rostered") : k.code ?? k.l.by}${k.l.window ? ` (${WINDOW_LABEL[k.l.window] ?? k.l.window})` : ""}`);
   const windows = WINDOW_ORDER.filter((w) => lists.some((l) => l.window === w));
+  const rankOnlyWindows = windows.filter((w) => rankOnly.has(w));
   return { candidates, info: { sorts, read, unique: seen.size, ...(targets.size ? { targets: [...targets] } : {}), dropped, ...(doubtful.length ? { doubtful } : {}), ...(noGames.length ? { no_games: noGames } : {}), simulated: candidates.length,
-    ...(windows.length ? { windows } : {}), ranked_by: o.value ? "blended_value" : "list_rank" } };
+    ...(windows.length ? { windows } : {}), ...(rankOnlyWindows.length ? { rank_only_windows: rankOnlyWindows } : {}), ranked_by: o.value ? "blended_value" : "list_rank" } };
 }
 
 // ---- what the user says about availability (issue #47) ----------------------------------------------------------------

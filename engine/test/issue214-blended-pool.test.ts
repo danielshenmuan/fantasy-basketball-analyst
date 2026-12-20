@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { blendPoolNote, buildPool, type CandidateList } from "../src/pool";
+import { blendPoolNote, buildPool, FALLBACK, WINDOW_RANK, type CandidateList } from "../src/pool";
 
 /**
  * Issue #214 (Daniel's decision, Dec 18): waiver candidates are chosen from a blend of season, 30, 14 and 7-day stats, not from
@@ -38,5 +38,37 @@ describe("issue #214: the pool is ordered by blended value", () => {
     expect(blendPoolNote(["last30"])).toContain("sorted over the last 30 days, merged");
     expect(blendPoolNote([])).toContain("Candidates come from the free-agent lists sent, merged");
     expect(blendPoolNote(["last7"])).toContain("last 7 days, last 14, last 30, this season, last season and two seasons ago");
+  });
+});
+
+describe("issue #246: the 30-day and season windows are read with Yahoo's rank list alone", () => {
+  const names = (pre: string, n: number) => Array.from({ length: n }, (_, i) => P(`${pre} ${i + 1}`));
+  const fast: CandidateList[] = [
+    { by: "PTS", window: "last7", players: names("Week", 25) },
+    { by: "yahoo_rank", window: "last7", players: names("WeekRank", 25) },
+    { by: "yahoo_rank", window: "last30", players: names("Month", 25) },
+    { by: "yahoo_rank", window: "season", players: names("Season", 25) },
+  ];
+  test("a rank list that is its window's only list gives all its players; the 7-day rank list keeps the fallback share", () => {
+    const { info, candidates } = buildPool(fast, { value: () => 1, cap: 500 });
+    expect(info.read).toBe(15 + FALLBACK + WINDOW_RANK * 2);
+    expect(candidates.filter((c) => c.name.startsWith("Month ")).length).toBe(WINDOW_RANK);
+    expect(candidates.filter((c) => c.name.startsWith("Season ")).length).toBe(WINDOW_RANK);
+    expect(candidates.filter((c) => c.name.startsWith("WeekRank ")).length).toBe(FALLBACK);
+    expect(info.windows).toEqual(["last7", "last30", "season"]);
+    expect(info.rank_only_windows).toEqual(["last30", "season"]);
+  });
+  test("lists read over one window alone are unchanged: the rank list keeps the fallback share", () => {
+    const one: CandidateList[] = [{ by: "yahoo_rank", window: "last30", players: names("Month", 25) }];
+    const { info } = buildPool(one, { value: () => 1 });
+    expect(info.read).toBe(FALLBACK);
+    expect(info.rank_only_windows).toBeUndefined();
+  });
+  test("every sort over every window (the old read) marks no window rank-only", () => {
+    expect(buildPool(lists, { value: (c) => value[c.name] }).info.rank_only_windows).toBeUndefined();
+  });
+  test("the note says which windows were read by Yahoo's rank alone", () => {
+    expect(blendPoolNote(["last7", "last30", "season"], ["last30", "season"])).toContain("Candidates come from the free-agent lists sorted over the last 7 days, plus Yahoo's rank list over the last 30 days and season, merged");
+    expect(blendPoolNote(["last7", "last30", "season"], [])).toContain("sorted over the last 7 days, last 30 days and season (one list per window)");
   });
 });
