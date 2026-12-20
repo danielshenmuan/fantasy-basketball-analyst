@@ -10384,14 +10384,49 @@ var same = (a, b) => {
     return false;
   }
 };
+var STATUS_MAX_AGE_HOURS = 36;
+function withStatusTable(snapshot, doc, now = new Date) {
+  if (!doc || doc.source !== "espn" || !Array.isArray(doc.players) || !doc.players.length || typeof doc.as_of !== "string")
+    return snapshot;
+  const asOf = Date.parse(doc.as_of);
+  if (!Number.isFinite(asOf) || asOf > now.getTime() + 5 * 60000 || now.getTime() - asOf > STATUS_MAX_AGE_HOURS * 3600000)
+    return snapshot;
+  const current = snapshot.injuries?.fetched_at ? Date.parse(snapshot.injuries.fetched_at) : NaN;
+  if (Number.isFinite(current) && current >= asOf)
+    return snapshot;
+  const players = doc.players.filter((p) => p && typeof p.name === "string" && p.name && p.status !== "HEALTHY").map((p) => ({
+    name: p.name,
+    team: p.team ?? null,
+    espn_id: p.espn_id != null ? String(p.espn_id) : null,
+    status: p.status_raw ?? null,
+    fantasy_status: p.fantasy_status ?? null,
+    return_date: p.return_date ?? null,
+    body_part: p.body_part ?? null,
+    reported: p.reported_at ?? null
+  }));
+  return { ...snapshot, injuries: { source: "espn", fetched_at: doc.as_of, players } };
+}
+var statusUrlFor = (src) => src.startsWith("https://") && src.endsWith("/snapshot.json") ? src.slice(0, -"snapshot.json".length) + "player_status.json" : null;
+async function fetchStatus(url) {
+  if (!url)
+    return null;
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
 async function loadSnapshot(src, bundledPath) {
   if (!src.startsWith("https://"))
     return { snapshot: JSON.parse(readFileSync(src, "utf8")), bundled: same(src, bundledPath) };
+  const status = fetchStatus(statusUrlFor(src));
   try {
     const r = await fetch(src, { signal: AbortSignal.timeout(20000) });
     if (!r.ok)
       throw new Error(`could not download the snapshot (HTTP ${r.status})`);
-    return { snapshot: await r.json(), bundled: false };
+    const snapshot = await r.json();
+    return { snapshot: withStatusTable(snapshot, await status), bundled: false };
   } catch (e) {
     let local;
     try {
