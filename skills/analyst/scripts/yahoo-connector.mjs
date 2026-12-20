@@ -8218,6 +8218,87 @@ function espnReturnLine(used, snapshot) {
   const list = used.map((u) => `${u.name} ${shortDate(u.return_date)}`).join(", ");
   return `ESPN return date used for ${list} (Yahoo gives no return date; ESPN injury report${asOf ? ` as of ${shortDate(asOf)}` : ""}).`;
 }
+function espnTag(e) {
+  const f = (e.fantasy_status ?? "").trim().toUpperCase();
+  if (f)
+    return f;
+  const s = (e.status ?? "").trim().toLowerCase();
+  if (!s)
+    return null;
+  if (/season/.test(s))
+    return "OFS";
+  if (s === "out")
+    return "OUT";
+  if (s === "doubtful")
+    return "D";
+  if (s === "questionable")
+    return "Q";
+  if (s === "probable")
+    return "P";
+  if (/day.?to.?day/.test(s))
+    return "DTD";
+  if (/suspen/.test(s))
+    return "SUSP";
+  return null;
+}
+var SKIP_KEYS = new Set(["scenarios", "availability", "league"]);
+function withEspnStatuses(input, snapshot, asOf) {
+  if (input.host_status)
+    return { input, used: [] };
+  const feed = snapshot.injuries?.players;
+  if (!feed?.length)
+    return { input, used: [] };
+  const byId = new Map;
+  for (const e of feed) {
+    const tag = espnTag(e);
+    if (!tag)
+      continue;
+    let h = resolvePlayer(e.team ? `${e.name} ${e.team}` : e.name, snapshot.players);
+    if (h.status !== "matched")
+      h = resolvePlayer(e.name, snapshot.players);
+    if (h.status !== "matched")
+      continue;
+    const date = e.return_date && /^\d{4}-\d{2}-\d{2}$/.test(e.return_date) && e.return_date > asOf ? e.return_date : undefined;
+    byId.set(h.player.id, { tag, ...date ? { date } : {} });
+  }
+  if (!byId.size)
+    return { input, used: [] };
+  const used = new Map;
+  const copy = structuredClone(input);
+  const visit = (x) => {
+    if (Array.isArray(x)) {
+      for (const v of x)
+        visit(v);
+      return;
+    }
+    if (!x || typeof x !== "object")
+      return;
+    const o = x;
+    if (typeof o.name === "string" && o.injury === undefined && o.status !== "IL" && o.return_date === undefined && o.plays === undefined) {
+      const h = resolvePlayer(o.name, snapshot.players);
+      const st = h.status === "matched" ? byId.get(h.player.id) : undefined;
+      if (st) {
+        o.injury = st.tag;
+        if (st.date)
+          o.return_date = st.date;
+        used.set(o.name.toLowerCase(), { name: o.name, injury: st.tag, ...st.date ? { return_date: st.date } : {} });
+      }
+    }
+    for (const [k, v] of Object.entries(o))
+      if (v && typeof v === "object" && !SKIP_KEYS.has(k))
+        visit(v);
+  };
+  visit(copy);
+  return { input: copy, used: [...used.values()] };
+}
+var TAG_WORDS = { OUT: "out", O: "out", OFS: "out for the season", D: "doubtful", Q: "questionable", P: "probable", GTD: "game-time decision", DTD: "day-to-day", SUSP: "suspended" };
+function espnStatusLine(used, snapshot) {
+  if (!used.length)
+    return;
+  const asOf = snapshot.injuries?.fetched_at?.slice(0, 10);
+  const list = used.map((u) => `${u.name} (${TAG_WORDS[u.injury] ?? u.injury}${u.return_date ? `, ESPN return date ${shortDate(u.return_date)}` : ""})`).join(", ");
+  return `ESPN injury status used for ${list}: no status came with ${used.length === 1 ? "this player" : "these players"} from the league (ESPN injury report${asOf ? ` as of ${shortDate(asOf)}` : ""}).`;
+}
 
 // src/card-standings.ts
 function buildRotoStandingsCard(o) {
@@ -9046,9 +9127,10 @@ function analyzeLeague(inputIn, snapshotIn) {
     return draftHelp(inputIn, snapshotIn);
   const normalized = leagueEnd(normalizeMoves(inputIn));
   check(normalized);
-  const espn = withEspnReturnDates(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const espnSt = withEspnStatuses(normalized, snapshotIn, asOfOf(normalized, snapshotIn));
+  const espn = withEspnReturnDates(espnSt.input, snapshotIn, asOfOf(normalized, snapshotIn));
   const input = espn.input;
-  const espnLine = espnReturnLine(espn.used, snapshotIn);
+  const espnLine = [espnStatusLine(espnSt.used, snapshotIn), espnReturnLine(espn.used, snapshotIn)].filter(Boolean).join(" ") || undefined;
   if (input.league.format === "roto") {
     const r = analyzeRoto(input, snapshotIn);
     if (espnLine)
@@ -9081,7 +9163,10 @@ function analyzeLeague(inputIn, snapshotIn) {
     out.outlook = outlookFor(input, snapshot);
   if (espnLine) {
     out.assumptions.unshift(espnLine);
-    out.espn_return_dates = espn.used;
+    if (espn.used.length)
+      out.espn_return_dates = espn.used;
+    if (espnSt.used.length)
+      out.espn_statuses = espnSt.used;
     if (out.matchup) {
       out.matchup.assumptions.unshift(espnLine);
       const dates = new Map(espn.used.map((u) => [u.name.toLowerCase(), u.return_date]));
@@ -10956,7 +11041,7 @@ function refOf2(p) {
 }
 function runEngine(request, snapshot) {
   try {
-    return analyzeLeague(request, snapshot);
+    return analyzeLeague({ ...request, host_status: true }, snapshot);
   } catch (e) {
     throw new AnalysisError(e instanceof Error ? e.message : String(e));
   }
