@@ -47,7 +47,7 @@ describe("custom stats: gap, best pickups, out of reach", () => {
     };
     expect(classifyWith({ ...o, sharePlayed: DECIDED_MIN_SHARE_PLAYED - 0.01 }, ops)[0]!.status).toBe("in_play");
     expect(classifyWith({ ...o, sharePlayed: DECIDED_MIN_SHARE_PLAYED }, ops)[0]).toMatchObject({ status: "decided", reason: "reach_test", gap: -20 });
-    expect(classifyWith({ ...o, sharePlayed: 0.9 }, anyStatusOps(new Set(["OREB"])))[0]).toEqual({ category: "OREB", win_pct: 0, gap: -20, status: "in_play" });
+    expect(classifyWith({ ...o, sharePlayed: 0.9 }, anyStatusOps(new Set(["OREB"])))[0]).toEqual({ category: "OREB", win_pct: 0, gap: -20, status: "in_play", projected: { you: 40, opponent: 60 } });
   });
   test("a pick's expected totals in a custom stat", () => {
     const a = { pts: 10, reb: 8, ast: 4, stl: 1, blk: 1, fg3m: 2, fg3a: 5, fg_pct: 0.5, ft_pct: 0.8, fga: 8, fta: 2, turnovers: 2, oreb: 2, dreb: 6, dd_rate: 0.25, gp: 10, min: 30 } as never;

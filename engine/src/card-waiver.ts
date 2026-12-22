@@ -4,6 +4,10 @@ import { roleText, statusHtml } from "./card-picks";
 import type { WaiverOutput } from "./analyze";
 import { decidedLines, liveGaps, type CategoryStatus, type DecidedLine } from "./catstatus";
 import type { RoleChange } from "./recent";
+import type { ForecastLabel } from "./forecast";
+
+/** ANA-273: the forecast buckets in words. */
+export const FORECAST_TEXT: Record<ForecastLabel, string> = { won: "Won", lost: "Lost", likely_win: "Strong hold", close: "Up in the air", likely_loss: "Likely loss" };
 
 /**
  * The waiver card: exactly the numbers the inline visual shows, all taken from the waiver output (nothing recomputed). A ranked
@@ -69,7 +73,22 @@ export interface WaiverCard {
     /** Issue #216: punted categories this move makes winnable this week (up 2 points or more). */
     punt_helps?: string[];
     this_matchup?: { delta: number; games: number; /** Issue #219: his games placed in a counted slot, and the days he sits because the lineup is full. */ counted: number; full_days: string[] };
+    /** ANA-274, live waiver: when to make the move ("Do after tonight's games"). */
+    when?: string;
+    /** ANA-274: the dropped player's games left this week, and what dropping him today instead costs (games given up, the change). */
+    drop_games?: number;
+    if_today?: { games_lost: number; delta: number };
+    /** ANA-273: the drop the weeks after this matchup would use instead (the row's drop is this week's best). */
+    horizon_drop?: string | null;
+    /** ANA-273: categories this move lowers this week by 2 points or more (its price). */
+    costs?: string[];
   }[];
+  /** ANA-273, live waiver in category leagues: each category's forecast this matchup and its streaming priority, in league order. */
+  forecast?: { category: string; forecast: string; priority: "high" | "medium" | "low"; win_pct: number }[];
+  /** ANA-273: more categories to flip to win most of them. */
+  flips_needed?: number;
+  /** ANA-273, live waiver: the first move and the follow-ups, with the result after each step. */
+  plan?: { steps: { add: string; drop: string | null; when: string; after: number; delta: number }[]; before: number; after: number; two_spots?: { after: number; adds_used: number } };
   /** Issues #216-#218: the live waiver: rows are this week's matchup; `later` covers `later_label` ("next week"). */
   live?: true;
   later_label?: string;
@@ -204,6 +223,12 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     ...(m.add_basis?.role_change ? { role_change: m.add_basis.role_change } : {}),
     ...(m.risk ? { risk: m.risk } : {}),
     ...(live && m.this_matchup ? { this_matchup: { delta: tmDelta(m.this_matchup), games: m.this_matchup.games, counted: m.this_matchup.counted_games, full_days: m.this_matchup.full_days } } : {}),
+    ...(live && m.this_matchup?.timing ? { when: m.this_matchup.timing.text } : {}),
+    ...(live && m.this_matchup?.drop_games_left ? { drop_games: m.this_matchup.drop_games_left.length } : {}),
+    ...(live && m.this_matchup?.timing?.if_today && m.this_matchup.timing.games_kept > 0
+      ? { if_today: { games_lost: m.this_matchup.timing.games_kept, delta: each ? m.this_matchup.timing.if_today.delta_categories ?? 0 : m.this_matchup.timing.if_today.delta_points } } : {}),
+    ...(live && m.horizon_drop !== undefined ? { horizon_drop: m.horizon_drop } : {}),
+    ...(live && m.trade_offs?.costs.length ? { costs: m.trade_offs.costs } : {}),
   })).map((r, i) => {
     // Issues #216-#218, live waiver: the row is this week's matchup. Its number is this week's change, its categories this week's win
     // chances before → after, and the weeks after this matchup move to one labelled line (`later`).
@@ -254,7 +279,19 @@ export function buildWaiverCard(o: WaiverOutput, c: WaiverCardContext): WaiverCa
     ...(decided.length ? { decided } : {}), ...(gaps.length ? { live_gaps: gaps } : {}),
     ...(noAdds ? { none: NO_ADDS_LEFT } : rows.length === 0 ? { none: `No pickup raises your ${each ? "expected categories won" : "win chance"} ${live ? "this week" : horizon === "this week" || horizon === "this matchup period" ? horizon : `over the ${horizon}`}.` } : {}),
     ...(live ? { live: true as const, later_label: horizon } : {}), ...(c.points ? { points: true as const } : {}),
+    ...(live && o.forecast ? { forecast: o.forecast.categories.map((x) => ({ category: x.category, forecast: FORECAST_TEXT[x.forecast], priority: x.priority, win_pct: x.win_pct })), flips_needed: o.forecast.flips_needed } : {}),
+    ...(live && o.streaming_plan && !noAdds ? { plan: planCard(o.streaming_plan, each) } : {}),
     notes,
+  };
+}
+
+/** ANA-273: the streaming plan for the card, in expected categories won (each-category) or week win chance. */
+function planCard(p: NonNullable<WaiverOutput["streaming_plan"]>, each: boolean): NonNullable<WaiverCard["plan"]> {
+  const v = (x: { week_win_pct: number; expected_categories?: number }) => (each ? x.expected_categories ?? 0 : x.week_win_pct);
+  return {
+    steps: p.steps.map((x) => ({ add: x.add, drop: x.drop, when: x.when, after: v(x), delta: each ? x.delta_categories ?? 0 : x.delta_points })),
+    before: v(p.before), after: v(p.after),
+    ...(p.two_spots ? { two_spots: { after: v(p.two_spots), adds_used: p.two_spots.adds_used } } : {}),
   };
 }
 
@@ -275,6 +312,13 @@ const WAIVER_CSS = `
 .fa-card .fa-wline{font-size:12px;color:var(--fa-muted);margin-top:10px}
 .fa-card .fa-wforce{font-size:14px;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--fa-loss);border-radius:8px}
 .fa-card .fa-wforce b{font-weight:500}
+.fa-card .fa-wfc{width:100%;border-collapse:collapse;font-size:13px;margin:4px 0 8px}
+.fa-card .fa-wfc th{text-align:left;font-weight:500;color:var(--fa-muted);font-size:12px;padding:4px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wfc td{padding:4px 0;border-bottom:1px solid var(--fa-line)}
+.fa-card .fa-wfc small{color:var(--fa-muted)}
+.fa-card .fa-p-high{color:var(--fa-win);font-weight:500}
+.fa-card .fa-wplan{font-size:13px;margin:4px 0 0 18px;padding:0}
+.fa-card .fa-wplan small{color:var(--fa-muted);margin:0 6px}
 `;
 
 const STATUS_CSS = `
@@ -293,6 +337,7 @@ function renderLive(card: WaiverCard, head: string): string {
   const level = (x: number) => (cats ? `${x.toFixed(2)} expected categories won` : `${x}% chance to win the week`);
   let html = head + `<div class="fa-sub"><span>This week${b.opponent ? ` vs ${esc(b.opponent)}` : ""}: <b>${esc(level(b.this_matchup ?? 0))}</b>` +
     (b.this_matchup_after !== undefined ? ` → <b>${esc(cats ? b.this_matchup_after.toFixed(2) : `${b.this_matchup_after}%`)}</b> with the top move` : "") + `</span></div>`;
+  if (card.forecast?.length) html += forecastHtml(card.forecast, card.flips_needed);
   if (card.none) html += `<div class="fa-wnone">${esc(card.none)}</div>`;
   else {
     const scale = Math.max(...card.rows.map((r) => Math.abs(r.delta_points)), cats ? 0.01 : 1);
@@ -301,6 +346,10 @@ function renderLive(card: WaiverCard, head: string): string {
       const meta: string[] = [];
       if (r.this_week_categories?.length) meta.push(`<span>${r.this_week_categories.map((c) => `${esc(c.name)} <b class="${dir(c.after - c.before)}">${c.before}% → ${c.after}%</b>`).join(", ")} <small>chance to win</small></span>`);
       if (r.this_matchup) meta.push(`<span>${tmGames(r.this_matchup)}</span>`);
+      if (r.when && r.drop !== null) meta.push(`<span><b>${esc(r.when)}</b>${r.drop_games !== undefined ? ` (${esc(r.drop)} has ${r.drop_games} game${r.drop_games === 1 ? "" : "s"} left)` : ""}</span>`);
+      if (r.if_today) meta.push(`<span>Dropping ${esc(r.drop ?? "")} today gives up ${r.if_today.games_lost} game${r.if_today.games_lost === 1 ? "" : "s"}: <b class="${dir(r.if_today.delta)}">${esc(unitOf(r.if_today.delta))}</b></span>`);
+      if (r.costs?.length) meta.push(`<span>Costs ${esc(r.costs.join(", "))}</span>`);
+      if (r.horizon_drop !== undefined) meta.push(`<span>For later weeks the weaker drop is ${r.horizon_drop === null ? "an open spot" : esc(r.horizon_drop)}</span>`);
       if (r.punt_helps?.length) meta.push(`<span>Helps ${esc(r.punt_helps.join(", "))} this week (you usually punt ${r.punt_helps.length === 1 ? "it" : "them"})</span>`);
       if (r.later !== undefined) meta.push(`<span>${esc(cap(card.later_label ?? "later"))}: <b class="${dir(r.later)}">${cats ? `${signedWins(r.later)} categories` : `${signed(r.later)} points of win chance`}</b></span>`);
       if (r.role_change) meta.push(`<span class="fa-role">${esc(roleText(r.role_change))}</span>`);
@@ -311,11 +360,28 @@ function renderLive(card: WaiverCard, head: string): string {
         (meta.length ? `<div class="fa-wmeta">${meta.join("")}</div>` : "") + `</div>`;
     }).join("") + `</div>`;
     if (card.more) html += `<div class="fa-wline">${card.more} more pickup${card.more === 1 ? "" : "s"} ranked below these.</div>`;
+    if (card.plan) html += planHtml(card.plan, unitOf, level);
   }
   if (card.left_out) html += `<div class="fa-wline">${esc(card.left_out)}</div>`;
   html += statusHtml(card);
   const notes = card.notes.length ? `<ul class="fa-notes">${card.notes.map((n) => `<li>${esc(cap(n))}</li>`).join("")}</ul>` : "";
   return `<div class="fa-card"><style>${CSS.trim()}${TEAM_CSS}${WAIVER_CSS}${STATUS_CSS}</style>${html}${notes}</div>`;
+}
+
+const PRIORITY_TEXT = { high: "High", medium: "Medium", low: "Low" } as const;
+
+/** ANA-273: the forecast table: Category / Forecast / Streaming priority. */
+function forecastHtml(rows: NonNullable<WaiverCard["forecast"]>, flips?: number): string {
+  return `<div class="fa-rowlabel">This week's categories</div><table class="fa-wfc"><thead><tr><th>Category</th><th>Forecast</th><th>Streaming priority</th></tr></thead><tbody>` +
+    rows.map((r) => `<tr><td>${esc(r.category)}</td><td>${esc(r.forecast)} <small>${r.win_pct}%</small></td><td class="fa-p-${r.priority}">${PRIORITY_TEXT[r.priority]}</td></tr>`).join("") +
+    `</tbody></table>` + (flips ? `<div class="fa-wline">Flip ${flips} more categor${flips === 1 ? "y" : "ies"} to win most of them.</div>` : "");
+}
+
+/** ANA-273: the streaming plan: the first move, the follow-ups and the result after each. */
+function planHtml(p: NonNullable<WaiverCard["plan"]>, unitOf: (x: number) => string, level: (x: number) => string): string {
+  const steps = p.steps.map((x, i) => `<li>${i === 0 ? "First" : "Then"}: add ${esc(x.add)}${x.drop === null ? "" : `, drop ${esc(x.drop)}`} <small>${esc(x.when)}</small> <b class="${dir(x.delta)}">${esc(unitOf(x.delta))}</b></li>`).join("");
+  return `<div class="fa-rowlabel">Streaming plan</div><ol class="fa-wplan">${steps}</ol><div class="fa-wline">${esc(level(p.before))} now, ${esc(level(p.after))} with the plan.` +
+    (p.two_spots ? ` A second streaming spot (${p.two_spots.adds_used} adds) gets ${esc(level(p.two_spots.after))}.` : "") + `</div>`;
 }
 
 /** The waiver card as a self-contained HTML fragment, in the same look as the matchup, team-check and trade cards. */

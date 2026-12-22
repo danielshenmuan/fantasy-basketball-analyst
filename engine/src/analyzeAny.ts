@@ -18,7 +18,7 @@ import { buildMatchupCard, whatIfLine } from "./card";
 import { PERIOD_LUCK_NOTE, periodLuck } from "./period";
 import { moveDays, opponentDays, runDaily, typicalOpponentDays, type DailyEngine } from "./daily";
 import { gtdChecks, type GtdCheck } from "./gtd";
-import { liveMoveInput, liveMoveScore } from "./livewaiver";
+import { liveMoveInput, liveMoveScore, livePlanInput } from "./livewaiver";
 import { afterMatchup, dropGuard, weeksAfter, DROP_COST_WEEKS } from "./dropguard";
 import type { Slots } from "./lineup";
 import { countedGames, countedLeft, outQuestion, resolveSide, type OutQuestion } from "./sideutil";
@@ -274,8 +274,9 @@ export function analyzeAny(input: AnalyzeInput, snapshotIn: Snapshot, codes: str
     for (const m of [input.waiver, input.trade]) parsePunt(m?.punt, codes, Boolean(weights));
     if (input.waiver) {
       // Issue #68: with a live score and daily lineups, this matchup's number per move, and the horizon after this matchup.
-      const live = out.matchup ? liveWaiverOf(input, out.matchup, (add, drop) =>
-        liveMoveScore(runAnyMatchup(liveMoveInput(input, add, drop), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true).daily, add.name, drop)) : undefined;
+      const live = out.matchup ? liveWaiverOf(input, out.matchup, (add, drop, alts) =>
+        liveMoveScore(runAnyMatchup(liveMoveInput(input, add, drop, alts), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true).daily, add.name, drop, alts),
+      (adds, drops, o) => runAnyMatchup(livePlanInput(input, adds, drops, o), snapshot, codes, estimated, pool, engine, wk0, thisMonday, weights, undefined, true).daily?.stream_plan) : undefined;
       const snap = live ? afterMatchup(snapshot, live.periodEnd) : snapshot;
       // Issue #105: the rest-of-season drop guard for the group of adds, on the weeks after the waiver horizon.
       const rosGuard: WaiverGuard = (end, ids) => {
@@ -502,7 +503,7 @@ function runAnyMatchup(
   // Decided / in play / swing (issues #47, #54): category leagues with a real opponent. Same simulated weeks as `categories`.
   let categoryStatus: AnyMatchupOutput["category_status"];
   // Issue #222: a live waiver re-run (moves_only) reads only the streaming moves, so the category status is skipped.
-  if (opp && !weights && !m.daily?.stream?.moves_only) {
+  if (opp && !weights && !m.daily?.stream?.moves_only && !m.daily?.stream?.plan_only) {
     const prog = (x: typeof me): AnyStatusSide => (sf ? { banked: bank(x.banked!), remaining: x.remaining, share: x.share } : { banked: ZERO_BASE(), remaining: x.totals, share: 1 });
     const avail = resolveAvailability(input.availability, snapshot.players);
     const faLeft = (team?: string) => (sf?.games_left ? leftFor(team) : sf ? gamesFor(team) * sf.remaining_share! : gamesFor(team));

@@ -12,6 +12,8 @@ import type { RotoStandingInput } from "../analyzeRoto";
 import { prepareYahooMatchup, type MatchupDeps, type MatchupReads } from "./matchup-run";
 import { AnalysisError, finishOut, refOf, renderCards, runEngine } from "./run-common";
 import type { YahooPlayer } from "./vendor/reader";
+import type { CategoryStatus } from "../catstatus";
+import { priorityOf, targetOrder } from "../forecast";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -79,6 +81,11 @@ function positionsCheck(league: AnyObj, roster: PlayerRef[], candidates: { name:
   if (you.length || fa.length) throw new AnalysisError(`positions_missing: the league has named lineup slots, and Yahoo sent no positions for ${[
     ...(you.length ? [`your roster: ${you.join(", ")}`] : []), ...(fa.length ? [`free agents: ${fa.join(", ")}`] : []),
   ].join("; ")}. Without them a player can only fill a UTIL slot and the result would be wrong, so nothing was run.`);
+}
+
+/** ANA-273: the open categories (not decided), in the order the free-agent lists are read: streaming priority, then closeness. */
+export function sortOrder(cats: CategoryStatus[]): string[] {
+  return targetOrder(cats.filter((c) => c.status !== "decided").map((c) => ({ category: c.category as string, win_pct: c.win_pct, ...priorityOf(c) }))).map((c) => c.category);
 }
 
 /** The sorts to read: the categories still open in the matchup (all of the league's without one), then Yahoo's rank. */
@@ -153,10 +160,10 @@ export async function analyzeYahooWaiver(a: WaiverArgs, d: WaiverDeps): Promise<
     if (typeof weekly_add_limit === "number" && used !== undefined) adds_left = Math.max(0, weekly_add_limit - used);
     // First run: which categories are still open this matchup (issue #48 sorts the lists by them).
     const first = calc(request, snapshot);
-    const cats = (first.matchup?.category_status?.categories ?? []) as { category: string; status: string; win_pct?: number }[];
-    // Swing categories first, then the closest in play.
-    const close = (c: { status: string; win_pct?: number }) => (c.status === "swing" ? -1 : Math.abs((c.win_pct ?? 50) - 50));
-    if (cats.length) open = cats.filter((c) => c.status !== "decided").sort((x, y) => close(x) - close(y)).map((c) => c.category);
+    const cats = (first.matchup?.category_status?.categories ?? []) as CategoryStatus[];
+    // ANA-273: by streaming priority (close first, then the likely losses adds can bring back and the likely wins the opponent can
+    // make close), closest to even within each; decided categories are left out.
+    if (cats.length) open = sortOrder(cats);
   } else {
     if (prepared && !prepared.ready) {
       const r = prepared.result;
