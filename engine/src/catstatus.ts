@@ -44,6 +44,13 @@ export interface CategoryStatus {
   reach_pct?: number;
   /** The current gap (live score): your total minus the opponent's (percentage points for FG% / FT%; for TO, more is worse for you). */
   gap: number;
+  /**
+   * Issue #273: each side's expected final total this matchup (banked plus the games left, no luck): one decimal, percentages in
+   * percent (FG% 47.3), ratios to two decimals. `attempts`: for a percentage category, each side's expected attempts (FGA, FTA, ...),
+   * since a percentage moves by volume.
+   */
+  projected?: { you: number; opponent: number };
+  attempts?: { you: number; opponent: number };
 }
 
 /** Category -> the totals behind it. */
@@ -152,6 +159,8 @@ export interface StatusOps<S, T> {
   withAdds: (s: S, adds: T[]) => S;
   outOfReach: (c: string, behind: S, ahead: S, scale: number) => boolean;
   untestable?: (c: string) => boolean;
+  /** Issue #273: each side's expected final value of a category, and its attempts for a percentage category. */
+  projected?: (c: string, me: S, opponent: S) => { projected: { you: number; opponent: number }; attempts?: { you: number; opponent: number } } | undefined;
 }
 export interface ClassifyWith<S, T> {
   categories: string[];
@@ -170,7 +179,20 @@ const NINE_OPS: StatusOps<SideProgress, WeeklyTotals> = {
   bestAdds: (c, side, pool, k) => bestAdds(c as Category, side, pool, k),
   withAdds,
   outOfReach: (c, behind, ahead, scale) => outOfReach(c as Category, behind, ahead, scale),
+  projected: (c, me, opp) => {
+    const k = KEY[c as Category];
+    if (k === undefined) return undefined;
+    if (k === "fg" || k === "ft") {
+      const at = k === "fg" ? "fga" : "fta";
+      return {
+        projected: { you: r1(expectedFinal(c as Category, me) * 100), opponent: r1(expectedFinal(c as Category, opp) * 100) },
+        attempts: { you: r1(me.banked[at] + me.remaining[at]), opponent: r1(opp.banked[at] + opp.remaining[at]) },
+      };
+    }
+    return { projected: { you: r1(expectedFinal(c as Category, me)), opponent: r1(expectedFinal(c as Category, opp)) } };
+  },
 };
+const r1 = (x: number) => Math.round(x * 10) / 10;
 
 /** Decided / in play / swing for each category (see the file comment). */
 export function classifyCategories(o: ClassifyInput): CategoryStatus[] {
@@ -182,7 +204,7 @@ export function classifyWith<S, T>(o: ClassifyWith<S, T>, ops: StatusOps<S, T>):
   return o.categories.map((c): CategoryStatus => {
     const p = o.chance[c] ?? 0;
     const gap = ops.gap(c, o.me, o.opponent);
-    if (ops.untestable?.(c)) return { category: c as Category, win_pct: Math.round(p * 100), gap, status: "in_play" };
+    if (ops.untestable?.(c)) { const pj = ops.projected?.(c, o.me, o.opponent); return { category: c as Category, win_pct: Math.round(p * 100), gap, status: "in_play", ...(pj ? { projected: pj.projected, ...(pj.attempts ? { attempts: pj.attempts } : {}) } : {}) }; }
     const behindIsMe = p < 0.5;
     // The side behind makes its best pickups for this stat.
     const behind = behindIsMe ? o.me : o.opponent, ahead = behindIsMe ? o.opponent : o.me;
@@ -192,7 +214,8 @@ export function classifyWith<S, T>(o: ClassifyWith<S, T>, ops: StatusOps<S, T>):
       const moved = ops.withAdds(behind, adds);
       reach = o.simulate(behindIsMe ? moved : o.me, behindIsMe ? o.opponent : moved)[c] ?? p;
     }
-    const base = { category: c as Category, win_pct: Math.round(p * 100), ...(reach !== undefined ? { reach_pct: Math.round(reach * 100) } : {}), gap };
+    const proj = ops.projected?.(c, o.me, o.opponent);
+    const base = { category: c as Category, win_pct: Math.round(p * 100), ...(reach !== undefined ? { reach_pct: Math.round(reach * 100) } : {}), gap, ...(proj ? { projected: proj.projected, ...(proj.attempts ? { attempts: proj.attempts } : {}) } : {}) };
     // Behind's chance after the best move, from its own side.
     const behindChance = behindIsMe ? (reach ?? p) : 1 - (reach ?? p);
     if (ops.outOfReach(c, ops.withAdds(behind, adds), ahead, o.scale)) return { ...base, status: "decided", decided_for: behindIsMe ? "opponent" : "you", reason: "out_of_reach" };
@@ -341,6 +364,16 @@ export function anyStatusOps(untested: Set<string> = new Set()): StatusOps<AnySt
       return lower ? bound(behind, false) > bound(ahead, true) : bound(behind, true) < bound(ahead, false);
     },
     untestable: (c) => untested.has(c),
+    projected: (c, me, opp) => {
+      // DD / TD: the expected count of games left that end as one is not a plain total here; left out.
+      if (c === "DD" || c === "TD") return undefined;
+      const v = (s: AnyStatusSide) => valueOn(c, s.banked, s.remaining.t);
+      const round = (x: number) => (isPctCode(c) ? r1(x * 100) : ratioKeys(c) ? Math.round(x * 100) / 100 : r1(x));
+      const out = { projected: { you: round(v(me)), opponent: round(v(opp)) } };
+      if (!isPctCode(c)) return out;
+      const att = (s: AnyStatusSide) => { const a = categoryParts(c, s.banked), b = categoryParts(c, s.remaining.t); return r1((a.den ?? 0) + (b.den ?? 0)); };
+      return { ...out, attempts: { you: att(me), opponent: att(opp) } };
+    },
   };
 }
 

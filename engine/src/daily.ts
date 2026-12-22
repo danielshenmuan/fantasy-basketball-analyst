@@ -53,6 +53,8 @@ export interface DailyInput {
      * `streaming.moves` is read from it, so the multi-day plan, the one-spot-or-two comparison and the drop options are skipped.
      */
     moves_only?: boolean;
+    /** ANA-273 (internal): a re-run made only for the live waiver's streaming plan; the caller skips the category status. */
+    plan_only?: boolean;
     top?: number;
     /** When an add can play: "same_day" (default) or "next_day". Overrides `league.adds_effective`. */
     adds_effective?: "same_day" | "next_day";
@@ -121,6 +123,8 @@ export interface DailyOutput {
       risk?: string;
       /** Issue #253: his next game in the days an add can play (the first of `days_played`). */
       next_game?: string;
+      /** ANA-274: the dropped player's game days left this matchup, from the first day a move can be made (his games at stake). */
+      drop_games_left?: string[];
     } & MoveEffect & PickInfo & DropInfo)[];
     /**
      * Issue #253: the schedule check behind the moves. `from`..`to`: the days an add made now can play. `checked`: available players
@@ -903,9 +907,12 @@ export function runDaily<T>(
       const o = evaluate(rows, a.weeks, fullGames).outcome;
       const t = f.m.timing;
       // Made today instead: the dropped player's games before the add's first counted game are lost too.
-      const today = f.m.now && t.games_kept > 0 && !s.moves_only ? evaluate(f.m.now, a.weeks, fullGames).outcome : undefined;
+      // ANA-274: worked out on the live waiver's re-run too, so the cost of moving today is always stated.
+      const today = f.m.now && t.games_kept > 0 ? evaluate(f.m.now, a.weeks, fullGames).outcome : undefined;
       const timing: MoveTiming = today
-        ? { ...t, if_today: { week_win_pct: Math.round(today.win * 100), delta_points: Math.round((today.win - o.win) * 1000) / 10, ...(today.each && o.each ? { delta_categories: r2(today.each.score - o.each.score) } : {}) } }
+        // ANA-274: moving today keeps the same add's games and loses the drop's, so it can never gain: a positive change is
+        // simulation noise and reads as 0.
+        ? { ...t, if_today: { week_win_pct: Math.round(Math.min(today.win, o.win) * 100), delta_points: Math.min(0, Math.round((today.win - o.win) * 1000) / 10), ...(today.each && o.each ? { delta_categories: Math.min(0, r2(today.each.score - o.each.score)) } : {}) } }
         : t;
       const cost = f.drop ? guard()?.cost(f.drop.entry.id, f.c.entry.id) : undefined;
       const info: DropInfo = { ...(f.il ? { il: f.il.entry.name } : {}), ...(cost ? { drop_cost: cost } : {}) };
@@ -947,6 +954,7 @@ export function runDaily<T>(
         ...pickInfo(f.f.c.entry, f.days_played), timing: f.timing, ...f.info,
         ...(riskOf.has(f.f.c.entry.id) ? { risk: riskOf.get(f.f.c.entry.id)! } : {}),
         ...(f.days_played.length ? { next_game: f.days_played[0]! } : {}),
+        ...(f.f.drop ? { drop_games_left: [...f.f.drop.dates].filter(([x, w]) => w > 0 && x >= firstAdd && x <= weekEnd).map(([x]) => x).sort() } : {}),
       })),
       schedule_check: { from: playStart, to: weekEnd, checked: simulated + noGameNames.length, with_games: simulated, no_games: noGameNames },
       ...(doubtfulSkipped.size ? { doubtful_skipped: [...doubtfulSkipped] } : {}),

@@ -12,7 +12,9 @@ import { simulateBenchmark, type SimPlayer } from "./simulate";
 import { periodOver } from "./periodover";
 import { historyOf, resolvePlayer, scheduleWeeks, seasonWeeks, unmatchedName, type Snapshot, type SnapshotPlayer, type SnapshotWeek } from "./snapshot";
 import { gtdChecks, type GtdCheck } from "./gtd";
-import { liveBaseline, liveMoveInput, liveMoveScore, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline, type ThisMatchupNone } from "./livewaiver";
+import { buildForecast, tradeOffs, waiverPlanOf, type MatchupForecast, type TradeOffs, type WaiverStreamingPlan } from "./forecast";
+import { DROP_MARGIN } from "./dropguard";
+import { liveBaseline, liveMoveInput, liveMoveScore, livePlanInput, type LiveWaiver, type ThisMatchup, type ThisMatchupBaseline, type ThisMatchupNone } from "./livewaiver";
 import { afterMatchup, costsMoreThanItGains, dropGuard, weeksAfter, DROP_COST_WEEKS, type DropCost, type DropGuard } from "./dropguard";
 import { checkPeriods, mergeIntoPeriods, periodAt, periodFrom, periodGames, PERIOD_LUCK_NOTE, PERIOD_TBD_NOTE, type MatchupPeriod, type Period, type PeriodWeek } from "./period";
 import { seasonLabel, startYear } from "./history";
@@ -321,7 +323,18 @@ export interface WaiverOutput {
     this_matchup_none?: ThisMatchupNone;
     /** Issue #215: the added player is listed Questionable (or a game-time decision): the risk, in one line. */
     risk?: string;
+    /**
+     * ANA-273: live moves ranked by this matchup: `drop` is this matchup's best drop (`this_matchup.drop`); when that differs from
+     * the drop the horizon numbers use, that one is kept here.
+     */
+    horizon_drop?: string | null;
+    /** ANA-273: the categories this move helps and hurts this matchup, and which of the helped ones are streaming targets. */
+    trade_offs?: TradeOffs;
   } & Partial<EachMoveFields>)[];
+  /** ANA-273, live waiver in category leagues: each category forecast this matchup, its streaming priority, and the targets. */
+  forecast?: MatchupForecast;
+  /** ANA-273, live waiver: the first move and the follow-ups over the live moves, each step re-forecast, within the adds left. */
+  streaming_plan?: WaiverStreamingPlan;
   /** When you stated a punt: the categories, and the week win chance as it stands with them counted as lost every week. Moves are still ranked on the overall numbers. */
   punt_fit?: { punted: string[]; baseline_week_win_pct: number };
   /** Each-category leagues with a stated punt (issue #98): expected categories won a week as the roster stands, over the kept categories. */
@@ -1037,8 +1050,9 @@ export function analyze(input: AnalyzeInput, snapshotIn: Snapshot): AnalyzeOutpu
     .sort((a, b) => b.percentile - a.percentile);
   const matchup = input.matchup ? runMatchup(input, snapshot, reference, currentSeason, baseline, names) : undefined;
   // Issue #68: with a live score and daily lineups, each waiver move also gets this matchup's number from the streaming model.
-  const live = input.waiver && matchup ? liveWaiverOf(input, matchup, (add, drop) =>
-    liveMoveScore(runMatchup(liveMoveInput(input, add, drop), snapshot, reference, currentSeason, baseline, [], true).daily, add.name, drop)) : undefined;
+  const live = input.waiver && matchup ? liveWaiverOf(input, matchup, (add, drop, alts) =>
+    liveMoveScore(runMatchup(liveMoveInput(input, add, drop, alts), snapshot, reference, currentSeason, baseline, [], true).daily, add.name, drop, alts),
+  (adds, drops, o) => runMatchup(livePlanInput(input, adds, drops, o), snapshot, reference, currentSeason, baseline, [], true).daily?.stream_plan) : undefined;
   const waiver = input.waiver ? runWaiver(input, snapshot, reference, currentSeason, baseline, matchup?.category_status?.categories, live) : undefined;
   const trade = input.trade ? runTrade(input, snapshot, reference, currentSeason, baseline) : undefined;
   return {
@@ -1376,7 +1390,7 @@ function runMatchup(
   // Decided / in play / swing (issue #47): a real opponent only. Same simulated weeks as `categories`.
   let categoryStatus: MatchupOutput["category_status"];
   // Issue #222: a live waiver re-run (moves_only) reads only the streaming moves, so the category status is skipped.
-  if (opp && !m.daily?.stream?.moves_only) {
+  if (opp && !m.daily?.stream?.moves_only && !m.daily?.stream?.plan_only) {
     const zeroT = (): WeeklyTotals => ({ pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fg3m: 0, tov: 0, fgm: 0, fga: 0, ftm: 0, fta: 0 });
     const prog = (x: typeof me) => (sf ? { banked: x.banked!, remaining: x.remaining, share: x.share } : { banked: zeroT(), remaining: x.totals, share: 1 });
     const avail = resolveAvailability(input.availability, snapshot.players);
@@ -1913,6 +1927,21 @@ export function parsePunt(punt: unknown, codes: readonly string[], pointsLeague 
 }
 /** Each-category leagues (issue #51): a stated punt changes nothing in the ranking; it is a category you expect to lose. */
 /** Issue #68. */
+/** ANA-273: live moves the streaming plan is built from (the best this matchup, each raising it). */
+export const PLAN_MOVES = 6;
+/** ANA-273: other drops tried beside the horizon's drop for this matchup's number. */
+export const LIVE_DROP_ALTERNATIVES = 2;
+export const PARTIAL_PLAN = "The streaming plan over these moves was skipped: the time allowed ran out.";
+
+/**
+ * ANA-273: roster players who could be dropped instead of `drop` for this matchup: not the add, valued within DROP_MARGIN of
+ * `drop` (so the weeks after lose little), lowest value first, at most LIVE_DROP_ALTERNATIVES.
+ */
+export function liveDropAlternatives(roster: { id: number; name: string; value: number }[], add: { id: number }, drop: { id: number; value: number }): string[] {
+  return roster.filter((p) => p.id !== drop.id && p.id !== add.id && p.value <= drop.value + DROP_MARGIN)
+    .sort((a, b) => a.value - b.value).slice(0, LIVE_DROP_ALTERNATIVES).map((p) => p.name);
+}
+
 export const LIVE_WAIVER_NOTE = "Two numbers per move, never blended: `this_matchup` is this matchup on the live score (the streaming plan's number for the same move, games from as_of only); the other numbers cover the weeks after this matchup, against typical opponents.";
 /** The live note with the leaguemates' real rosters read (issue #213): the weeks after are scored against them, not typical teams. */
 export const liveWaiverNote = (leaguemates: number | undefined) =>
@@ -1939,10 +1968,10 @@ function runWaiver(input: AnalyzeInput, snapshot: Snapshot, reference: string, c
  * Issue #68: the live waiver, when the matchup ran with a counted live score and a daily section (a daily-lock league with a
  * schedule). `score` re-runs that matchup with one move as the only streaming option.
  */
-export function liveWaiverOf(input: AnalyzeInput, m: { so_far_counted: boolean; daily?: DailyOutput; week_start: string | null; matchup_period?: { end: string } }, score: LiveWaiver["score"]): LiveWaiver | undefined {
+export function liveWaiverOf(input: AnalyzeInput, m: { so_far_counted: boolean; daily?: DailyOutput; week_start: string | null; matchup_period?: { end: string } }, score: LiveWaiver["score"], plan?: LiveWaiver["plan"]): LiveWaiver | undefined {
   const base = liveBaseline(m.daily, input.matchup?.opponent_name);
   if (!m.so_far_counted || !base || !m.week_start || input.league.lineup_lock === "weekly") return undefined;
-  return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score };
+  return { periodEnd: m.matchup_period?.end ?? addDays(m.week_start, 6), baseline: base, score, ...(plan ? { plan } : {}) };
 }
 
 const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
@@ -2239,8 +2268,8 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
         for (let j = i; j < moves.length; j++) liveScores.push("time_limit");
         break;
       }
-      const e = moves[i]!.add;
-      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, moves[i]!.drop?.name ?? null));
+      const e = moves[i]!.add, d = moves[i]!.drop;
+      liveScores.push(live.score({ name: e.name, ...(e.positions ? { positions: e.positions } : {}) }, d?.name ?? null, d ? liveDropAlternatives(roster, e, d) : []));
     }
   }
   const out: WaiverOutput = {
@@ -2281,9 +2310,38 @@ export function waiverWith(input: AnalyzeInput, snapshot: Snapshot, st: MoveSetu
     }
     // Issue #216 (Daniel's decision): pickups are judged on this matchup only, so live moves are ranked by it unless the user
     // asked for the weeks after ("horizon"). A move the time budget left without it goes last.
-    if ((w.rank_by ?? "this_matchup") === "this_matchup") {
+    const byThisMatchup = (w.rank_by ?? "this_matchup") === "this_matchup";
+    if (byThisMatchup) {
       const key = (m: WaiverOutput["moves"][number]) => (m.this_matchup ? (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) : -Infinity);
       out.moves.sort((a, b) => key(b) - key(a));
+      // ANA-273 (Daniel, Dec 21): the drop is chosen this matchup too, among the horizon's drop and players close to him in value,
+      // so a drop with games left this week can give way to one with none. The horizon numbers keep their own drop (`horizon_drop`).
+      for (const m of out.moves) {
+        const td = m.this_matchup?.drop;
+        if (td !== undefined && td !== m.drop) { m.horizon_drop = m.drop; m.drop = td; }
+      }
+    }
+    // ANA-273: the forecast table (category leagues), each move's trade-offs, and the streaming plan over the live moves.
+    if (status?.length && !input.league.scoring) {
+      const fc = buildForecast(status);
+      out.forecast = fc;
+      for (const m of out.moves) {
+        const t = tradeOffs(m.this_matchup?.categories_pct, fc.targets);
+        if (t) m.trade_offs = t;
+      }
+    }
+    if (live.plan) {
+      const picks = out.moves.filter((m) => m.this_matchup && (m.this_matchup.delta_categories ?? m.this_matchup.expected_points_delta ?? m.this_matchup.delta_points) > 0).slice(0, PLAN_MOVES);
+      if (picks.length && w.adds_left !== 0) {
+        if (overBudget()) partial.push(PARTIAL_PLAN);
+        else {
+          const entry = new Map(cands.map((c) => [c.name, c]));
+          const adds = picks.map((m) => { const e = entry.get(m.add); return { name: m.add, ...(e?.positions ? { positions: e.positions } : {}) }; });
+          const drops = [...new Set(picks.map((m) => m.drop).filter((x): x is string => x !== null))];
+          const sp = waiverPlanOf(live.plan(adds, drops, { ...(w.adds_left !== undefined ? { adds_left: w.adds_left } : {}), open_spot: picks.some((m) => m.drop === null) }), out.forecast);
+          if (sp) out.streaming_plan = sp;
+        }
+      }
     }
     out.assumptions.unshift(liveWaiverNote(st.leaguemates));
   }

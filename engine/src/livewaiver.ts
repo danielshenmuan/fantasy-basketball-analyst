@@ -1,5 +1,5 @@
 import type { AnalyzeInput } from "./analyze";
-import type { DailyOutput } from "./daily";
+import type { DailyOutput, StreamPlan } from "./daily";
 
 /**
  * Issue #68 (Daniel's decision, 2026-12-04): with a live score (`matchup.so_far`) and daily lineups, each waiver move gets two
@@ -28,6 +28,21 @@ export interface ThisMatchup {
   expected_points_delta?: number;
   /** Issue #218, category leagues: each category's win chance this matchup, whole percent, [no move, with the move]. */
   categories_pct?: Record<string, [number, number]>;
+  /**
+   * ANA-273: the drop this matchup's number uses. Chosen this matchup from the horizon's drop and the close alternatives
+   * (`LiveWaiver.score`'s `alternatives`), so a drop who still has games this week can give way to one who has none left.
+   */
+  drop?: string | null;
+  /** ANA-273: when to make the move ("Do after tonight's games"), and the dropped player's games that waiting keeps. */
+  timing?: {
+    text: string; after?: string; by: string; games_kept: number;
+    /** ANA-274: the same move made today instead: its result and change against this timing (negative: what moving now costs). */
+    if_today?: { week_win_pct: number; delta_points: number; delta_categories?: number };
+  };
+  /** ANA-274: the dropped player's game days left this matchup (from the first day a move can be made). */
+  drop_games_left?: string[];
+  /** ANA-273: the same add with each other drop tried, best first (change in expected categories, or week win points). */
+  other_drops?: { drop: string | null; delta_categories?: number; delta_points: number }[];
 }
 
 /** The live matchup with no move: the waiver's `this_matchup` baseline, the matchup's own daily numbers. */
@@ -38,8 +53,15 @@ export interface LiveWaiver {
   periodEnd: string;
   baseline: ThisMatchupBaseline;
   /** The move scored on the live model; when the streaming model finds no such move, why (`ThisMatchupNone`). */
-  score(add: { name: string; positions?: string | string[]; injury?: string; return_date?: string }, drop: string | null): ThisMatchup | ThisMatchupNone;
+  score(add: { name: string; positions?: string | string[]; injury?: string; return_date?: string }, drop: string | null, alternatives?: string[]): ThisMatchup | ThisMatchupNone;
+  /**
+   * ANA-273: the streaming plan for this matchup with only `adds` as candidates and only `drops` as drops (the live moves' own),
+   * within the adds left: the first move and the follow-ups, each step re-forecast. Absent when the re-run gives none.
+   */
+  plan?(adds: LiveAdd[], drops: string[], o: { adds_left?: number; open_spot: boolean }): StreamPlan | undefined;
 }
+
+type LiveAdd = { name: string; positions?: string | string[]; injury?: string; return_date?: string };
 
 /**
  * Issue #222: why a live waiver move has no `this_matchup`:
@@ -53,24 +75,55 @@ export type ThisMatchupNone = "no_game_left" | "time_limit" | "not_scored";
 export const liveBaseline = (d: DailyOutput | undefined, opponent?: string): ThisMatchupBaseline | undefined =>
   d ? { week_win_pct: d.baseline_week_win_pct, ...(d.each_category ? { expected_categories: d.each_category.expected_categories_won } : {}), ...(opponent ? { opponent } : {}) } : undefined;
 
-/** The matchup request scoring one waiver move as the only streaming option (no adds limit, no drop rule, no IL move). */
-export function liveMoveInput(input: AnalyzeInput, add: { name: string; positions?: string | string[]; injury?: string; return_date?: string }, drop: string | null): AnalyzeInput {
+/**
+ * The matchup request scoring one waiver move as the only streaming option (no adds limit, no drop rule, no IL move). ANA-273:
+ * with `alternatives`, the streaming model picks the best of `drop` and those for this matchup (and its timing).
+ */
+export function liveMoveInput(input: AnalyzeInput, add: { name: string; positions?: string | string[]; injury?: string; return_date?: string }, drop: string | null, alternatives: string[] = []): AnalyzeInput {
+  const m = input.matchup!;
+  const droppable = drop === null ? [] : [drop, ...alternatives.filter((x) => x !== drop)];
+  const { il_slots: _il, ...league } = input.league;
+  return {
+    ...input, league, waiver: undefined, trade: undefined,
+    matchup: {
+      ...m,
+      daily: { ...(m.daily ?? {}), stream: { candidates: [add], top: 1, moves_only: true, ...(drop === null ? { droppable: [], open_spot: true } : { droppable }) } },
+    },
+  };
+}
+
+/**
+ * ANA-273: the matchup request for the streaming plan over the live moves: `adds` as the only candidates, `drops` as the only
+ * drops, the adds left. `plan_only`: the category status (not read from it) is skipped.
+ */
+export function livePlanInput(input: AnalyzeInput, adds: LiveAdd[], drops: string[], o: { adds_left?: number; open_spot: boolean }): AnalyzeInput {
   const m = input.matchup!;
   const { il_slots: _il, ...league } = input.league;
   return {
     ...input, league, waiver: undefined, trade: undefined,
     matchup: {
       ...m,
-      daily: { ...(m.daily ?? {}), stream: { candidates: [add], top: 1, moves_only: true, ...(drop === null ? { droppable: [], open_spot: true } : { droppable: [drop] }) } },
+      daily: {
+        ...(m.daily ?? {}),
+        stream: { candidates: adds, top: Math.max(1, adds.length), plan_only: true, droppable: drops, ...(o.open_spot ? { open_spot: true } : {}), ...(o.adds_left !== undefined ? { adds_left: o.adds_left } : {}) },
+      },
     },
   };
 }
 
-/** The streaming move for `add`/`drop` from a live re-run's daily section. */
-export function thisMatchupOf(d: DailyOutput | undefined, add: string, drop: string | null): ThisMatchup | undefined {
-  const mv = d?.streaming?.moves.find((x) => x.add === add && x.drop === drop);
+/** The streaming move for `add` (with `drop`, or one of `alternatives`) from a live re-run's daily section. */
+export function thisMatchupOf(d: DailyOutput | undefined, add: string, drop: string | null, alternatives: string[] = []): ThisMatchup | undefined {
+  const ok = (x: string | null) => x === drop || (x !== null && drop !== null && alternatives.includes(x));
+  const mv = d?.streaming?.moves.find((x) => x.add === add && ok(x.drop));
   if (!mv) return undefined;
+  const t = mv.timing;
+  const others = (d?.streaming?.drop_options ?? []).filter((o) => o.drop !== mv.drop && ok(o.drop))
+    .map((o) => ({ drop: o.drop, ...(o.delta_categories !== undefined ? { delta_categories: o.delta_categories } : {}), delta_points: o.delta_points }));
   return {
+    drop: mv.drop,
+    ...(t ? { timing: { text: t.text, ...(t.after ? { after: t.after } : {}), by: t.by, games_kept: t.games_kept, ...(t.if_today ? { if_today: t.if_today } : {}) } } : {}),
+    ...(mv.drop_games_left ? { drop_games_left: mv.drop_games_left } : {}),
+    ...(others.length ? { other_drops: others } : {}),
     games: mv.days_played.length, days_played: mv.days_played, counted_days: mv.counted_days, counted_games: mv.counted_days.length, full_days: mv.full_days, week_win_pct: mv.week_win_pct, delta_points: mv.delta_points,
     ...(mv.expected_categories !== undefined ? { expected_categories: mv.expected_categories, delta_categories: mv.delta_categories! } : {}),
     ...(mv.expected_points_delta !== undefined ? { expected_points_delta: mv.expected_points_delta } : {}),
@@ -79,8 +132,8 @@ export function thisMatchupOf(d: DailyOutput | undefined, add: string, drop: str
 }
 
 /** Issue #222: the live re-run's number for `add`/`drop`, or why it has none. */
-export function liveMoveScore(d: DailyOutput | undefined, add: string, drop: string | null): ThisMatchup | ThisMatchupNone {
-  const t = thisMatchupOf(d, add, drop);
+export function liveMoveScore(d: DailyOutput | undefined, add: string, drop: string | null, alternatives: string[] = []): ThisMatchup | ThisMatchupNone {
+  const t = thisMatchupOf(d, add, drop, alternatives);
   if (t) return t;
   return d?.streaming?.schedule_check?.no_games.includes(add) ? "no_game_left" : "not_scored";
 }
